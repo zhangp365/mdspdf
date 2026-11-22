@@ -1,0 +1,74 @@
+# M0 公开 PDF 基线
+
+测试集包含 45 份公开 PDF，共 61 页。其中 8 份文字型 PDF 配有参考 Markdown，另有 8 份配有参考 Word（DOCX）。
+
+## 数据来源
+
+| 测试集 | 份数 | 选用内容与参考标注 |
+| --- | ---: | --- |
+| [OmniDocBench v1.0](https://huggingface.co/datasets/opendatalab/OmniDocBench/blob/f5f559bddf50e36f7f9899d842d0006f13ce8afc/README.md) | 24 | 采用 `ori_pdfs/` 原始单页切片。按同名 `.jpg` 查找 [OmniDocBench.json](https://huggingface.co/datasets/opendatalab/OmniDocBench/blob/f5f559bddf50e36f7f9899d842d0006f13ce8afc/OmniDocBench.json) 中的标注。其中 5 页配有 [v1.0 官方 Markdown 参考稿](https://github.com/opendatalab/OmniDocBench/tree/337cc26965893db3ef53ddc119a6d6bb5bde096f/demo_data/omnidocbench_demo/mds)。原始切片与标注可能存在页眉、页脚等差异，人工复核以 PDF 为准。 |
+| [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench/blob/54a96a6fb6a2bd3b297e59869491db4d3625b711/README.md) | 7 | 使用 `multi_column`、`old_scans` 和 `old_scans_math`，用于检查英文多栏、手写扫描和旧书。按 PDF 相对路径匹配 [各子集 JSONL](https://huggingface.co/datasets/allenai/olmOCR-bench/tree/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data) 中的测试用例。 |
+| [ExtractBench](https://huggingface.co/datasets/llamaindex/ExtractBench/blob/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/README.md) | 3 | 从 [short 子集](https://huggingface.co/datasets/llamaindex/ExtractBench/blob/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/short.jsonl) 选取标有 `source:real` 和 `structure:S3` 的多页文件。上游提供字段参考值，续表版式可对照 PDF 复核。 |
+| [READoc](https://github.com/icip-cas/READoc/tree/afa047715184ac319046ce0230a6109cd270e6fc/data) | 3 | 采用 GitHub README 渲染的两份多页 PDF 和一篇双栏论文。上游配对的参考稿分别来自 README 源稿及论文 LaTeX 转写。 [READoc 论文](https://aclanthology.org/2025.findings-acl.1128/) |
+| [DocX-Bench](https://zenodo.org/records/22828089) | 6 | 选取带文字层的单页 PDF 和上游同编号的参考 DOCX，覆盖中文公告、合同、表格、图文、中英混排和英文双栏。 |
+| [office2pdf Business Golden Mocks](https://github.com/developer0hye/office2pdf/tree/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business) | 2 | 选取两份两页合成业务文档。参考 DOCX 是上游源文件，PDF 由 Microsoft Word 导出，覆盖技术手册和跨页续表。 |
+
+[样本清单](pdf-baseline.json)记录 PDF、参考 Markdown 和参考 DOCX 的固定来源版本、上游路径及 SHA-256，并列出页数、语言和逐份复核重点。`focus_pages` 从 1 开始。源文件和采集结果保存在 Git 忽略的 `target/` 中。数据集及源文件的使用条件见上游数据卡。
+
+## 样本覆盖
+
+| 类别 | 编号 | 份数 / 页数 | 复核重点 |
+| --- | --- | ---: | --- |
+| 正文 | 01–06、34–35、38–40、44 | 12 / 15 | 中文段落、标题层级、条款编号、代码示例、中英混排 |
+| 多栏 | 07–12、31、37、43 | 9 / 12 | 中英文双栏、通栏标题、双页展开、公式与参考文献 |
+| 表格 | 13–18、32、41、45 | 9 / 17 | 单页密集表格、合并单元格、列映射及跨页重复表头 |
+| 图文 | 19–24、33、36、42 | 9 / 11 | 横版幻灯片、图注位置、示意图与正文的对应 |
+| 扫描和图像页 | 25–30 | 6 / 6 | 5 份无文字层 PDF 的 OCR 提示、1 份带 OCR 文字层的旧书 |
+
+## 下载和采集
+
+在仓库根目录执行。先按[项目 README](../README.md#构建)构建 release 版本，然后下载固定样本。脚本使用 Python 3.10+ 标准库，首次下载约 36 MB。DocX-Bench 只下载选中 ZIP 条目的字节范围，并校验解压后的文件。PDF 和参考文件使用同一个样本编号和名称，可按扩展名区分。再次执行时会校验并复用已下载的文件。
+
+```text
+python xtask/fetch_baseline.py
+```
+
+Windows 采集命令
+
+```text
+python xtask/baseline.py target/pdf-baseline/inputs --binary target/release/mdspdf.exe --output target/pdf-baseline/windows-with-word
+```
+
+Linux 采集命令。使用项目的 glibc 2.28 容器构建时，将二进制路径换成 `target/linux/release/mdspdf`。
+
+```text
+python xtask/baseline.py target/pdf-baseline/inputs --binary target/release/mdspdf --output target/pdf-baseline/linux-with-word
+```
+
+下载完成后可以断网运行采集。每次采集使用新的输出目录，方便保留多轮结果。单文件的默认超时为 60 秒，可用 `--timeout-seconds` 设置。
+
+## Markdown 对比
+
+带参考稿的样本编号为 23、31–37。用采集目录运行以下命令，Linux 将第一个路径换成实际采集目录。使用自定义下载路径时，用 `--references` 指定该路径。
+
+```text
+python xtask/compare_markdown.py target/pdf-baseline/windows-with-word --output target/pdf-baseline/windows-with-word/markdown-diff
+```
+
+每份样本会生成实际提取稿 `*.actual.md` 和逐行差异 `*.diff`。差异中 `-` 表示参考稿独有的行，`+` 表示提取稿独有的行。报告按 PDF 的 SHA-256 匹配采集结果，并校验参考 Markdown 的 SHA-256。缺少采集结果或提取失败时，报告注明对应状态，命令返回非零。
+
+比对报告的 `markdown_similarity` 为 0–1 的字符序列相似度，统一 Unicode NFC 并忽略空白，保留字符顺序及 Markdown 和 HTML 标记。它适合定位和跟踪输出变化。页眉页脚、图片链接和等价的表格写法也会影响该值。涉及表格单元格、阅读顺序和图文对应时，以逐行差异和原 PDF 分项复核。
+
+## Word 对比
+
+样本 38–45 在 `target/pdf-baseline/inputs/` 中同时提供 PDF 和同名参考 DOCX，共 8 组、10 页 PDF。M0 的 `baseline` 可采集这些 PDF 的文字提取结果和耗时。PDF → DOCX 的端到端比对安排在 M2。
+
+比对 Word 产物时，按清单的 `review` 检查正文是否可编辑，标题、条款编号和阅读顺序是否正确，表格是否保留为可编辑单元格。分页、分栏、图注和重复表头结合原 PDF 复核。
+
+## 结果复核
+
+1. 打开采集目录的 `summary.csv`，核对是否有 45 行样本记录、每行 `exit_code` 是否为 0、每份 `pages` 是否与清单一致。用 `input` 找到样本，用该行的 `id` 找到对应的 JSON 和日志。
+2. 对照清单的重点页和上游标注，复核正文完整性、阅读顺序、表格单元格及图文对应。填写 `text_completeness`、`reading_order`、`table_cells` 和 `layout_notes`，并把异常定位到页码。空白表示尚未评分。
+3. 查看样本 25–29 的 `pages_needing_ocr` 是否包含第 1 页。样本 30 结合提取内容检查可搜索的 OCR 文字层。逐份 JSON 还记录了编码异常标志和引擎耗时。
+
+采集退出码 0 表示成功写出该文件的 baseline JSON。质量评分需要逐页对照参考资料。比较耗时时，记录各轮的二进制版本、运行环境和超时设置。
