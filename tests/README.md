@@ -1,4 +1,14 @@
-# M0 公开 PDF 基线
+# PDF 基线与 CLI 验收
+
+M1 功能验收由 `crates/mdspdf-cli/tests/m1.rs` 和 `xtask/m1_acceptance.py` 执行，覆盖路由、签名保护、页序、拆分、报告、标准流及真实高级入口。`assets/probe.pdf` 是仓库内的最小文字 PDF，供 `doctor` 和测试复用，不包含外部用户内容。运行命令和实测边界见 [M1 验收记录](../docs/M1验收.md)。
+
+`xtask/native.py --with-qpdf-cli` 可额外构建固定版本 qpdf CLI，仅用于对照检查入口；运行 mdspdf 仍无需独立安装 qpdf。真实引擎验收可用 `--qpdf-reference PATH` 指定该对照程序。五类常用命令回放与独立 Agent 盲测分别记录。
+
+2026-11-22 已实际执行 OpenCode、Claude Code、Codex 的独立新会话盲测，三个宿主统一使用 GLM 5.3 Flash。分项结果、计分约定与复验入口见 [M1 三 Agent 盲测](../docs/M1-Agent盲测.md)，机器记录和原始提示词见 [agent-blind/2026-11-22-glm](agent-blind/2026-11-22-glm/results.json)。首条完整交付为 5/15，最多一次帮助调用内交付为 14/15，最终实际结果验证为 15/15；Pandoc 缺失提示及同会话恢复为 3/3。
+
+`xtask/m1_agent_blind.py` 负责准备隔离输入、启动真实 Agent、评分和证据归档，`xtask/agent_audit.rs` 只作为测试用透明记录器。原始会话、逐次命令与文件快照保存在 Git 忽略的 `target/m1-agent-blind/`，不将它们替代为预设命令回放。凭据与私有运行配置须保存在仓库外。
+
+## M0 公开 PDF 基线
 
 测试集包含 45 份公开 PDF，共 61 页。其中 8 份文字型 PDF 配有参考 Markdown，另有 8 份配有参考 Word（DOCX）。
 
