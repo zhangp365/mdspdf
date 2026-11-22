@@ -1,0 +1,10 @@
+[package]
+name = "engine-inspector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+pdf-inspector = { version = "=1.26.1", default-features = false }

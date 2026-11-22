@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "qpdf": {
+    "version": "12.4.2",
+    "url": "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2.tar.gz",
+    "sha256": "8a58af5b6141319287c1883bec8bd1bd545b7567b7fc5e6ce5d25a1c85f36397",
+    "options": ["BUILD_SHARED_LIBS=OFF", "BUILD_STATIC_LIBS=ON", "USE_IMPLICIT_CRYPTO=OFF", "REQUIRE_CRYPTO_NATIVE=ON"]
+  },
+  "zlib": {
+    "version": "1.3.1",
+    "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+    "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+  },
+  "jpeg": {
+    "version": "3.1.2",
+    "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.2/libjpeg-turbo-3.1.2.tar.gz",
+    "sha256": "8f0012234b464ce50890c490f18194f913a7b1f4e6a03d6644179fa0f867d0cf",
+    "options": ["ENABLE_SHARED=OFF", "WITH_TURBOJPEG=OFF", "WITH_SIMD=OFF"]
+  },
+  "pdf-inspector": {
+    "version": "1.26.1",
+    "source": "crates.io",
+    "default_features": false,
+    "checksum": "see Cargo.lock"
+  },
+  "pandoc": {
+    "minimum_version": "3.10",
+    "policy": "M0 暂以实测版本作为兼容下限，不推断更早版本兼容；双平台验收结果见 docs/M0验收.md。",
+    "install_url": "https://pandoc.org/installing.html",
+    "linux_test_archive": {
+      "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-linux-amd64.tar.gz",
+      "sha256": "e0f8af62d0f267d22baa5bcefe6d5dda3a097ccc60de794b759fe03159923244"
+    }
+  }
+}
