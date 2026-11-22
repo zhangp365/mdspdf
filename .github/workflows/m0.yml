@@ -1,4 +1,4 @@
-name: M0
+name: M1
 on: [push, pull_request]
 jobs:
   windows:
@@ -11,7 +11,7 @@ jobs:
           Invoke-WebRequest https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-windows-x86_64.zip -OutFile pandoc.zip
           Expand-Archive pandoc.zip -DestinationPath $env:RUNNER_TEMP/pandoc
           (Get-ChildItem $env:RUNNER_TEMP/pandoc -Filter pandoc.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
-      - run: python xtask/native.py
+      - run: python xtask/native.py --with-qpdf-cli
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
       - run: cargo test --locked --workspace --features mdspdf-cli/test-hooks
@@ -24,6 +24,7 @@ jobs:
           $env:PATH = "$($compiler.DirectoryName);$env:PATH"
           python xtask/check_binary.py target/release/mdspdf.exe
       - run: python xtask/acceptance.py --binary target/release/mdspdf.exe
+      - run: python xtask/m1_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
   linux:
     runs-on: ubuntu-24.04
     steps:

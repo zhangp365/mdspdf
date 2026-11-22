@@ -22,6 +22,7 @@ def run(*args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
+    parser.add_argument("--with-qpdf-cli", action="store_true", help="同时构建同版本 qpdf CLI，仅用于检查入口对照验收")
     args = parser.parse_args()
     if WINDOWS and not shutil.which("rc.exe"):
         vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -86,6 +87,8 @@ def main():
             ]
         run("cmake", "--fresh", "-S", source_root, "-B", build, "-G", "Ninja", *options)
         targets = ["--target", "libqpdf"] if name == "qpdf" else []
+        if name == "qpdf" and args.with_qpdf_cli:
+            targets.append("qpdf")
         run("cmake", "--build", build, "--parallel", args.jobs, *targets)
         component = ["--component", "dev"] if name == "qpdf" else []
         run("cmake", "--install", build, *component)

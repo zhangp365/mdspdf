@@ -17,10 +17,12 @@ PY
 tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
 export PATH="/opt/pandoc-3.10/bin:$PATH"
 export CARGO_TARGET_DIR=/work/target/linux
-python3 xtask/native.py
+python3 xtask/native.py --with-qpdf-cli
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
 python3 xtask/check_binary.py target/linux/release/mdspdf
 python3 xtask/acceptance.py --binary target/linux/release/mdspdf
+python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
