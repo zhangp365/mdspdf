@@ -728,6 +728,7 @@ dependencies = [
  "engine-inspector",
  "engine-pandoc",
  "engine-qpdf",
+ "lopdf",
  "mdspdf-core",
  "serde",
  "serde_json",

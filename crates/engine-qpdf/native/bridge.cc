@@ -35,6 +35,10 @@ extern "C" int32_t mdspdf_qpdf_job(
     uint64_t capacity, uint64_t* error_length) noexcept {
     return boundary([&] {
         std::string config(reinterpret_cast<const char*>(json), static_cast<size_t>(length));
+#ifdef MDSPDF_TEST_HOOKS
+        if (config == "test:std-exception") throw std::runtime_error("injected C++ exception");
+        if (config == "test:unknown-exception") throw 42;
+#endif
         QPDFJob job;
         job.initializeFromJson(config);
         job.run();

@@ -45,6 +45,9 @@ fn main() {
             .cpp_link_stdlib("stdc++")
             .cpp_link_stdlib_static(true);
     }
+    if env::var_os("CARGO_FEATURE_TEST_HOOKS").is_some() {
+        build.define("MDSPDF_TEST_HOOKS", None);
+    }
     build.compile("mdspdf_qpdf_bridge");
     if !windows {
         // Rust 显式传入 -lgcc_s；仅 -static-libgcc 不会替换它。

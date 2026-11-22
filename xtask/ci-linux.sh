@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /work
+export PATH="/opt/python/cp312-cp312/bin:$HOME/.cargo/bin:$PATH"
+python3 -m pip install ninja
+if ! command -v cargo >/dev/null; then
+    curl -fsSL https://sh.rustup.rs -o /tmp/mdspdf-rustup.sh
+    sh /tmp/mdspdf-rustup.sh -y --profile minimal --default-toolchain 1.96.1
+fi
+python3 - <<'PY'
+import hashlib, json, pathlib, urllib.request
+dep = json.loads(pathlib.Path('engines.lock').read_text())['pandoc']['linux_test_archive']
+archive = pathlib.Path('/tmp/mdspdf-pandoc.tar.gz')
+urllib.request.urlretrieve(dep['url'], archive)
+assert hashlib.sha256(archive.read_bytes()).hexdigest() == dep['sha256']
+PY
+tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
+export PATH="/opt/pandoc-3.10/bin:$PATH"
+export CARGO_TARGET_DIR=/work/target/linux
+python3 xtask/native.py
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
+cargo test --locked --workspace --features mdspdf-cli/test-hooks
+cargo build --locked --release -p mdspdf-cli
+python3 xtask/check_binary.py target/linux/release/mdspdf
+python3 xtask/acceptance.py --binary target/linux/release/mdspdf

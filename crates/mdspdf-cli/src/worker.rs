@@ -20,6 +20,12 @@ pub enum Request {
         input: PathBuf,
         output: PathBuf,
     },
+    #[cfg(feature = "test-hooks")]
+    Sleep {
+        milliseconds: u64,
+        pid_file: PathBuf,
+        descendant: bool,
+    },
 }
 
 pub fn execute(path: &Path) -> Result<()> {
@@ -49,6 +55,34 @@ pub fn execute(path: &Path) -> Result<()> {
         Request::Baseline { input, output } => {
             let baseline = engine_inspector::baseline(&input)?;
             fs::write(output, serde_json::to_vec_pretty(&baseline)?)?;
+        }
+        #[cfg(feature = "test-hooks")]
+        Request::Sleep {
+            milliseconds,
+            pid_file,
+            descendant,
+        } => {
+            if descendant {
+                let child_request = pid_file.with_extension("request.json");
+                fs::write(
+                    &child_request,
+                    serde_json::to_vec(&Request::Sleep {
+                        milliseconds,
+                        pid_file: pid_file.with_extension("child"),
+                        descendant: false,
+                    })?,
+                )?;
+                let mut child = std::process::Command::new(std::env::current_exe()?)
+                    .arg("__worker")
+                    .arg(child_request)
+                    .spawn()?;
+                fs::write(pid_file, format!("{} {}", std::process::id(), child.id()))?;
+                std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+                child.wait()?;
+            } else {
+                fs::write(pid_file, std::process::id().to_string())?;
+                std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+            }
         }
     }
     Ok(())

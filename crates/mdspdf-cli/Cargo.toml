@@ -19,3 +19,9 @@ engine-pandoc = { path = "../engine-pandoc" }
 engine-inspector = { path = "../engine-inspector" }
 mdspdf-core = { path = "../mdspdf-core" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[features]
+test-hooks = ["engine-qpdf/test-hooks"]
+
+[dev-dependencies]
+lopdf = "0.45"

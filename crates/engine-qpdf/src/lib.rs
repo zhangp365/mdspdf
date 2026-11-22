@@ -94,3 +94,12 @@ pub fn page_count(path: &Path) -> Result<u32> {
     })?;
     Ok(pages)
 }
+
+#[cfg(feature = "test-hooks")]
+pub fn inject_exception(unknown: bool) -> Result<()> {
+    run_json(if unknown {
+        "test:unknown-exception"
+    } else {
+        "test:std-exception"
+    })
+}
