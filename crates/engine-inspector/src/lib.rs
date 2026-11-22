@@ -1,6 +1,29 @@
 use anyhow::Result;
+use mdspdf_core::PageNumber;
 use serde::Serialize;
 use std::{path::Path, time::Instant};
+
+#[derive(Serialize)]
+pub struct ExtractedPage {
+    pub page: u32,
+    pub markdown: String,
+    pub needs_ocr: bool,
+}
+
+/// 隔离 inspector 的零基页码，外部结果一律使用源 PDF 的一基页码。
+pub fn extract(input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+    let indices = pages.iter().map(|p| p.index()).collect::<Vec<_>>();
+    let result = pdf_inspector::extract_pages_markdown(input, Some(&indices))?;
+    Ok(result
+        .pages
+        .into_iter()
+        .map(|page| ExtractedPage {
+            page: page.page + 1,
+            needs_ocr: page.needs_ocr || page.markdown.trim().is_empty(),
+            markdown: page.markdown,
+        })
+        .collect())
+}
 
 #[derive(Serialize)]
 pub struct Baseline {

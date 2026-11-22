@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::json;
 use std::path::Path;
 
@@ -18,18 +18,115 @@ unsafe extern "C" {
         capacity: u64,
         error_length: *mut u64,
     ) -> i32;
+    fn mdspdf_qpdf_inspect(
+        path: *const u8,
+        length: u64,
+        result: *mut *mut u8,
+        result_length: *mut u64,
+        error: *mut u8,
+        capacity: u64,
+        error_length: *mut u64,
+    ) -> i32;
+    fn mdspdf_qpdf_free(buffer: *mut u8);
+    fn mdspdf_qpdf_check(
+        json: *const u8,
+        length: u64,
+        exit_code: *mut i32,
+        error: *mut u8,
+        capacity: u64,
+        error_length: *mut u64,
+    ) -> i32;
 }
+
+#[derive(Debug)]
+pub struct QpdfError {
+    pub kind: i32,
+    pub message: String,
+}
+impl std::fmt::Display for QpdfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "qpdf: {}", self.message)
+    }
+}
+impl std::error::Error for QpdfError {}
 
 fn call(operation: impl FnOnce(*mut u8, u64, *mut u64) -> i32) -> Result<()> {
     let mut error = [0u8; 4096];
     let mut length = 0;
-    if operation(error.as_mut_ptr(), error.len() as u64, &mut length) != 0 {
-        bail!(
-            "qpdf: {}",
-            String::from_utf8_lossy(&error[..length as usize])
-        );
+    let kind = operation(error.as_mut_ptr(), error.len() as u64, &mut length);
+    if kind != 0 {
+        return Err(QpdfError {
+            kind,
+            message: String::from_utf8_lossy(&error[..(length as usize).min(error.len())])
+                .into_owned(),
+        }
+        .into());
     }
     Ok(())
+}
+
+pub fn inspect(path: &Path) -> Result<serde_json::Value> {
+    let path = utf8_path(path)?;
+    let mut result = std::ptr::null_mut();
+    let mut size = 0;
+    // SAFETY: 输入在同步调用期间有效，成功后缓冲区由 Buffer 按分配方 API 释放。
+    call(|error, capacity, length| unsafe {
+        mdspdf_qpdf_inspect(
+            path.as_ptr(),
+            path.len() as u64,
+            &mut result,
+            &mut size,
+            error,
+            capacity,
+            length,
+        )
+    })?;
+    struct Buffer(*mut u8);
+    impl Drop for Buffer {
+        fn drop(&mut self) {
+            unsafe { mdspdf_qpdf_free(self.0) }
+        }
+    }
+    let buffer = Buffer(result);
+    anyhow::ensure!(
+        !buffer.0.is_null() && size <= isize::MAX as u64,
+        "无效的 qpdf 缓冲区"
+    );
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.0, size as usize) };
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+pub fn extract_pages(input: &Path, output: &Path, pages: &[u32]) -> Result<()> {
+    use std::fmt::Write;
+    let mut range = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        if i != 0 {
+            range.push(',');
+        }
+        write!(range, "{page}")?;
+    }
+    run_json(
+        &json!({"inputFile":utf8_path(input)?, "outputFile":utf8_path(output)?,
+        "pages":[{"file":".","range":range}]})
+        .to_string(),
+    )
+}
+
+/// 调用方只提供已校验的检查配置，保留 qpdf 原生标准流和状态。
+pub fn check(config: &serde_json::Value) -> Result<i32> {
+    let config = config.to_string();
+    let mut code = 0;
+    call(|error, capacity, length| unsafe {
+        mdspdf_qpdf_check(
+            config.as_ptr(),
+            config.len() as u64,
+            &mut code,
+            error,
+            capacity,
+            length,
+        )
+    })?;
+    Ok(code)
 }
 
 fn run_json(config: &str) -> Result<()> {

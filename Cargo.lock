@@ -398,6 +398,7 @@ name = "engine-inspector"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mdspdf-core",
  "pdf-inspector",
  "serde",
 ]
@@ -408,6 +409,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mdspdf-core",
+ "thiserror",
  "which",
 ]
 
