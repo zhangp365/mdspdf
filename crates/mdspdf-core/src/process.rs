@@ -33,7 +33,7 @@ pub fn run(program: &Path, args: &[OsString], deadline: Deadline) -> Result<Stri
         return Err(ProcessError::Timeout);
     }
     let mut log = tempfile::tempfile()?;
-    let code = platform::execute(program.as_os_str(), args, &log, deadline)?;
+    let code = platform::execute(program.as_os_str(), args, Some(&log), deadline)?;
     log.seek(SeekFrom::Start(0))?;
     // 诊断最多读 64 KiB，避免失败报告占用过多内存。
     let mut bytes = Vec::new();
@@ -43,6 +43,18 @@ pub fn run(program: &Path, args: &[OsString], deadline: Deadline) -> Result<Stri
         return Err(ProcessError::Exit { code, log });
     }
     Ok(log)
+}
+
+/// 高级入口继承三个标准流并保留引擎退出码，仍使用同一进程监管机制。
+pub fn run_inherited(
+    program: &Path,
+    args: &[OsString],
+    deadline: Deadline,
+) -> Result<i32, ProcessError> {
+    if deadline.expired() {
+        return Err(ProcessError::Timeout);
+    }
+    platform::execute(program.as_os_str(), args, None, deadline)
 }
 
 #[cfg(unix)]
@@ -68,16 +80,18 @@ mod platform {
     pub fn execute(
         program: &OsStr,
         args: &[OsString],
-        log: &File,
+        log: Option<&File>,
         deadline: Deadline,
     ) -> Result<i32, ProcessError> {
-        let child = Command::new(program)
-            .args(args)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log.try_clone()?)
-            .spawn()?;
+        let mut command = Command::new(program);
+        command.args(args).process_group(0);
+        if let Some(log) = log {
+            command
+                .stdin(Stdio::null())
+                .stdout(log.try_clone()?)
+                .stderr(log.try_clone()?);
+        }
+        let child = command.spawn()?;
         let mut group = Group(child);
         loop {
             if let Some(status) = group.0.try_wait()? {
@@ -149,7 +163,7 @@ mod platform {
     pub fn execute(
         program: &OsStr,
         args: &[OsString],
-        log: &File,
+        log: Option<&File>,
         deadline: Deadline,
     ) -> Result<i32, ProcessError> {
         let executable: Vec<u16> = program.encode_wide().chain(Some(0)).collect();
@@ -177,10 +191,27 @@ mod platform {
                 &limits as *const _ as *const _,
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ))?;
-            let out_handle = log.as_raw_handle() as HANDLE;
-            let in_handle = input.as_raw_handle() as HANDLE;
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+            let out_handle = log
+                .map(|f| f.as_raw_handle() as HANDLE)
+                .unwrap_or_else(|| GetStdHandle(STD_OUTPUT_HANDLE));
+            let err_handle = log
+                .map(|f| f.as_raw_handle() as HANDLE)
+                .unwrap_or_else(|| GetStdHandle(STD_ERROR_HANDLE));
+            let in_handle = if log.is_some() {
+                input.as_raw_handle() as HANDLE
+            } else {
+                GetStdHandle(STD_INPUT_HANDLE)
+            };
             checked(SetHandleInformation(
                 out_handle,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
+            checked(SetHandleInformation(
+                err_handle,
                 HANDLE_FLAG_INHERIT,
                 HANDLE_FLAG_INHERIT,
             ))?;
@@ -194,7 +225,7 @@ mod platform {
             startup.dwFlags = STARTF_USESTDHANDLES;
             startup.hStdInput = in_handle;
             startup.hStdOutput = out_handle;
-            startup.hStdError = out_handle;
+            startup.hStdError = err_handle;
             let mut info: PROCESS_INFORMATION = zeroed();
             checked(CreateProcessW(
                 executable.as_ptr(),
