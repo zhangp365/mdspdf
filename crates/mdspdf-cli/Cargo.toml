@@ -1,0 +1,21 @@
+[package]
+name = "mdspdf-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mdspdf"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+clap = { version = "4", features = ["derive"] }
+engine-qpdf = { path = "../engine-qpdf" }
+engine-pandoc = { path = "../engine-pandoc" }
+engine-inspector = { path = "../engine-inspector" }
+mdspdf-core = { path = "../mdspdf-core" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
