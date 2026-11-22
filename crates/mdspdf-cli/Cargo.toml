@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml = "0.9"
 tempfile.workspace = true
 clap = { version = "4", features = ["derive"] }
 engine-qpdf = { path = "../engine-qpdf" }

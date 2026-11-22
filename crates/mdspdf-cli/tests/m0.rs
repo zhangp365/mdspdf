@@ -1,5 +1,7 @@
 use lopdf::{Document, Object, Stream, dictionary};
-use std::{fs, path::Path, process::Command, time::Duration};
+#[cfg(feature = "test-hooks")]
+use std::time::Duration;
+use std::{fs, path::Path, process::Command};
 
 fn pdf(path: &Path, labels: &[&str]) {
     let mut doc = Document::with_version("1.7");

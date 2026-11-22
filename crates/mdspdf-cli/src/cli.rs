@@ -1,0 +1,560 @@
+use clap::{CommandFactory, FromArgMatches, Parser};
+use mdspdf_core::Failure;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+pub const HELP: &str = "mdspdf：面向 Agent 的 PDF CLI\n\n示例：\n  mdspdf info report.pdf\n  mdspdf report.pdf -o report.md\n  mdspdf merge a.pdf b.pdf -o merged.pdf\n  mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf\n  mdspdf split report.pdf -o parts/\n  mdspdf split report.pdf --every 5 -o parts/\n\n命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、baseline、doctor、skill\n帮助：mdspdf help [命令] 或 mdspdf 命令 --help\n高级入口：qpdf --help、pandoc --help；版本：--version\nM2 规划：extract-text、encrypt、decrypt、optimize、extract-images、licenses（M3）\n\n输入：位置参数或 -i/--input FILE；输出：-o/--output FILE\n转换可写 mdspdf source.pdf report.md；合并末尾输出仅在路径不存在时识别。\n通用参数：--json、--force、--timeout-seconds N（默认 60）\nPDF：-p/--pages N-M,odd,even,last；拆分：--every/--size N\n改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。\n转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR\n--json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。\n\nM1：PDF → GFM / Pandoc Markdown / HTML；保留 M0 的 GFM → DOCX。其余转换按 M2 实施。\n需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。\nWindows 安装：winget install --source winget --exact --id JohnMacFarlane.Pandoc\nLinux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。\nhttps://pandoc.org/installing.html\n";
+
+pub fn print_help(command: Option<&str>) {
+    let usage = match command {
+        Some("info") => {
+            "mdspdf info in.pdf [--json]\n默认显示页数、PDF 版本、标题、作者、加密、OCR 页与签名；--json 获取完整元数据。"
+        }
+        Some("convert") => {
+            "mdspdf convert in.pdf -o out.md\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\n可用 -f/--from、-t/--to 指定格式；PDF 可用 --pages 选页。"
+        }
+        Some("merge") => {
+            "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\n保留输入顺序；末尾输出须为不存在的 PDF 路径，已有目标请明确使用 -o。"
+        }
+        Some("extract-pages") => {
+            "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\n保留指定页序与重复页。"
+        }
+        Some("split") => {
+            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --every 5 -o parts/\n--size 是 --every 的别名；默认每页一份，N 须为正整数；-o 须为新目录。"
+        }
+        Some("rotate") => {
+            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\n当前旋转全部页面；角度为 90、180 或 270；指定页面旋转按 M2 实施。"
+        }
+        Some("validate") => "mdspdf validate in.pdf [--json]\n校验 PDF 结构，不改写文件。",
+        Some("baseline") => {
+            "mdspdf baseline in.pdf -o baseline.json\n采集当前引擎的 PDF 提取基线。"
+        }
+        Some("doctor") => "mdspdf doctor [--json]\n检查内置 PDF 引擎与系统 Pandoc 状态。",
+        Some("skill") => "mdspdf skill\n输出内嵌的 Agent 使用说明。",
+        Some("extract-text" | "encrypt" | "decrypt" | "optimize" | "extract-images") => {
+            "此命令按 M2 实施，当前不可用；完整规划见 docs/命令参考.md。"
+        }
+        _ => "",
+    };
+    if !usage.is_empty() {
+        println!("{usage}\n");
+    }
+    print!("{HELP}");
+}
+
+#[derive(Parser, Debug)]
+#[command(name = "mdspdf", disable_help_flag = true, disable_version_flag = true)]
+pub struct Args {
+    pub inputs: Vec<PathBuf>,
+    #[arg(short = 'i', long = "input")]
+    pub named_inputs: Vec<PathBuf>,
+    #[arg(skip)]
+    trailing_positional: bool,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(short = 'f', long)]
+    pub from: Option<String>,
+    #[arg(short = 't', long)]
+    pub to: Option<String>,
+    #[arg(short = 'p', long)]
+    pub pages: Option<String>,
+    #[arg(long, visible_alias = "size")]
+    pub every: Option<u32>,
+    #[arg(long)]
+    pub degrees: Option<u16>,
+    #[arg(long)]
+    pub reference_doc: Option<PathBuf>,
+    #[arg(long)]
+    pub resource_path: Option<OsString>,
+    #[arg(long)]
+    pub json: bool,
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long)]
+    pub ignore_signatures: bool,
+    #[arg(long)]
+    pub allow_partial: bool,
+    #[arg(long, default_value="60", value_parser=clap::value_parser!(u64).range(1..=86400))]
+    pub timeout_seconds: u64,
+    #[arg(long, short = 'h')]
+    pub help: bool,
+    #[arg(long, short = 'V')]
+    pub version: bool,
+}
+
+impl Args {
+    /// 合并两种输入写法，按命令行中的实际顺序保留多输入语义。
+    pub fn parse_args(raw: &[OsString]) -> Result<Self, clap::Error> {
+        let matches = Self::command().try_get_matches_from(raw)?;
+        let mut args = Self::from_arg_matches(&matches)?;
+        let last_positional = matches
+            .indices_of("inputs")
+            .and_then(|mut indices| indices.next_back());
+        let last_named = matches
+            .indices_of("named_inputs")
+            .and_then(|mut indices| indices.next_back());
+        args.trailing_positional =
+            last_positional.is_some_and(|index| last_named.is_none_or(|named| index > named));
+        let mut inputs = matches
+            .indices_of("inputs")
+            .into_iter()
+            .flatten()
+            .zip(std::mem::take(&mut args.inputs))
+            .chain(
+                matches
+                    .indices_of("named_inputs")
+                    .into_iter()
+                    .flatten()
+                    .zip(std::mem::take(&mut args.named_inputs)),
+            )
+            .collect::<Vec<_>>();
+        inputs.sort_unstable_by_key(|(index, _)| *index);
+        args.inputs = inputs.into_iter().map(|(_, path)| path).collect();
+        Ok(args)
+    }
+
+    /// 仅补充可判断的输出短写法；多 PDF 的已有末尾文件仍视为输入。
+    pub fn infer_output(&mut self, command: Option<&str>) {
+        if self.output.is_some() || !self.trailing_positional {
+            return;
+        }
+        let conversion = self.inputs.len() == 2
+            && matches!(command, None | Some("convert"))
+            && self
+                .inputs
+                .first()
+                .and_then(|p| Format::suffix(p))
+                .is_some()
+            && self.inputs.last().and_then(|p| Format::suffix(p)).is_some()
+            && (Format::suffix(&self.inputs[0]) != Some(Format::Pdf)
+                || Format::suffix(&self.inputs[1]) != Some(Format::Pdf));
+        let merge = self.inputs.len() >= 3
+            && matches!(command, None | Some("merge"))
+            && self.from.is_none()
+            && self.to.is_none()
+            && self
+                .inputs
+                .iter()
+                .all(|p| Format::suffix(p) == Some(Format::Pdf))
+            && self
+                .inputs
+                .last()
+                .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
+        if conversion || merge {
+            self.output = self.inputs.pop();
+        }
+    }
+}
+
+pub const COMMANDS: &[&str] = &[
+    "help",
+    "info",
+    "convert",
+    "merge",
+    "extract-pages",
+    "select",
+    "split",
+    "validate",
+    "rotate",
+    "baseline",
+    "skill",
+    "doctor",
+    "extract-text",
+    "encrypt",
+    "decrypt",
+    "optimize",
+    "extract-images",
+];
+
+/// 只在 -- 之前识别命令；先跳过带值选项，避免把输出文件当子命令。
+pub fn explicit(raw: &[OsString]) -> Option<(usize, String)> {
+    let mut i = 1;
+    while i < raw.len() {
+        let text = raw[i].to_string_lossy();
+        if text == "--" {
+            break;
+        }
+        if [
+            "-i",
+            "--input",
+            "-o",
+            "--output",
+            "-f",
+            "--from",
+            "-t",
+            "--to",
+            "--pages",
+            "-p",
+            "--every",
+            "--size",
+            "--degrees",
+            "--reference-doc",
+            "--resource-path",
+            "--timeout-seconds",
+        ]
+        .contains(&text.as_ref())
+        {
+            i += 2;
+            continue;
+        }
+        if text.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return (COMMANDS.contains(&text.as_ref()) || ["pandoc", "qpdf"].contains(&text.as_ref()))
+            .then(|| {
+                (
+                    i,
+                    if text == "select" {
+                        "extract-pages".into()
+                    } else {
+                        text.into_owned()
+                    },
+                )
+            });
+    }
+    None
+}
+
+pub fn requested_json(raw: &[OsString]) -> bool {
+    raw.iter()
+        .skip(1)
+        .take_while(|s| *s != "--")
+        .any(|s| s == "--json")
+}
+
+pub fn parse_error(error: clap::Error, raw: &[OsString]) -> Failure {
+    use clap::error::{ContextKind, ContextValue};
+    let mut failure = Failure::new(2, "invalid_arguments", error.to_string());
+    if let (Some(ContextValue::String(invalid)), Some(suggested)) = (
+        error.get(ContextKind::InvalidArg),
+        error.get(ContextKind::SuggestedArg),
+    ) {
+        let correction = match suggested {
+            ContextValue::String(s) => Some(s.as_str()),
+            ContextValue::Strings(s) => s.first().map(String::as_str),
+            _ => None,
+        };
+        if let Some(correction) = correction {
+            let mut retry = raw
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            if let Some(word) = retry.iter_mut().find(|s| s.as_str() == invalid) {
+                *word = correction.into();
+                failure = failure.with_details(serde_json::json!({"suggestions":[retry]}));
+            }
+        }
+    }
+    failure
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Pdf,
+    Gfm,
+    Markdown,
+    Txt,
+    Docx,
+    Html,
+}
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Gfm => "gfm",
+            Self::Markdown => "markdown",
+            Self::Txt => "plain",
+            Self::Docx => "docx",
+            Self::Html => "html",
+        }
+    }
+    fn parse(text: &str) -> Result<Self, Failure> {
+        match text.to_ascii_lowercase().as_str() {
+            "pdf" => Ok(Self::Pdf),
+            "md" | "gfm" => Ok(Self::Gfm),
+            "markdown" => Ok(Self::Markdown),
+            "txt" | "plain" => Ok(Self::Txt),
+            "docx" => Ok(Self::Docx),
+            "html" => Ok(Self::Html),
+            _ => Err(Failure::new(
+                2,
+                "unsupported_format",
+                format!("不支持的格式：{text}"),
+            )),
+        }
+    }
+    fn suffix(path: &Path) -> Option<Self> {
+        path.extension()
+            .and_then(|s| s.to_str())
+            .and_then(|s| Self::parse(s).ok())
+    }
+    fn resolve(path: Option<&Path>, explicit: Option<&str>) -> Result<Option<Self>, Failure> {
+        let inferred = path.and_then(Self::suffix);
+        let chosen = explicit.map(Self::parse).transpose()?;
+        if let (Some(a), Some(b)) = (inferred, chosen)
+            && a != b
+            && !matches!((a, b), (Self::Gfm, Self::Markdown))
+        {
+            return Err(Failure::new(
+                2,
+                "invalid_arguments",
+                "文件后缀与显式格式冲突",
+            ));
+        }
+        Ok(chosen.or(inferred))
+    }
+}
+
+#[derive(Debug)]
+pub struct Route {
+    pub operation: String,
+    pub source: Option<Format>,
+    pub target: Option<Format>,
+}
+
+pub fn route(args: &Args, explicit: Option<&str>) -> Result<Route, Failure> {
+    let fail = |message| Failure::new(2, "invalid_arguments", message);
+    let source = if args.inputs.len() == 1 {
+        Format::resolve(
+            args.inputs.first().map(PathBuf::as_path),
+            args.from.as_deref(),
+        )?
+    } else {
+        None
+    };
+    let target = Format::resolve(args.output.as_deref(), args.to.as_deref())?;
+    let operation = if let Some(command) = explicit {
+        command.to_owned()
+    } else if args.from.is_some() && args.to.is_some() {
+        "convert".into()
+    } else if args.inputs.len() == 1
+        && source == Some(Format::Pdf)
+        && args.output.is_none()
+        && args.from.is_none()
+        && args.to.is_none()
+        && args.pages.is_none()
+    {
+        "info".into()
+    } else if args.inputs.len() == 1
+        && source == Some(Format::Pdf)
+        && args.pages.is_some()
+        && target == Some(Format::Pdf)
+        && args.from.is_none()
+        && args.to.is_none()
+    {
+        "extract-pages".into()
+    } else if args.inputs.len() > 1 {
+        if args
+            .inputs
+            .iter()
+            .all(|p| Format::suffix(p) == Some(Format::Pdf))
+            && target == Some(Format::Pdf)
+            && args.from.is_none()
+        {
+            "merge".into()
+        } else {
+            return Err(fail(
+                if args
+                    .inputs
+                    .iter()
+                    .all(|p| Format::suffix(p) == Some(Format::Pdf))
+                    && args.output.is_none()
+                {
+                    "多个 PDF 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"
+                } else {
+                    "非 PDF 合并的多输入组合不受支持，请逐个转换"
+                },
+            ));
+        }
+    } else if args.inputs.len() == 1 && source.is_some() && target.is_some() {
+        "convert".into()
+    } else {
+        return Err(fail(
+            "缺少输入或无法确定格式，请查看 mdspdf --help，必要时指定 -f 和 -t",
+        ));
+    };
+    let fail = |message| {
+        Failure::new(2, "invalid_arguments", message)
+            .with_details(serde_json::json!({"operation":operation}))
+    };
+    if !["skill", "doctor"].contains(&operation.as_str()) {
+        if operation == "merge" {
+            if args.inputs.len() < 2 {
+                return Err(fail("merge 至少需要两个输入"));
+            }
+        } else if args.inputs.len() != 1 {
+            return Err(fail("该命令需要且只接受一个输入"));
+        }
+    } else if !args.inputs.is_empty() {
+        return Err(fail("该命令不接受输入文件"));
+    }
+    if args.json && args.output.as_deref() == Some(Path::new("-")) {
+        return Err(fail("--json 与 -o - 冲突，请给产物指定文件路径"));
+    }
+    if args.allow_partial
+        && (operation != "convert"
+            || args.output.is_none()
+            || args.output.as_deref() == Some(Path::new("-")))
+    {
+        return Err(fail("--allow-partial 仅用于转换并须指定输出文件"));
+    }
+    if args.every.is_some() && operation != "split"
+        || args.degrees.is_some() && operation != "rotate"
+        || args.pages.is_some() && !["convert", "extract-pages"].contains(&operation.as_str())
+    {
+        return Err(fail("参数不适用于所选命令"));
+    }
+    if args.ignore_signatures
+        && !["merge", "extract-pages", "split", "rotate"].contains(&operation.as_str())
+        || args.force
+            && !["merge", "extract-pages", "rotate", "convert", "baseline"]
+                .contains(&operation.as_str())
+    {
+        return Err(fail("覆盖或签名参数不适用于所选命令"));
+    }
+    if (args.reference_doc.is_some()
+        || args.resource_path.is_some()
+        || args.from.is_some()
+        || args.to.is_some())
+        && operation != "convert"
+    {
+        return Err(fail("格式、模板和资源参数仅用于 convert"));
+    }
+    if operation == "convert" {
+        let (Some(source), Some(target)) = (source, target) else {
+            return Err(fail("convert 需要通过后缀或 -f/-t 指定源和目标格式"));
+        };
+        if target == Format::Pdf
+            || source == Format::Txt
+            || source == target && source != Format::Gfm && source != Format::Markdown
+        {
+            return Err(Failure::new(
+                2,
+                "unsupported_format",
+                format!("首版不支持 {} → {}", source.name(), target.name()),
+            )
+            .with_details(serde_json::json!({"operation":operation})));
+        }
+        if args.inputs.len() != 1 {
+            return Err(fail("转换只接受一个输入"));
+        }
+        if args.pages.is_some() && source != Format::Pdf {
+            return Err(fail("--pages 仅支持 PDF 输入"));
+        }
+        if args.allow_partial && source != Format::Pdf {
+            return Err(fail("--allow-partial 仅支持 PDF 输入"));
+        }
+        if args.json && args.output.is_none() {
+            return Err(fail("--json 独占 stdout，转换须指定 -o 文件路径"));
+        }
+        if args.output.is_none()
+            && !matches!(
+                target,
+                Format::Gfm | Format::Markdown | Format::Txt | Format::Html
+            )
+        {
+            return Err(fail("二进制转换须指定 -o FILE 或 -o -"));
+        }
+    }
+    if ["merge", "extract-pages", "split", "rotate", "baseline"].contains(&operation.as_str())
+        && args.output.is_none()
+    {
+        return Err(fail(if operation == "merge" {
+            "merge 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"
+        } else {
+            "缺少 -o 输出路径"
+        }));
+    }
+    if ["merge", "extract-pages", "rotate"].contains(&operation.as_str())
+        && target.is_some_and(|f| f != Format::Pdf)
+    {
+        return Err(fail(
+            "PDF 改写命令的输出后缀须为 .pdf，或使用无已知后缀的文件名",
+        ));
+    }
+    if ["info", "validate", "skill", "doctor"].contains(&operation.as_str())
+        && args.output.is_some()
+    {
+        return Err(fail("该命令不接受 -o"));
+    }
+    if operation == "split"
+        && (args.every == Some(0) || args.output.as_deref() == Some(Path::new("-")))
+    {
+        return Err(fail("split --every 须为正整数，输出须为新目录"));
+    }
+    if operation == "rotate" && !matches!(args.degrees, Some(90 | 180 | 270)) {
+        return Err(fail("rotate 须指定 --degrees 90、180 或 270"));
+    }
+    if operation == "extract-pages" && args.pages.is_none() {
+        return Err(fail("extract-pages 须指定 --pages"));
+    }
+    Ok(Route {
+        operation,
+        source,
+        target,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn selected(words: &[&str]) -> Result<String, Failure> {
+        let mut raw = std::iter::once("mdspdf")
+            .chain(words.iter().copied())
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        let command = explicit(&raw);
+        if let Some((i, _)) = &command {
+            raw.remove(*i);
+        }
+        let command = command.as_ref().map(|(_, s)| s.as_str());
+        let mut args = Args::parse_args(&raw).unwrap();
+        args.infer_output(command);
+        route(&args, command).map(|r| r.operation)
+    }
+    #[test]
+    fn routing_table() {
+        for (words, wanted) in [
+            (vec!["a.PDF"], "info"),
+            (
+                vec!["a.pdf", "--pages", "5,1-3,1", "-o", "b.pdf"],
+                "extract-pages",
+            ),
+            (vec!["a.pdf", "b.pdf", "-o", "c.pdf"], "merge"),
+            (vec!["a.pdf", "-o", "b.md"], "convert"),
+            (vec!["a.pdf", "b.md"], "convert"),
+            (vec!["convert", "a.pdf", "b.md"], "convert"),
+            (
+                vec!["-i", "a.pdf", "-p", "5,1-3,1", "-o", "b.pdf"],
+                "extract-pages",
+            ),
+            (
+                vec![
+                    "select", "--input", "a.pdf", "--pages", "5,1-3,1", "-o", "b.pdf",
+                ],
+                "extract-pages",
+            ),
+            (
+                vec!["a.unknown", "-f", "pdf", "-t", "gfm", "-o", "b.md"],
+                "convert",
+            ),
+        ] {
+            assert_eq!(selected(&words).unwrap(), wanted);
+        }
+        for words in [
+            vec!["a.docx", "-o", "b.pdf"],
+            vec!["a.pdf", "b.md", "-o", "c.pdf"],
+            vec!["a.pdf", "-f", "docx", "-t", "gfm"],
+            vec!["a.pdf", "-o", "-"],
+            vec!["split", "a.pdf", "--every", "0", "-o", "parts"],
+            vec!["a.pdf", "-o", "-", "-t", "gfm", "--json"],
+        ] {
+            assert!(selected(&words).is_err(), "{words:?}");
+        }
+        assert!(explicit(&["mdspdf".into(), "--".into(), "info".into()]).is_none());
+        assert!(explicit(&["mdspdf".into(), "--input".into(), "select".into()]).is_none());
+    }
+}

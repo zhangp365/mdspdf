@@ -1,236 +1,172 @@
+mod advanced;
+mod app;
+mod cli;
 mod worker;
 
-use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
-use engine_qpdf::Rotation;
-use mdspdf_core::{Deadline, Output, ProcessError, run};
+use mdspdf_core::Failure;
 use std::{
-    ffi::OsString,
-    fs::{self, File},
-    path::{Path, PathBuf},
-    time::Duration,
+    io::{self, Write},
+    path::Path,
 };
-use worker::Request;
-
-#[derive(Parser)]
-#[command(
-    name = "mdspdf",
-    version,
-    about = "M0 原型：静态 qpdf 与系统 Pandoc 验证",
-    long_about = "M0 原型，尚未提供完整 Agent CLI 或签名保护。请使用测试文件。\n\n示例：\n  mdspdf merge a.pdf b.pdf -o merged.pdf\n  mdspdf rotate a.pdf --degrees 90 -o rotated.pdf\n  mdspdf convert notes.md -o notes.docx --reference-doc style.docx\n  mdspdf baseline a.pdf -o baseline.json"
-)]
-struct Cli {
-    #[arg(long, global = true, default_value = "60", value_parser = clap::value_parser!(u64).range(1..=86400))]
-    timeout_seconds: u64,
-    #[command(subcommand)]
-    command: Operation,
-}
-
-#[derive(Subcommand)]
-enum Operation {
-    /// 合并 PDF，按输入顺序保留全部页面
-    Merge {
-        #[arg(required = true, num_args = 2..)]
-        inputs: Vec<PathBuf>,
-        #[arg(short, long)]
-        output: PathBuf,
-    },
-    /// 顺时针旋转全部页面（90、180、270）
-    Rotate {
-        input: PathBuf,
-        #[arg(long)]
-        degrees: u16,
-        #[arg(short, long)]
-        output: PathBuf,
-    },
-    /// 中文 Markdown → DOCX；图片相对输入目录解析
-    Convert {
-        input: PathBuf,
-        #[arg(short, long)]
-        output: PathBuf,
-        #[arg(long)]
-        reference_doc: Option<PathBuf>,
-    },
-    /// 采集单份 PDF 的 Markdown、OCR 提示与提取耗时，供人工评分
-    Baseline {
-        input: PathBuf,
-        #[arg(short, long)]
-        output: PathBuf,
-    },
-    #[command(name = "__worker", hide = true)]
-    Worker { request: PathBuf },
-}
 
 fn main() -> std::process::ExitCode {
-    let outcome = std::panic::catch_unwind(|| execute(Cli::parse()));
-    let code = match outcome {
-        Ok(Ok(())) => 0,
-        Ok(Err(error)) => {
-            eprintln!("{error:#}");
-            if error.chain().any(|e| {
-                matches!(
-                    e.downcast_ref::<ProcessError>(),
-                    Some(ProcessError::Timeout)
-                )
-            }) {
-                6
-            } else if let Some(code) = error.downcast_ref::<ExitCode>() {
-                code.0
+    let raw = std::env::args_os().collect::<Vec<_>>();
+    #[cfg(feature = "test-hooks")]
+    if raw.get(1).is_some_and(|s| s == "--version")
+        && let Some(version) = std::env::var_os("MDSPDF_TEST_PANDOC_VERSION")
+    {
+        if version == "exit:9" {
+            return std::process::ExitCode::from(9);
+        }
+        println!("pandoc {}", version.to_string_lossy());
+        return std::process::ExitCode::SUCCESS;
+    }
+    if raw.get(1).is_some_and(|s| s == "__worker") {
+        let outcome = std::panic::catch_unwind(|| {
+            if let Some(response) = raw.get(3) {
+                worker::respond(Path::new(&raw[2]), Path::new(response))
             } else {
+                worker::execute(Path::new(&raw[2]))
+            }
+        });
+        return std::process::ExitCode::from(match outcome {
+            Ok(Ok(())) => 0,
+            Ok(Err(e)) => {
+                eprintln!("{e:#}");
                 5
             }
+            Err(_) => 1,
+        });
+    }
+    let explicit = cli::explicit(&raw);
+    let is_advanced = explicit
+        .as_ref()
+        .is_some_and(|(_, s)| ["qpdf", "pandoc"].contains(&s.as_str()));
+    let json = if is_advanced {
+        explicit
+            .as_ref()
+            .is_some_and(|(i, _)| cli::requested_json(&raw[..*i]))
+    } else {
+        cli::requested_json(&raw)
+    };
+    let mut operation = explicit.as_ref().map(|(_, s)| s.clone());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> Result<u8, Failure> {
+            #[cfg(feature = "test-hooks")]
+            if raw.get(1).is_some_and(|s| s == "__panic") {
+                panic!("injected Rust panic");
+            }
+            if operation.as_deref() == Some("help") {
+                let mut requested = raw.clone();
+                requested.remove(explicit.as_ref().unwrap().0);
+                let topic = cli::explicit(&requested);
+                if let Some((index, _)) = &topic {
+                    requested.remove(*index);
+                }
+                let args = cli::Args::parse_args(&requested)
+                    .map_err(|error| cli::parse_error(error, &raw))?;
+                if !args.inputs.is_empty() || topic.as_ref().is_some_and(|(_, s)| s == "help") {
+                    return Err(Failure::new(
+                        2,
+                        "invalid_arguments",
+                        "未知帮助主题，请使用 mdspdf help 或 mdspdf help COMMAND",
+                    ));
+                }
+                let topic = topic.as_ref().map(|(_, s)| s.as_str());
+                if let Some(command @ ("qpdf" | "pandoc")) = topic {
+                    advanced::print_help(command);
+                } else {
+                    cli::print_help(topic);
+                }
+                return Ok(0);
+            }
+            if is_advanced {
+                return advanced::execute(&raw, explicit.as_ref().unwrap(), json);
+            }
+            let mut normalized = raw.clone();
+            if let Some((index, _)) = &explicit {
+                normalized.remove(*index);
+            }
+            let mut args = cli::Args::parse_args(&normalized)
+                .map_err(|error| cli::parse_error(error, &raw))?;
+            if args.help {
+                cli::print_help(operation.as_deref());
+                return Ok(0);
+            }
+            if args.version {
+                println!(
+                    "mdspdf {}\nqpdf 12.4.2\npdf-inspector 1.26.1\nPandoc >= 3.10（按需使用系统版本）",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(0);
+            }
+            args.infer_output(operation.as_deref());
+            let route = cli::route(&args, operation.as_deref())?;
+            operation = Some(route.operation.clone());
+            if route.operation == "skill" {
+                print!("{}", include_str!("../../../assets/SKILL.md"));
+                return Ok(0);
+            }
+            let report = app::execute(&args, &route, &raw)?;
+            let code = if report["status"] == "partial" { 7 } else { 0 };
+            if json {
+                write_json(&report)
+                    .map_err(|e| Failure::new(5, "output_write_failed", e.to_string()))?;
+            } else if route.operation == "info" {
+                println!(
+                    "{} 页；PDF {}；加密：{}",
+                    report["pages"],
+                    report["pdf_version"].as_str().unwrap_or("?"),
+                    report["encrypted"]
+                );
+                println!(
+                    "标题：{}",
+                    report["metadata"]["Title"].as_str().unwrap_or("未设置")
+                );
+                println!(
+                    "作者：{}",
+                    report["metadata"]["Author"].as_str().unwrap_or("未设置")
+                );
+                println!(
+                    "需 OCR 页面：{}；签名：{}",
+                    report["pages_needing_ocr"], report["signatures"]
+                );
+            } else if route.operation == "doctor" {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else if report["outputs"].as_array().is_some_and(|s| !s.is_empty()) {
+                eprintln!("已生成 {}", report["outputs"]);
+            }
+            if !json {
+                for warning in report["warnings"].as_array().into_iter().flatten() {
+                    eprintln!("警告：{warning}");
+                }
+            }
+            Ok(code)
+        },
+    ));
+    let code = match outcome {
+        Ok(Ok(code)) => code,
+        Ok(Err(error)) => {
+            if json {
+                let _ = write_json(&error.report(operation.as_deref()));
+            }
+            eprintln!("{error}");
+            error.exit
         }
         Err(_) => {
-            eprintln!("internal_error: Rust panic");
+            let error = Failure::new(1, "internal_error", "已捕获 Rust panic");
+            if json {
+                let _ = write_json(&error.report(operation.as_deref()));
+            }
+            eprintln!("{error}");
             1
         }
     };
     std::process::ExitCode::from(code)
 }
 
-#[derive(Debug)]
-struct ExitCode(u8);
-impl std::fmt::Display for ExitCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "退出码 {}", self.0)
-    }
-}
-impl std::error::Error for ExitCode {}
-
-fn input_file(path: &Path) -> Result<PathBuf> {
-    let path =
-        fs::canonicalize(path).with_context(|| format!("无法访问输入：{}", path.display()))?;
-    ensure!(path.is_file(), "输入须为文件：{}", path.display());
-    File::open(&path)?;
-    Ok(path)
-}
-
-fn prepare(output: &Path, inputs: &[PathBuf]) -> Result<Output> {
-    Output::prepare(output, inputs).map_err(|e| e.context(ExitCode(2)))
-}
-
-fn execute(cli: Cli) -> Result<()> {
-    if let Operation::Worker { request } = &cli.command {
-        return worker::execute(request);
-    }
-    let deadline = Deadline::after(Duration::from_secs(cli.timeout_seconds));
-    let task = tempfile::tempdir()?;
-    let output = match cli.command {
-        Operation::Worker { .. } => unreachable!(),
-        Operation::Merge { inputs, output } => {
-            let inputs = inputs
-                .iter()
-                .map(|p| input_file(p))
-                .collect::<Result<Vec<_>>>()
-                .map_err(|e| e.context(ExitCode(2)))?;
-            let staged = prepare(&output, &inputs)?;
-            work(
-                &Request::Merge {
-                    inputs,
-                    output: staged.path().to_owned(),
-                },
-                task.path(),
-                deadline,
-            )?;
-            staged
-        }
-        Operation::Rotate {
-            input,
-            degrees,
-            output,
-        } => {
-            Rotation::new(degrees).map_err(|e| e.context(ExitCode(2)))?;
-            let input = input_file(&input).map_err(|e| e.context(ExitCode(2)))?;
-            let staged = prepare(&output, std::slice::from_ref(&input))?;
-            work(
-                &Request::Rotate {
-                    input,
-                    output: staged.path().to_owned(),
-                    degrees,
-                },
-                task.path(),
-                deadline,
-            )?;
-            staged
-        }
-        Operation::Baseline { input, output } => {
-            let input = input_file(&input).map_err(|e| e.context(ExitCode(2)))?;
-            let staged = prepare(&output, std::slice::from_ref(&input))?;
-            work(
-                &Request::Baseline {
-                    input,
-                    output: staged.path().to_owned(),
-                },
-                task.path(),
-                deadline,
-            )?;
-            staged
-        }
-        Operation::Convert {
-            input,
-            output,
-            reference_doc,
-        } => {
-            if !input
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("gfm"))
-            {
-                return Err(anyhow::anyhow!("M0 convert 仅接受 Markdown 输入").context(ExitCode(2)));
-            }
-            if !output
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
-            {
-                return Err(anyhow::anyhow!("M0 convert 仅支持 DOCX 输出").context(ExitCode(2)));
-            }
-            let input = input_file(&input).map_err(|e| e.context(ExitCode(2)))?;
-            let reference = reference_doc
-                .as_deref()
-                .map(input_file)
-                .transpose()
-                .map_err(|e| e.context(ExitCode(2)))?;
-            let mut inputs = vec![input.clone()];
-            inputs.extend(reference.iter().cloned());
-            let staged = prepare(&output, &inputs)?;
-            let pandoc =
-                engine_pandoc::Pandoc::discover(deadline).map_err(|e| e.context(ExitCode(8)))?;
-            pandoc.to_docx(&input, staged.path(), reference.as_deref(), deadline)?;
-            verify_docx(staged.path())?;
-            eprintln!("Pandoc {}", pandoc.version());
-            staged
-        }
-    };
-    ensure!(!deadline.expired(), ProcessError::Timeout);
-    let path = output.commit()?;
-    println!("已生成 {}", path.display());
-    Ok(())
-}
-
-fn work(request: &Request, task: &Path, deadline: Deadline) -> Result<()> {
-    let file = task.join("request.json");
-    fs::write(&file, serde_json::to_vec(request)?)?;
-    let log = run(
-        &std::env::current_exe()?,
-        &[OsString::from("__worker"), file.into_os_string()],
-        deadline,
-    )?;
-    if !log.trim().is_empty() {
-        eprint!("{log}");
-    }
-    Ok(())
-}
-
-fn verify_docx(path: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(File::open(path)?)?;
-    for entry in [
-        "[Content_Types].xml",
-        "word/document.xml",
-        "word/_rels/document.xml.rels",
-    ] {
-        ensure!(
-            archive.by_name(entry)?.size() > 0,
-            "DOCX 缺少必要条目：{entry}"
-        );
-    }
-    Ok(())
+fn write_json(value: &serde_json::Value) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value)?;
+    out.write_all(b"\n")
 }
