@@ -1,4 +1,4 @@
-use crate::{Budget, PageNumber, PdfInspection, PdfSource, Rotation};
+use crate::{Budget, DecryptedPdf, PageNumber, Password, PdfInspection, PdfSource, Rotation};
 use anyhow::Result;
 use serde::Serialize;
 use std::{ffi::OsString, path::Path};
@@ -38,13 +38,31 @@ pub trait PdfEngine {
         output: &Path,
         pages: &[PageNumber],
     ) -> Result<()>;
-    fn rotate(&self, input: PdfSource<'_>, output: &Path, rotation: Rotation) -> Result<()>;
+    fn rotate(
+        &self,
+        input: PdfSource<'_>,
+        output: &Path,
+        rotation: Rotation,
+        pages: &[PageNumber],
+    ) -> Result<()>;
+    fn optimize(&self, input: PdfSource<'_>, output: &Path) -> Result<()>;
+    fn encrypt(
+        &self,
+        input: PdfSource<'_>,
+        output: &Path,
+        user: Option<&Password>,
+        owner: &Password,
+    ) -> Result<()>;
+    fn decrypt(&self, input: PdfSource<'_>, output: &Path) -> Result<()>;
+    fn decrypt_to_memory(&self, input: PdfSource<'_>) -> Result<DecryptedPdf>;
     fn check(&self, config: &serde_json::Value) -> Result<i32>;
     fn page_count(&self, path: &Path) -> Result<u32>;
 }
 
 pub trait TextExtractor {
     fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
+    fn extract_memory(&self, input: &[u8], pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
+    fn baseline_memory(&self, input: &[u8]) -> Result<BaselineReport>;
     fn baseline(&self, input: &Path) -> Result<BaselineReport>;
 }
 

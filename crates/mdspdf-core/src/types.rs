@@ -78,25 +78,54 @@ impl Operation {
     pub fn is_pdf_rewrite(self) -> bool {
         matches!(
             self,
-            Self::Merge | Self::ExtractPages | Self::Split | Self::Rotate
+            Self::Merge
+                | Self::ExtractPages
+                | Self::Split
+                | Self::Rotate
+                | Self::Optimize
+                | Self::Encrypt
+                | Self::Decrypt
         )
     }
 
     pub fn allows_force(self) -> bool {
         matches!(
             self,
-            Self::Merge | Self::ExtractPages | Self::Rotate | Self::Convert | Self::Baseline
+            Self::Merge
+                | Self::ExtractPages
+                | Self::Rotate
+                | Self::Convert
+                | Self::Baseline
+                | Self::Optimize
+                | Self::Encrypt
+                | Self::Decrypt
+                | Self::ExtractText
         )
     }
 
     pub fn allows_pages(self) -> bool {
-        matches!(self, Self::Convert | Self::ExtractPages)
+        matches!(
+            self,
+            Self::Convert
+                | Self::ExtractPages
+                | Self::Rotate
+                | Self::ExtractText
+                | Self::ExtractImages
+        )
     }
 
     pub fn requires_output(self) -> bool {
         matches!(
             self,
-            Self::Merge | Self::ExtractPages | Self::Split | Self::Rotate | Self::Baseline
+            Self::Merge
+                | Self::ExtractPages
+                | Self::Split
+                | Self::Rotate
+                | Self::Baseline
+                | Self::Optimize
+                | Self::Encrypt
+                | Self::Decrypt
+                | Self::ExtractImages
         )
     }
 
@@ -108,7 +137,15 @@ impl Operation {
     }
 
     pub fn is_pdf_file_output(self) -> bool {
-        matches!(self, Self::Merge | Self::ExtractPages | Self::Rotate)
+        matches!(
+            self,
+            Self::Merge
+                | Self::ExtractPages
+                | Self::Rotate
+                | Self::Optimize
+                | Self::Encrypt
+                | Self::Decrypt
+        )
     }
 
     pub fn expects_no_inputs(self) -> bool {
@@ -125,6 +162,8 @@ impl Operation {
             }
             "-p" | "--pages" => self.allows_pages(),
             "--every" | "--size" | "--pages-per-part" => self == Self::Split,
+            "--password-file" => !self.expects_no_inputs(),
+            "--owner-password-file" => self == Self::Encrypt,
             "--degrees" => self == Self::Rotate,
             "--force" => self.allows_force(),
             "--ignore-signatures" => self.is_pdf_rewrite(),

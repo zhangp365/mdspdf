@@ -2,6 +2,7 @@ pub mod cancel;
 pub mod console;
 mod output;
 mod pages;
+mod password;
 mod process;
 mod report;
 mod rotation;
@@ -12,6 +13,7 @@ pub mod versions;
 
 pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, OutputError};
 pub use pages::{PageNumber, PageOrder, PageSelection};
+pub use password::{DecryptedPdf, Password};
 pub use process::{Budget, ProcessError, run, run_inherited};
 pub use report::Failure;
 pub use rotation::Rotation;

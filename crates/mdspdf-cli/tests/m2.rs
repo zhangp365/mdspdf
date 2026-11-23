@@ -1,5 +1,4 @@
 mod common;
-#[cfg(feature = "test-hooks")]
 use common::*;
 use std::fs;
 #[cfg(feature = "test-hooks")]
@@ -85,4 +84,166 @@ fn directory_quota_is_checked_before_publish() {
         Err(mdspdf_core::OutputError::OutputTooLarge(_))
     ));
     assert!(!destination.exists());
+}
+
+#[test]
+fn passwords_rewrites_and_selected_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 5, false);
+    let user = dir.path().join("user.txt");
+    let owner = dir.path().join("owner.txt");
+    fs::write(&user, " open secret  \r\n").unwrap();
+    fs::write(&owner, "owner secret\n").unwrap();
+    let encrypted = dir.path().join("encrypted.pdf");
+    let result = report(
+        &[
+            "encrypt".as_ref(),
+            input.as_os_str(),
+            "--password-file".as_ref(),
+            user.as_os_str(),
+            "--owner-password-file".as_ref(),
+            owner.as_os_str(),
+            "-o".as_ref(),
+            encrypted.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(result["output_encrypted"], true);
+    assert_eq!(result["encryption"]["algorithm"], "AES-256");
+    assert_eq!(
+        report(&[encrypted.as_os_str()], 3)["error"]["code"],
+        "password_required"
+    );
+    let wrong = dir.path().join("wrong.txt");
+    fs::write(&wrong, "wrong").unwrap();
+    assert_eq!(
+        report(
+            &[
+                encrypted.as_os_str(),
+                "--password-file".as_ref(),
+                wrong.as_os_str()
+            ],
+            3
+        )["error"]["code"],
+        "invalid_password"
+    );
+    let info = report(
+        &[
+            encrypted.as_os_str(),
+            "--password-file".as_ref(),
+            user.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(info["encrypted"], true);
+    assert_eq!(info["pages_needing_ocr"], serde_json::json!([]));
+    for (n, password) in [&user, &owner].into_iter().enumerate() {
+        let output = dir.path().join(format!("decrypted-{n}.pdf"));
+        let result = report(
+            &[
+                "decrypt".as_ref(),
+                encrypted.as_os_str(),
+                "--password-file".as_ref(),
+                password.as_os_str(),
+                "-o".as_ref(),
+                output.as_os_str(),
+            ],
+            0,
+        );
+        assert_eq!(result["output_encrypted"], false);
+        assert_eq!(result["was_encrypted"], true);
+    }
+    let rotated = dir.path().join("rotated.pdf");
+    let result = report(
+        &[
+            "rotate".as_ref(),
+            encrypted.as_os_str(),
+            "--password-file".as_ref(),
+            user.as_os_str(),
+            "--degrees".as_ref(),
+            "90".as_ref(),
+            "--pages".as_ref(),
+            "4,2-3,2".as_ref(),
+            "-o".as_ref(),
+            rotated.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(result["rotated_pages"], serde_json::json!([2, 3, 4]));
+    assert_eq!(result["output_encrypted"], true);
+    let plain = dir.path().join("rotation-plain.pdf");
+    report(
+        &[
+            "decrypt".as_ref(),
+            rotated.as_os_str(),
+            "--password-file".as_ref(),
+            user.as_os_str(),
+            "-o".as_ref(),
+            plain.as_os_str(),
+        ],
+        0,
+    );
+    let doc = lopdf::Document::load(plain).unwrap();
+    for (number, id) in doc.get_pages() {
+        let rotation = doc
+            .get_dictionary(id)
+            .unwrap()
+            .get(b"Rotate")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0);
+        assert_eq!(rotation, if (2..=4).contains(&number) { 90 } else { 0 });
+    }
+    let optimized = dir.path().join("optimized.pdf");
+    let result = report(
+        &[
+            "optimize".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            optimized.as_os_str(),
+        ],
+        0,
+    );
+    assert!(result["input_bytes"].as_u64().unwrap() > 0);
+    assert!(result["saved_bytes"].is_number());
+    assert!(!result.to_string().contains("secret"));
+}
+
+#[test]
+fn new_rewrites_share_signature_preflight_and_password_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("signed.pdf");
+    let password = dir.path().join("password.txt");
+    fs::write(&password, "secret").unwrap();
+    pdf(&input, 1, false);
+    signature(&input, "certification");
+    for operation in ["optimize", "encrypt", "decrypt"] {
+        let output = dir.path().join(format!("{operation}.pdf"));
+        let mut args = vec![
+            operation.as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ];
+        if operation == "encrypt" {
+            args.extend(["--password-file".as_ref(), password.as_os_str()]);
+        }
+        assert_eq!(report(&args, 2)["error"]["code"], "signed_pdf");
+        assert!(!output.exists());
+    }
+    for bytes in [vec![255], vec![b'x'; 1025], vec![0]] {
+        fs::write(&password, bytes).unwrap();
+        assert_eq!(
+            report(
+                &[
+                    input.as_os_str(),
+                    "--password-file".as_ref(),
+                    password.as_os_str()
+                ],
+                2
+            )["error"]["code"],
+            "invalid_arguments"
+        );
+    }
 }

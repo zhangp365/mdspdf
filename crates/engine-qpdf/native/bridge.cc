@@ -1,4 +1,6 @@
 #include "bridge.h"
+#include <qpdf/QPDFWriter.hh>
+#include <sstream>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFJob.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
@@ -191,10 +193,10 @@ JSON build_metadata(QPDF& pdf) {
     return metadata;
 }
 
-JSON inspect_pdf(std::string const& filename, bool strict_signatures) {
+JSON inspect_pdf(std::string const& filename, bool strict_signatures, char const* password) {
     QPDF pdf;
     pdf.setSuppressWarnings(true);
-    pdf.processFile(filename.c_str());
+    pdf.processFile(filename.c_str(), password);
     auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
     auto size = std::filesystem::file_size(
         std::filesystem::path(std::u8string(filename.begin(), filename.end())));
@@ -235,7 +237,8 @@ extern "C" int32_t mdspdf_qpdf_job(
         if (config == "test:unknown-exception") throw 42;
 #endif
         QPDFJob job;
-        job.getLogger()->setOutputStreams(&std::cerr, &std::cerr);
+        std::ostringstream diagnostics;
+        job.getLogger()->setOutputStreams(&diagnostics, &diagnostics);
         job.initializeFromJson(config);
         job.run();
         if (job.getExitCode() != 0 && job.getExitCode() != 3) {
@@ -245,7 +248,7 @@ extern "C" int32_t mdspdf_qpdf_job(
 }
 
 extern "C" int32_t mdspdf_qpdf_inspect(
-    const uint8_t* path, uint64_t length, uint8_t strict_signatures,
+    const uint8_t* path, uint64_t length, const char* password, uint8_t strict_signatures,
     uint8_t** result, uint64_t* result_length,
     uint8_t* error, uint64_t capacity, uint64_t* error_length) noexcept {
     if (result) *result = nullptr;
@@ -254,7 +257,7 @@ extern "C" int32_t mdspdf_qpdf_inspect(
         if (!path || !result || !result_length) throw std::invalid_argument("null inspect argument");
         auto json = inspect_pdf(
             std::string(reinterpret_cast<const char*>(path), static_cast<size_t>(length)),
-            strict_signatures != 0).unparse();
+            strict_signatures != 0, password).unparse();
         auto alloc_size = std::max<size_t>(json.size(), 1);
         auto buffer = static_cast<uint8_t*>(std::malloc(alloc_size));
         if (!buffer) throw std::bad_alloc();
@@ -298,5 +301,31 @@ extern "C" int32_t mdspdf_qpdf_probe(
         pdf.setSuppressWarnings(true);
         pdf.processFile(filename.c_str());
         *pages = static_cast<uint32_t>(QPDFPageDocumentHelper(pdf).getAllPages().size());
+    }, error, capacity, error_length);
+}
+
+extern "C" int32_t mdspdf_qpdf_decrypt_memory(
+    const uint8_t* path, uint64_t length, const char* password,
+    uint8_t** result, uint64_t* result_length,
+    uint8_t* error, uint64_t capacity, uint64_t* error_length) noexcept {
+    if (result) *result = nullptr;
+    if (result_length) *result_length = 0;
+    return boundary([&] {
+        if (!path || !result || !result_length) throw std::invalid_argument("null decrypt argument");
+        std::string filename(reinterpret_cast<const char*>(path), static_cast<size_t>(length));
+        QPDF pdf;
+        pdf.setSuppressWarnings(true);
+        pdf.processFile(filename.c_str(), password);
+        QPDFWriter writer(pdf);
+        writer.setOutputMemory();
+        writer.setPreserveEncryption(false);
+        writer.write();
+        auto bytes = writer.getBufferSharedPointer();
+        if (bytes->getSize() > 1024ULL * 1024 * 1024) throw std::runtime_error("decrypted PDF exceeds 1 GiB");
+        auto buffer = static_cast<uint8_t*>(std::malloc(std::max<size_t>(1, bytes->getSize())));
+        if (!buffer) throw std::bad_alloc();
+        std::memcpy(buffer, bytes->getBuffer(), bytes->getSize());
+        *result = buffer;
+        *result_length = bytes->getSize();
     }, error, capacity, error_length);
 }

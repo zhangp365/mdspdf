@@ -115,7 +115,7 @@ pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, F
 }
 
 pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Failure> {
-    validate_m1_scope(args, route)?;
+    validate_scope(args, route)?;
     let timeout = TimeoutSeconds::new(args.timeout_seconds)?;
     let deadline = Budget::after(timeout.as_duration());
     let task_dir = tempfile::tempdir()
@@ -131,6 +131,12 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     let reference = args.reference_doc.as_deref().map(input).transpose()?;
     let mut protected = inputs.clone();
     protected.extend(reference.iter().cloned());
+    for password in [&args.password_file, &args.owner_password_file]
+        .into_iter()
+        .flatten()
+    {
+        protected.push(input(password)?);
+    }
     let staged = prepare_staged_output(args, route, &protected, task_dir.path())?;
     let needs_pandoc = route.operation == Operation::Convert && route.target != Some(Format::Gfm);
     let pandoc = if needs_pandoc {
@@ -167,8 +173,11 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     Ok(report)
 }
 
-fn validate_m1_scope(args: &Args, route: &Route) -> Result<(), Failure> {
-    if route.operation.is_m2_planned() {
+fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
+    if matches!(
+        route.operation,
+        Operation::ExtractText | Operation::ExtractImages
+    ) {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedOption,
             "此操作按 M2 实施",
@@ -223,7 +232,7 @@ fn run_pdf_pipeline(
             inputs: worker_inputs,
             originals: inputs.to_vec(),
             output: Some(worker_output.to_owned()),
-            password_file: None,
+            password_file: args.password_file.clone(),
             ignore_signatures: args.ignore_signatures,
         }),
         task_dir,
@@ -332,6 +341,17 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
             target: PdfTarget::Gfm,
         },
         Operation::Baseline => TaskSpec::Baseline,
+        Operation::Optimize => TaskSpec::Optimize,
+        Operation::Decrypt => TaskSpec::Decrypt,
+        Operation::Encrypt => TaskSpec::Encrypt {
+            user: args.password_file.clone(),
+            owner: args
+                .owner_password_file
+                .as_ref()
+                .or(args.password_file.as_ref())
+                .cloned()
+                .expect("已校验密码参数"),
+        },
         _ => {
             return Err(Failure::from_code(
                 ErrorCode::UnsupportedOption,

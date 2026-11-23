@@ -1,6 +1,6 @@
 use super::*;
 pub(super) fn run_info(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     inspector: &dyn TextExtractor,
     report: &mut Value,
@@ -14,7 +14,7 @@ pub(super) fn run_info(
     let selected = (1..=info.pages)
         .map(|page| PageNumber::try_from(page).expect("一基页码"))
         .collect::<Vec<_>>();
-    match inspector.extract(&task.inputs[0], &selected) {
+    match task.extract(inspector, &selected) {
         Ok(pages) => {
             report["pages_needing_ocr"] = json!(
                 pages
@@ -34,15 +34,15 @@ pub(super) fn run_info(
 }
 
 pub(super) fn run_convert(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     inspector: &dyn TextExtractor,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
     let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
-    let extracted = inspector
-        .extract(&task.inputs[0], &pages)
+    let extracted = task
+        .extract(inspector, &pages)
         .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
     let skipped = extracted
         .iter()
@@ -82,9 +82,13 @@ pub(super) fn run_convert(
     Ok(())
 }
 
-pub(super) fn run_baseline(task: &Task, inspector: &dyn TextExtractor) -> Result<()> {
+pub(super) fn run_baseline(task: &Job, inspector: &dyn TextExtractor) -> Result<()> {
     let output = task.output.as_deref().context("缺少输出路径")?;
-    let report = inspector.baseline(&task.inputs[0])?;
+    let report = if let Some(bytes) = &task.decrypted {
+        inspector.baseline_memory(bytes.as_ref())?
+    } else {
+        inspector.baseline(&task.inputs[0])?
+    };
     fs::write(output, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }

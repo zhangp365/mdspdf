@@ -1,6 +1,6 @@
 use super::*;
 pub(super) fn run_merge(
-    task: &Task,
+    task: &Job,
     inspections: &[PdfInspection],
     pdf: &dyn PdfEngine,
     report: &mut Value,
@@ -10,7 +10,8 @@ pub(super) fn run_merge(
         &task
             .inputs
             .iter()
-            .map(|p| p.as_path().into())
+            .enumerate()
+            .map(|(i, _)| task.source(i))
             .collect::<Vec<_>>(),
         output,
     )?;
@@ -24,12 +25,13 @@ pub(super) fn run_merge(
             .map(|v| &v.signatures)
             .collect::<Vec<_>>()
     );
+    report["output_encrypted"] = json!(written.encrypted);
     report["signatures"] = json!(written.signatures);
     Ok(())
 }
 
 pub(super) fn run_extract_pages(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     pdf: &dyn PdfEngine,
     report: &mut Value,
@@ -37,8 +39,8 @@ pub(super) fn run_extract_pages(
     let selected =
         PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Sequence)?.into_vec();
     let output = task.output.as_deref().context("缺少输出路径")?;
-    pdf.extract_pages(task.inputs[0].as_path().into(), output, &selected)?;
-    let written = pdf.inspect(output.into(), false)?;
+    pdf.extract_pages(task.source(0), output, &selected)?;
+    let written = pdf.inspect(task.written(output), false)?;
     anyhow::ensure!(
         written.pages as usize == selected.len(),
         "选页产物页数不匹配"
@@ -47,12 +49,13 @@ pub(super) fn run_extract_pages(
     report["processed_pages"] = json!(numbers);
     report["pages"] = json!(selected.len());
     report["input_signatures"] = json!(info.signatures);
+    report["output_encrypted"] = json!(written.encrypted);
     report["signatures"] = json!(written.signatures);
     Ok(())
 }
 
 pub(super) fn run_split(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     pdf: &dyn PdfEngine,
     report: &mut Value,
@@ -74,8 +77,8 @@ pub(super) fn run_split(
         let pages = (first..=last)
             .map(|n| PageNumber::try_from(n).expect("一基页码"))
             .collect::<Vec<_>>();
-        pdf.extract_pages(task.inputs[0].as_path().into(), &path, &pages)?;
-        let written = pdf.inspect(path.as_path().into(), false)?;
+        pdf.extract_pages(task.source(0), &path, &pages)?;
+        let written = pdf.inspect(task.written(&path), false)?;
         anyhow::ensure!(written.pages == last - first + 1, "拆分产物页数不匹配");
         bytes = bytes.saturating_add(fs::metadata(&path)?.len());
         if bytes > mdspdf_core::MAX_OUTPUT_BYTES {
@@ -93,7 +96,7 @@ pub(super) fn run_split(
 }
 
 pub(super) fn run_rotate(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     pdf: &dyn PdfEngine,
     report: &mut Value,
@@ -102,23 +105,31 @@ pub(super) fn run_rotate(
     let TaskSpec::Rotate { rotation, .. } = task.spec else {
         unreachable!()
     };
-    pdf.rotate(task.inputs[0].as_path().into(), output, rotation)?;
-    let written = pdf.inspect(output.into(), false)?;
+    let selected = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
+    pdf.rotate(task.source(0), output, rotation, &selected)?;
+    report["degrees"] = json!(rotation.degrees());
+    report["rotated_pages"] = json!(selected);
+    let written = pdf.inspect(task.written(output), false)?;
     anyhow::ensure!(written.pages == info.pages, "旋转后页数不匹配");
     report["pages"] = json!(info.pages);
     report["input_signatures"] = json!(info.signatures);
+    report["output_encrypted"] = json!(written.encrypted);
     report["signatures"] = json!(written.signatures);
     Ok(())
 }
 
 pub(super) fn run_validate(
-    task: &Task,
+    task: &Job,
     info: &PdfInspection,
     pdf: &dyn PdfEngine,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
-    let code = pdf.check(&json!({"inputFile": task.inputs[0], "check": ""}))?;
+    let mut config = json!({"inputFile": task.inputs[0], "check": ""});
+    if let Some(password) = &task.password {
+        config["password"] = json!(password.expose());
+    }
+    let code = pdf.check(&config)?;
     if code == 2 {
         return Err(Failure::from_code(
             ErrorCode::InvalidPdf,
@@ -133,5 +144,71 @@ pub(super) fn run_validate(
         }));
     }
     report["pages"] = json!(info.pages);
+    Ok(())
+}
+
+pub(super) fn run_rewrite(
+    task: &Job,
+    info: &PdfInspection,
+    pdf: &dyn PdfEngine,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<()> {
+    let output = task.output.as_deref().context("缺少输出路径")?;
+    let mut user = None;
+    let mut owner = None;
+    match &task.spec {
+        TaskSpec::Optimize => pdf.optimize(task.source(0), output)?,
+        TaskSpec::Decrypt => {
+            pdf.decrypt(task.source(0), output)?;
+            report["was_encrypted"] = json!(info.encrypted);
+            if !info.encrypted {
+                warnings.push(json!({"code":"input_not_encrypted"}));
+            }
+        }
+        TaskSpec::Encrypt {
+            user: user_path,
+            owner: owner_path,
+        } => {
+            if info.encrypted {
+                return Err(Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    "输入已加密，请先 decrypt 再 encrypt",
+                )
+                .into());
+            }
+            user = user_path.as_deref().map(Password::read).transpose()?;
+            owner = Some(Password::read(owner_path)?);
+            pdf.encrypt(
+                task.source(0),
+                output,
+                user.as_ref(),
+                owner.as_ref().unwrap(),
+            )?;
+            report["encryption"] = json!({"algorithm":"AES-256", "user_password": user.as_ref().is_some_and(|p| !p.expose().is_empty())});
+        }
+        _ => unreachable!(),
+    }
+    let open = PdfSource {
+        path: output,
+        password: user.as_ref().or(task.password.as_ref()),
+    };
+    let written = pdf.inspect(open, false)?;
+    anyhow::ensure!(written.pages == info.pages, "改写后页数不匹配");
+    report["pages"] = json!(written.pages);
+    report["output_encrypted"] = json!(written.encrypted);
+    report["input_signatures"] = json!(info.signatures);
+    report["signatures"] = json!(written.signatures);
+    if matches!(task.spec, TaskSpec::Optimize) {
+        let before = fs::metadata(&task.inputs[0])?.len();
+        let after = fs::metadata(output)?.len();
+        report["input_bytes"] = json!(before);
+        report["output_bytes"] = json!(after);
+        report["saved_bytes"] = json!(i128::from(before) - i128::from(after));
+        if after >= before {
+            warnings.push(json!({"code":"no_size_reduction"}));
+        }
+    }
+    drop(owner);
     Ok(())
 }

@@ -5,8 +5,8 @@ use content::*;
 use engine_inspector::InspectorEngine;
 use engine_qpdf::QpdfEngine;
 use mdspdf_core::{
-    ErrorCode, Failure, Operation, PageNumber, PageOrder, PageSelection, PdfEngine, PdfInspection,
-    Rotation, SplitChunkSize, TextExtractor, versions,
+    DecryptedPdf, ErrorCode, Failure, Operation, PageNumber, PageOrder, PageSelection, Password,
+    PdfEngine, PdfInspection, PdfSource, Rotation, SplitChunkSize, TextExtractor, versions,
 };
 use pdf_ops::*;
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,43 @@ pub struct Task {
     pub ignore_signatures: bool,
 }
 
+struct Job {
+    task: Task,
+    password: Option<Password>,
+    decrypted: Option<DecryptedPdf>,
+}
+impl std::ops::Deref for Job {
+    type Target = Task;
+    fn deref(&self) -> &Task {
+        &self.task
+    }
+}
+impl Job {
+    fn source(&self, index: usize) -> PdfSource<'_> {
+        PdfSource {
+            path: &self.inputs[index],
+            password: self.password.as_ref(),
+        }
+    }
+    fn written<'a>(&'a self, path: &'a Path) -> PdfSource<'a> {
+        PdfSource {
+            path,
+            password: self.password.as_ref(),
+        }
+    }
+    fn extract(
+        &self,
+        inspector: &dyn TextExtractor,
+        pages: &[PageNumber],
+    ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
+        if let Some(bytes) = &self.decrypted {
+            inspector.extract_memory(bytes.as_ref(), pages)
+        } else {
+            inspector.extract(&self.inputs[0], pages)
+        }
+    }
+}
+
 pub fn execute(path: &Path) -> Result<()> {
     let request: Request = serde_json::from_slice(&fs::read(path)?)?;
     match request {
@@ -213,8 +250,32 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
 }
 
 fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Result<Value> {
+    let password = if matches!(task.spec, TaskSpec::Encrypt { .. }) {
+        None
+    } else {
+        task.password_file
+            .as_deref()
+            .map(Password::read)
+            .transpose()?
+    };
+    let mut task = Job {
+        task,
+        password,
+        decrypted: None,
+    };
     let strict = task.spec.operation().is_pdf_rewrite();
     let (inspections, mut warnings) = inspect_inputs(&task, pdf, strict)?;
+    if inspections[0].encrypted
+        && matches!(
+            task.spec,
+            TaskSpec::Info
+                | TaskSpec::ConvertPdf { .. }
+                | TaskSpec::ExtractText { .. }
+                | TaskSpec::Baseline
+        )
+    {
+        task.decrypted = Some(pdf.decrypt_to_memory(task.source(0))?);
+    }
     let mut report = json!({
         "schema_version": 1,
         "status": "ok",
@@ -236,6 +297,9 @@ fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Re
         Operation::ExtractPages => run_extract_pages(&task, &inspections[0], pdf, &mut report)?,
         Operation::Split => run_split(&task, &inspections[0], pdf, &mut report)?,
         Operation::Rotate => run_rotate(&task, &inspections[0], pdf, &mut report)?,
+        Operation::Optimize | Operation::Encrypt | Operation::Decrypt => {
+            run_rewrite(&task, &inspections[0], pdf, &mut report, &mut warnings)?
+        }
         Operation::Convert => run_convert(
             &task,
             &inspections[0],
@@ -249,21 +313,38 @@ fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Re
         Operation::Baseline => run_baseline(&task, inspector)?,
         _ => anyhow::bail!("未知工作操作"),
     }
+    if matches!(task.spec, TaskSpec::Merge) && inspections.iter().any(|i| i.encrypted) {
+        warnings.push(json!({"code":"encryption_not_preserved"}));
+    }
+    if matches!(task.spec, TaskSpec::Split { .. }) {
+        report["output_encrypted"] = json!(inspections[0].encrypted);
+    }
     report["warnings"] = json!(warnings);
     Ok(report)
 }
 
 fn inspect_inputs(
-    task: &Task,
+    task: &Job,
     pdf: &dyn PdfEngine,
     strict: bool,
 ) -> Result<(Vec<PdfInspection>, Vec<Value>)> {
     let mut inspections = Vec::with_capacity(task.inputs.len());
     let mut warnings = Vec::new();
-    for (i, input) in task.inputs.iter().enumerate() {
-        let info = pdf
-            .inspect(input.as_path().into(), strict)
-            .map_err(|e| error(e).with_details(json!({"input": task.originals[i]})))?;
+    for (i, _) in task.inputs.iter().enumerate() {
+        let info = pdf.inspect(task.source(i), strict).map_err(|e| {
+            if matches!(task.spec, TaskSpec::Encrypt { .. })
+                && (e
+                    .downcast_ref::<Failure>()
+                    .is_some_and(|f| f.code == "password_required"))
+            {
+                Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    "输入已加密，请先 decrypt 再 encrypt",
+                )
+            } else {
+                error(e).with_details(json!({"input": task.originals[i]}))
+            }
+        })?;
         for message in &info.qpdf_warnings {
             warnings.push(json!({
                 "code": "pdf_recovered",
@@ -284,7 +365,7 @@ fn inspect_inputs(
 }
 
 fn enforce_signature_policy(
-    task: &Task,
+    task: &Job,
     inspections: &[PdfInspection],
     report: &mut Value,
     warnings: &mut Vec<Value>,

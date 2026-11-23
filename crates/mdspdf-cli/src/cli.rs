@@ -56,6 +56,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "--size",
     "--pages-per-part",
     "--degrees",
+    "--password-file",
+    "--owner-password-file",
     "--reference-doc",
     "--resource-path",
     "--timeout-seconds",
@@ -146,6 +148,10 @@ pub struct Args {
     pub degrees: Option<u16>,
     #[arg(long)]
     pub reference_doc: Option<PathBuf>,
+    #[arg(long)]
+    pub password_file: Option<PathBuf>,
+    #[arg(long)]
+    pub owner_password_file: Option<PathBuf>,
     #[arg(long)]
     pub resource_path: Option<OsString>,
     #[arg(long)]
@@ -421,6 +427,20 @@ fn validate_inputs(args: &Args, operation: Operation) -> Result<(), Failure> {
 }
 
 fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
+    if args.owner_password_file.is_some() && operation != Operation::Encrypt
+        || args.password_file.is_some() && operation.expects_no_inputs()
+    {
+        return Err(op_fail(operation, "密码参数不适用于所选命令"));
+    }
+    if operation == Operation::Encrypt
+        && args.password_file.is_none()
+        && args.owner_password_file.is_none()
+    {
+        return Err(op_fail(
+            operation,
+            "encrypt 至少需要 --password-file 或 --owner-password-file",
+        ));
+    }
     if args.json && args.output.as_deref() == Some(Path::new("-")) {
         return Err(op_fail(
             operation,
