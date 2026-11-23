@@ -14,6 +14,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+pub const MAX_OUTPUT_FILES: usize = 10_000;
 pub const MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +27,8 @@ pub enum OutputError {
     InvalidDestination(&'static str),
     #[error("引擎没有生成有效产物")]
     EmptyOutput,
+    #[error("目录产物超过文件数量上限（{0}）")]
+    TooManyFiles(usize),
     #[error("产物大小超过上限（{0} 字节）")]
     OutputTooLarge(u64),
     #[error("{0}")]
@@ -175,7 +178,34 @@ impl DirectoryOutput {
         self.staged.path()
     }
 
+    pub fn verify_quota(path: &Path) -> Result<(), OutputError> {
+        fn visit(path: &Path, files: &mut usize, bytes: &mut u64) -> Result<(), OutputError> {
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                let metadata = entry.file_type()?;
+                if metadata.is_symlink() {
+                    return Err(OutputError::InvalidDestination("目录产物不能含符号链接"));
+                }
+                if metadata.is_dir() {
+                    visit(&entry.path(), files, bytes)?;
+                } else {
+                    *files += 1;
+                    *bytes = bytes.saturating_add(entry.metadata()?.len());
+                    if *files > MAX_OUTPUT_FILES {
+                        return Err(OutputError::TooManyFiles(MAX_OUTPUT_FILES));
+                    }
+                    if *bytes > MAX_OUTPUT_BYTES {
+                        return Err(OutputError::OutputTooLarge(MAX_OUTPUT_BYTES));
+                    }
+                }
+            }
+            Ok(())
+        }
+        visit(path, &mut 0, &mut 0)
+    }
+
     pub fn commit(self) -> Result<PathBuf, OutputError> {
+        Self::verify_quota(self.staged.path())?;
         rename_directory_noreplace(self.staged.path(), &self.destination)?;
         let _ = self.staged.keep();
         Ok(self.destination)

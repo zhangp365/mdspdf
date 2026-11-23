@@ -21,6 +21,12 @@ fn main() -> ExitCode {
     if raw.get(1).is_some_and(|s| s == "__worker") {
         return run_worker(&raw);
     }
+    if let Err(error) = mdspdf_core::cancel::install() {
+        let _ = console::write_stderr_text(&format!("无法注册取消处理：{error}\n"));
+        return ExitCode::from(1);
+    }
+    #[cfg(feature = "test-hooks")]
+    install_cancel_hook();
     let explicit = cli::explicit(&raw);
     let is_advanced = explicit
         .is_some_and(|(_, cmd)| matches!(cmd, ExplicitCommand::Qpdf | ExplicitCommand::Pandoc));
@@ -56,6 +62,14 @@ fn main() -> ExitCode {
 
 #[cfg(feature = "test-hooks")]
 fn maybe_pandoc_version_hook(raw: &[OsString]) -> Option<ExitCode> {
+    if raw.get(1).is_none_or(|s| s != "--version")
+        && Path::new(&raw[0])
+            .file_stem()
+            .is_some_and(|s| s == "pandoc")
+        && let Ok(ms) = std::env::var("MDSPDF_TEST_PANDOC_SLEEP_MS")
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));
+    }
     if raw.get(1).is_some_and(|s| s == "--version")
         && let Some(version) = std::env::var_os("MDSPDF_TEST_PANDOC_VERSION")
     {
@@ -206,4 +220,16 @@ fn write_json(value: &serde_json::Value) -> io::Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value)?;
     out.write_all(b"\n")
+}
+
+#[cfg(feature = "test-hooks")]
+fn install_cancel_hook() {
+    if let Ok(value) = std::env::var("MDSPDF_TEST_CANCEL_AFTER_MS")
+        && let Ok(ms) = value.parse::<u64>()
+    {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            mdspdf_core::cancel::request();
+        });
+    }
 }

@@ -62,6 +62,10 @@ pub(super) fn run_split(
         unreachable!()
     };
     let every = every.get();
+    if info.pages.div_ceil(every) as usize > mdspdf_core::MAX_OUTPUT_FILES {
+        return Err(Failure::from_code(ErrorCode::ResourceLimit, "拆分产物超过 10000 份").into());
+    }
+    let mut bytes = 0u64;
     let mut parts = Vec::new();
     for first in (1..=info.pages).step_by(every as usize) {
         let last = first.saturating_add(every - 1).min(info.pages);
@@ -73,6 +77,12 @@ pub(super) fn run_split(
         pdf.extract_pages(task.inputs[0].as_path().into(), &path, &pages)?;
         let written = pdf.inspect(path.as_path().into(), false)?;
         anyhow::ensure!(written.pages == last - first + 1, "拆分产物页数不匹配");
+        bytes = bytes.saturating_add(fs::metadata(&path)?.len());
+        if bytes > mdspdf_core::MAX_OUTPUT_BYTES {
+            return Err(
+                Failure::from_code(ErrorCode::ResourceLimit, "拆分产物总大小超过上限").into(),
+            );
+        }
         let page_nums = (first..=last).collect::<Vec<_>>();
         parts.push(json!({"file": name, "pages": page_nums, "signatures": written.signatures}));
     }

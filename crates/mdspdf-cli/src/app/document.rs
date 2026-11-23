@@ -7,7 +7,7 @@ pub(super) fn run_document_convert(
     output: &Path,
     reference: Option<&Path>,
     pandoc: &dyn DocumentConverter,
-    deadline: Deadline,
+    deadline: Budget,
 ) -> Result<Value, Failure> {
     let from = route
         .source

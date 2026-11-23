@@ -1,7 +1,6 @@
 use anyhow::{Result, ensure};
 use mdspdf_core::{
-    ConvertRequest, Deadline, DocumentConverter, ProcessError, console, run, run_inherited,
-    versions,
+    Budget, ConvertRequest, DocumentConverter, ProcessError, console, run, run_inherited, versions,
 };
 use std::{
     ffi::OsString,
@@ -33,11 +32,11 @@ impl DocumentConverter for Pandoc {
         &self.executable
     }
 
-    fn convert(&self, request: &ConvertRequest<'_>, deadline: Deadline) -> Result<()> {
+    fn convert(&self, request: &ConvertRequest<'_>, deadline: Budget) -> Result<()> {
         self.run_convert(request, deadline)
     }
 
-    fn advanced(&self, args: &[OsString], deadline: Deadline) -> Result<i32> {
+    fn advanced(&self, args: &[OsString], deadline: Budget) -> Result<i32> {
         Ok(run_inherited(&self.executable, args, deadline)?)
     }
 }
@@ -51,11 +50,11 @@ impl Pandoc {
         &self.version
     }
 
-    pub fn advanced(&self, args: &[OsString], deadline: Deadline) -> Result<i32> {
+    pub fn advanced(&self, args: &[OsString], deadline: Budget) -> Result<i32> {
         Ok(run_inherited(&self.executable, args, deadline)?)
     }
 
-    pub fn run_convert(&self, request: &ConvertRequest<'_>, deadline: Deadline) -> Result<()> {
+    pub fn run_convert(&self, request: &ConvertRequest<'_>, deadline: Budget) -> Result<()> {
         let mut args = vec![
             OsString::from(format!("--from={}", request.from)),
             OsString::from(format!("--to={}", request.to)),
@@ -81,7 +80,7 @@ impl Pandoc {
         Ok(())
     }
 
-    pub fn discover(deadline: Deadline) -> Result<Self> {
+    pub fn discover(deadline: Budget) -> Result<Self> {
         let executable = which::which("pandoc").map_err(|_| DependencyError {
             code: "dependency_missing",
             found_version: None,

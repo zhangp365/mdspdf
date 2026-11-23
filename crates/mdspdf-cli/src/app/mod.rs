@@ -8,7 +8,7 @@ use crate::{
 use document::*;
 use docx::*;
 use mdspdf_core::{
-    ConvertRequest, Deadline, DirectoryOutput, DocumentConverter, ErrorCode, Failure, Format,
+    Budget, ConvertRequest, DirectoryOutput, DocumentConverter, ErrorCode, Failure, Format,
     Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize, TimeoutSeconds,
     console, versions,
 };
@@ -24,6 +24,9 @@ use std::{
 pub fn process_error(error: anyhow::Error) -> Failure {
     for cause in error.chain() {
         match cause.downcast_ref::<ProcessError>() {
+            Some(ProcessError::Interrupted) => {
+                return Failure::from_code(ErrorCode::Interrupted, "任务已取消，未提交产物");
+            }
             Some(ProcessError::Timeout) => {
                 return Failure::from_code(ErrorCode::ResourceLimit, "任务超时，已终止子进程组");
             }
@@ -56,7 +59,7 @@ pub fn input(path: &Path) -> Result<PathBuf, Failure> {
     Ok(path)
 }
 
-pub fn discover(deadline: Deadline, raw: &[OsString]) -> Result<engine_pandoc::Pandoc, Failure> {
+pub fn discover(deadline: Budget, raw: &[OsString]) -> Result<engine_pandoc::Pandoc, Failure> {
     engine_pandoc::Pandoc::discover(deadline).map_err(|error| {
         if let Some(dep) = error.downcast_ref::<engine_pandoc::DependencyError>() {
             let code = if dep.code == "dependency_missing" {
@@ -83,7 +86,7 @@ pub fn discover(deadline: Deadline, raw: &[OsString]) -> Result<engine_pandoc::P
     })
 }
 
-pub fn work(request: &Request, task: &Path, deadline: Deadline) -> Result<Value, Failure> {
+pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, Failure> {
     let file = task.join("request.json");
     let response = task.join("response.json");
     let payload = serde_json::to_vec(request)
@@ -114,7 +117,7 @@ pub fn work(request: &Request, task: &Path, deadline: Deadline) -> Result<Value,
 pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Failure> {
     validate_m1_scope(args, route)?;
     let timeout = TimeoutSeconds::new(args.timeout_seconds)?;
-    let deadline = Deadline::after(timeout.as_duration());
+    let deadline = Budget::after(timeout.as_duration());
     let task_dir = tempfile::tempdir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     if route.operation == Operation::Doctor {
@@ -159,12 +162,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
             deadline,
         )?
     };
-    if deadline.expired() {
-        return Err(Failure::from_code(
-            ErrorCode::ResourceLimit,
-            "任务超时，未提交产物",
-        ));
-    }
+    deadline.check().map_err(|e| process_error(e.into()))?;
     commit_output(staged, &mut report)?;
     Ok(report)
 }
@@ -206,7 +204,7 @@ fn run_pdf_pipeline(
     output: &Path,
     task_dir: &Path,
     pandoc: Option<&dyn DocumentConverter>,
-    deadline: Deadline,
+    deadline: Budget,
 ) -> Result<Value, Failure> {
     let worker_inputs = if route.operation.is_pdf_rewrite() {
         snapshot_inputs(inputs, task_dir)?
@@ -254,7 +252,7 @@ fn run_pdf_pipeline(
     Ok(report)
 }
 
-fn doctor(task: &Path, deadline: Deadline, raw: &[OsString]) -> Result<Value, Failure> {
+fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Failure> {
     let sample = task.join("sample.pdf");
     fs::write(&sample, include_bytes!("../../../../assets/probe.pdf"))
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;

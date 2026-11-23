@@ -1,4 +1,4 @@
-use crate::{Deadline, PageNumber, PdfInspection, PdfSource, Rotation};
+use crate::{Budget, PageNumber, PdfInspection, PdfSource, Rotation};
 use anyhow::Result;
 use serde::Serialize;
 use std::{ffi::OsString, path::Path};
@@ -51,6 +51,6 @@ pub trait TextExtractor {
 pub trait DocumentConverter {
     fn version(&self) -> &str;
     fn executable(&self) -> &Path;
-    fn convert(&self, request: &ConvertRequest<'_>, deadline: Deadline) -> Result<()>;
-    fn advanced(&self, args: &[OsString], deadline: Deadline) -> Result<i32>;
+    fn convert(&self, request: &ConvertRequest<'_>, deadline: Budget) -> Result<()>;
+    fn advanced(&self, args: &[OsString], deadline: Budget) -> Result<i32>;
 }

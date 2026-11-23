@@ -14,11 +14,21 @@ const LOG_PREVIEW_LIMIT: usize = 64 * 1024;
 const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
-pub struct Deadline(Instant);
+pub struct Budget(Instant);
 
-impl Deadline {
+impl Budget {
     pub fn after(timeout: Duration) -> Self {
         Self(Instant::now() + timeout)
+    }
+
+    pub fn check(self) -> Result<(), ProcessError> {
+        if crate::cancel::is_cancelled() {
+            return Err(ProcessError::Interrupted);
+        }
+        if self.expired() {
+            return Err(ProcessError::Timeout);
+        }
+        Ok(())
     }
 
     pub fn expired(self) -> bool {
@@ -32,6 +42,8 @@ impl Deadline {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessError {
+    #[error("任务已取消，已终止子进程组")]
+    Interrupted,
     #[error("任务超时，已终止子进程组")]
     Timeout,
     #[error("子进程日志超过大小上限，已终止子进程组")]
@@ -73,10 +85,8 @@ fn drain_pipe(mut reader: PipeReader, limit_flag: &AtomicBool, tx: mpsc::Sender<
     });
 }
 
-pub fn run(program: &Path, args: &[OsString], deadline: Deadline) -> Result<String, ProcessError> {
-    if deadline.expired() {
-        return Err(ProcessError::Timeout);
-    }
+pub fn run(program: &Path, args: &[OsString], deadline: Budget) -> Result<String, ProcessError> {
+    deadline.check()?;
     let (reader, writer) = io::pipe()?;
     let limit_flag = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel();
@@ -108,11 +118,9 @@ pub fn run(program: &Path, args: &[OsString], deadline: Deadline) -> Result<Stri
 pub fn run_inherited(
     program: &Path,
     args: &[OsString],
-    deadline: Deadline,
+    deadline: Budget,
 ) -> Result<i32, ProcessError> {
-    if deadline.expired() {
-        return Err(ProcessError::Timeout);
-    }
+    deadline.check()?;
     platform::execute(program.as_os_str(), args, None, deadline, None)
 }
 
@@ -179,7 +187,7 @@ mod platform {
         program: &OsStr,
         args: &[OsString],
         pipe: Option<PipeWriter>,
-        deadline: Deadline,
+        deadline: Budget,
         limit_flag: Option<&AtomicBool>,
     ) -> Result<i32, ProcessError> {
         let mut command = Command::new(program);
@@ -191,8 +199,22 @@ mod platform {
                 .stdout(Stdio::from(writer))
                 .stderr(Stdio::from(err_writer));
         }
+        // pre_exec 中只调用异步信号安全的 libc 接口。
+        let parent = unsafe { libc::getpid() };
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    libc::_exit(130);
+                }
+                Ok(())
+            });
+        }
         let mut group = ProcessGroup::new(command.spawn()?);
         loop {
+            deadline.check()?;
             if group.has_exited()? {
                 return Ok(group.kill_and_reap()?);
             }
@@ -237,7 +259,7 @@ mod platform {
                 InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
                 STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-                WaitForSingleObject,
+                WaitForMultipleObjects, WaitForSingleObject,
             },
         },
     };
@@ -472,10 +494,16 @@ mod platform {
     fn wait_for_exit(
         job: &OwnedHandle,
         process: &OwnedHandle,
-        deadline: Deadline,
+        deadline: Budget,
         limit_flag: Option<&AtomicBool>,
     ) -> Result<i32, ProcessError> {
+        let handles = [process.0, crate::cancel::event()?];
         loop {
+            if let Err(error) = deadline.check() {
+                checked(unsafe { TerminateJobObject(job.0, 130) })?;
+                unsafe { WaitForSingleObject(process.0, INFINITE) };
+                return Err(error);
+            }
             if limit_flag.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 let _ = unsafe { TerminateJobObject(job.0, 6) };
                 unsafe { WaitForSingleObject(process.0, INFINITE) };
@@ -492,13 +520,14 @@ mod platform {
             } else {
                 remaining.as_millis().min(u32::MAX as u128 - 1) as u32
             };
-            match unsafe { WaitForSingleObject(process.0, wait_ms.max(1)) } {
+            match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, wait_ms.max(1)) } {
                 WAIT_OBJECT_0 => {
                     let mut code = 0u32;
                     checked(unsafe { GetExitCodeProcess(process.0, &mut code) })?;
                     return Ok(code as i32);
                 }
                 WAIT_TIMEOUT => {}
+                value if value == WAIT_OBJECT_0 + 1 => continue,
                 _ => return Err(io::Error::last_os_error().into()),
             }
         }
@@ -508,7 +537,7 @@ mod platform {
         program: &OsStr,
         args: &[OsString],
         pipe: Option<PipeWriter>,
-        deadline: Deadline,
+        deadline: Budget,
         limit_flag: Option<&AtomicBool>,
     ) -> Result<i32, ProcessError> {
         let job = create_job()?;

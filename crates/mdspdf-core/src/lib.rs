@@ -1,3 +1,4 @@
+pub mod cancel;
 pub mod console;
 mod output;
 mod pages;
@@ -9,9 +10,9 @@ mod traits;
 mod types;
 pub mod versions;
 
-pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, Output, OutputError};
+pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, OutputError};
 pub use pages::{PageNumber, PageOrder, PageSelection};
-pub use process::{Deadline, ProcessError, run, run_inherited};
+pub use process::{Budget, ProcessError, run, run_inherited};
 pub use report::Failure;
 pub use rotation::Rotation;
 pub use source::PdfSource;

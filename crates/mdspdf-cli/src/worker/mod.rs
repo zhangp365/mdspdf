@@ -187,6 +187,12 @@ pub fn error(error: anyhow::Error) -> Failure {
 }
 
 pub fn respond(request: &Path, response: &Path) -> Result<()> {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(value) = std::env::var("MDSPDF_TEST_WORKER_SLEEP_MS")
+        && let Ok(ms) = value.parse::<u64>()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     let outcome = std::panic::catch_unwind(|| -> Result<Value> {
         match serde_json::from_slice::<Request>(&fs::read(request)?)? {
             Request::Task(task) => perform(task, &QpdfEngine, &InspectorEngine),

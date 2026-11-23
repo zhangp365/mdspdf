@@ -117,7 +117,7 @@ pub(super) fn map_prepare_error(err: OutputError) -> Failure {
         OutputError::SameAsInput | OutputError::InvalidDestination(_) => {
             Failure::from_code(ErrorCode::InvalidArguments, err.to_string())
         }
-        OutputError::OutputTooLarge(_) => {
+        OutputError::OutputTooLarge(_) | OutputError::TooManyFiles(_) => {
             Failure::from_code(ErrorCode::ResourceLimit, err.to_string())
         }
         OutputError::EmptyOutput => Failure::from_code(ErrorCode::EngineFailed, err.to_string()),
@@ -127,7 +127,7 @@ pub(super) fn map_prepare_error(err: OutputError) -> Failure {
 
 pub(super) fn map_commit_error(err: OutputError) -> Failure {
     match err {
-        OutputError::OutputTooLarge(_) => {
+        OutputError::OutputTooLarge(_) | OutputError::TooManyFiles(_) => {
             Failure::from_code(ErrorCode::ResourceLimit, err.to_string())
         }
         OutputError::EmptyOutput => Failure::from_code(ErrorCode::EngineFailed, err.to_string()),

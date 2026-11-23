@@ -141,7 +141,7 @@ fn timeout_terminates_worker_and_descendant() {
     let result = mdspdf_core::run(
         Path::new(env!("CARGO_BIN_EXE_mdspdf")),
         &["__worker".into(), request.into_os_string()],
-        mdspdf_core::Deadline::after(Duration::from_secs(10)),
+        mdspdf_core::Budget::after(Duration::from_secs(10)),
     );
     assert!(
         matches!(result, Err(mdspdf_core::ProcessError::Timeout)),

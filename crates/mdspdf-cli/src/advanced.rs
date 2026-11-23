@@ -3,7 +3,7 @@ use crate::{
     cli::{Args, ExplicitCommand},
     worker::Request,
 };
-use mdspdf_core::{Deadline, ErrorCode, Failure, TimeoutSeconds, console};
+use mdspdf_core::{Budget, ErrorCode, Failure, TimeoutSeconds, console};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -107,7 +107,7 @@ pub fn execute(
         ));
     }
     let timeout = parse_prefix_timeout(&raw[..index])?;
-    let deadline = Deadline::after(timeout.as_duration());
+    let deadline = Budget::after(timeout.as_duration());
     let forwarded = &raw[index + 1..];
     let value_options = if command == ExplicitCommand::Pandoc {
         PANDOC_VALUE_OPTIONS
@@ -180,7 +180,7 @@ fn requests_help(args: &[OsString], value_options: &[&str]) -> bool {
     false
 }
 
-fn qpdf(args: &[OsString], deadline: Deadline) -> Result<u8, Failure> {
+fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
     let mut config = json!({});
     let mut input = None;
     let mut positional = false;
@@ -258,7 +258,7 @@ fn parse_qpdf_option(text: &str) -> Result<(&'static str, &str, bool), Failure> 
     Ok((json_key, value, key != "--with-images"))
 }
 
-fn run_qpdf_check(config: Value, deadline: Deadline) -> Result<u8, Failure> {
+fn run_qpdf_check(config: Value, deadline: Budget) -> Result<u8, Failure> {
     let task = tempfile::tempdir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let file = task.path().join("check.json");

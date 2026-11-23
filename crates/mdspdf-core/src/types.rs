@@ -136,6 +136,7 @@ impl Operation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
+    Interrupted,
     InternalError,
     InvalidArguments,
     UnsupportedOption,
@@ -159,6 +160,7 @@ pub enum ErrorCode {
 impl ErrorCode {
     pub fn exit_code(self) -> u8 {
         match self {
+            Self::Interrupted => 130,
             Self::InternalError => 1,
             Self::InvalidArguments
             | Self::UnsupportedOption
@@ -180,6 +182,7 @@ impl ErrorCode {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Interrupted => "interrupted",
             Self::InternalError => "internal_error",
             Self::InvalidArguments => "invalid_arguments",
             Self::UnsupportedOption => "unsupported_option",
