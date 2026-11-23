@@ -83,6 +83,7 @@ pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<
         report["output_bytes"] = json!(bytes);
     } else if let Some(dir_output) = staged.dir {
         let path = dir_output.commit().map_err(map_commit_error)?;
+        report["output_directory"] = json!(path);
         let parts = report
             .get("parts")
             .or_else(|| report.get("images"))
@@ -99,6 +100,16 @@ pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<
     } else if staged.to_stdout {
         let mut file = File::open(&staged.temp_path)
             .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+        let size = file
+            .metadata()
+            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?
+            .len();
+        if size > mdspdf_core::MAX_OUTPUT_BYTES {
+            return Err(Failure::from_code(
+                ErrorCode::ResourceLimit,
+                "stdout 产物大小超过上限",
+            ));
+        }
         io::copy(&mut file, &mut io::stdout().lock())
             .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     }

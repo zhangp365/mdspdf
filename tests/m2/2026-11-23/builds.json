@@ -1,0 +1,25 @@
+{
+  "date": "2026-11-23",
+  "rust": "1.96.1",
+  "qpdf": "12.4.2",
+  "inspector": "1.26.1",
+  "workspace_tests": 39,
+  "real_engine_checks_per_platform": 37,
+  "path_memory_samples_per_platform": 45,
+  "builds": [
+    {
+      "platform": "windows-x64",
+      "bytes": 14026752,
+      "sha256": "4676af21255be7fbf4e1cf8dc3dd31d462e96d6af535d494bd029ab055329262",
+      "pandoc": "3.14"
+    },
+    {
+      "platform": "linux-x86_64-glibc2.28",
+      "bytes": 18686568,
+      "sha256": "184bfe20bccde7d396ec925b882465ea1eb9d50c72294118198585fa6ae87766",
+      "pandoc": "3.10"
+    }
+  ],
+  "libreoffice": "LibreOffice 24.2.7.2 420(Build:2)",
+  "libreoffice_opened_docx": 11
+}

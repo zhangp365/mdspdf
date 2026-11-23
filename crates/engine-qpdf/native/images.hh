@@ -132,18 +132,31 @@ JSON pages_json(Image const& image) {
 std::vector<Image> enumerate(QPDF& pdf, JSON selected) {
     auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
     std::vector<Image> result;
-    std::map<std::string, size_t> seen;
+    std::map<QPDFObjGen, size_t> seen;
     selected.forEachArrayItem([&](JSON n) {
         auto p = number(n);
         if (p == 0 || p > pages.size()) throw std::invalid_argument("invalid image page");
         auto resources = pages[p-1].getAttribute("/Resources", false);
-        pages[p-1].forEachXObject(true, [&](Object& object, Object&, std::string const&) {
-            auto id = object.getObjGen().unparse();
-            auto found = seen.find(id);
+        std::vector<std::pair<Object,Object>> resource_context;
+        auto remember = [&](Object r) {
+            auto objects = r.getKeyIfDict("/XObject");
+            if (objects.isDictionary()) resource_context.emplace_back(objects,r);
+        };
+        remember(resources);
+        pages[p-1].forEachFormXObject(true, [&](Object& form, Object&, std::string const&) {
+            remember(form.getDict().getKey("/Resources"));
+        });
+        pages[p-1].forEachXObject(true, [&](Object& object, Object& objects, std::string const&) {
+            auto context = std::find_if(resource_context.begin(),resource_context.end(),[&](auto const& item) {return objects.isSameObjectAs(item.first);});
+            auto local_resources = context == resource_context.end() ? resources : context->second;
+            auto identity = object.getObjGen();
+            auto found = seen.find(identity);
             if (found == seen.end()) {
                 if (result.size() >= 10000) throw ResourceLimit("image count quota exceeded");
-                seen.emplace(id, result.size());
-                result.push_back({object, resources, {static_cast<uint32_t>(p)}, id});
+                seen.emplace(identity, result.size());
+                auto id = identity.unparse();
+                std::replace(id.begin(),id.end(),',',' ');
+                result.push_back({object, local_resources, {static_cast<uint32_t>(p)}, id});
             } else {
                 auto& used = result[found->second].pages;
                 if (used.back() != p) used.push_back(static_cast<uint32_t>(p));
@@ -191,12 +204,14 @@ JSON extract_one(Image const& image, std::filesystem::path const& dir,
     result.addDictionaryMember("object", JSON::makeString(image.id));
     result.addDictionaryMember("width", JSON::makeInt(width));
     result.addDictionaryMember("height", JSON::makeInt(height));
-    if (!fs.empty() && fs.back() == "/DCTDecode") {
+    bool jpeg = !fs.empty() && fs.back() == "/DCTDecode";
+    auto mask = dict.getKey("/SMask");
+    bool has_mask = !mask.isNull() && !mask.isNameAndEquals("/None");
+    if (jpeg && !has_mask) {
         auto name = stem + ".jpg";
         dump(image.object, dir / name, max_bytes, total, qpdf_dl_specialized);
         result.addDictionaryMember("file", JSON::makeString(name));
         result.addDictionaryMember("format", JSON::makeString("jpg"));
-        if (!dict.getKey("/SMask").isNull()) result.addDictionaryMember("mask_warning", JSON::makeString("jpeg_soft_mask_not_applied"));
         return result;
     }
     auto bits = dict.getKey("/BitsPerComponent").getIntValue();
@@ -212,7 +227,7 @@ JSON extract_one(Image const& image, std::filesystem::path const& dir,
     result.addDictionaryMember("decode", decode);
     auto name = stem + ".raw";
     auto bytes = ((static_cast<uint64_t>(width)*space.channels*bits+7)/8)*height;
-    dump(image.object, dir / name, bytes, total, qpdf_dl_specialized);
+    dump(image.object, dir / name, bytes, total, jpeg ? qpdf_dl_all : qpdf_dl_specialized);
     result.addDictionaryMember("file", JSON::makeString(name));
     result.addDictionaryMember("format", JSON::makeString("raw"));
     soft_mask(dict, result, dir, stem, width, height, total);

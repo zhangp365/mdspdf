@@ -49,7 +49,13 @@ pub fn fixture(path: &Path) {
     let huge = image(&mut doc, "DeviceGray".into(), 8, vec![]);
     let stream = doc.get_object_mut(huge).unwrap().as_stream_mut().unwrap();
     stream.dict.set("Width", 200_000_001);
-    let form = doc.add_object(Stream::new(dictionary! {"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),100.into(),100.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Nested"=>gray}}},b"q /Nested Do Q".to_vec()));
+    doc.get_object_mut(gray)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict
+        .set("ColorSpace", "LocalGray");
+    let form = doc.add_object(Stream::new(dictionary! {"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),100.into(),100.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Nested"=>gray},"ColorSpace"=>dictionary!{"LocalGray"=>"DeviceGray"}}},b"q /Nested Do Q".to_vec()));
     let pages = doc.get_pages();
     for (n, id) in pages {
         let text =

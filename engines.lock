@@ -42,7 +42,7 @@
     }
   },
   "docx_templates": {
-    "source": "Pandoc 3.10 data/docx/reference.docx",
+    "source": "Pandoc 3.10 --print-default-data-file=reference.docx",
     "url": "https://github.com/jgm/pandoc/tree/3.10/data/docx",
     "license_source": "https://github.com/jgm/pandoc/blob/3.10/COPYING.md",
     "changes": "A4; zh eastAsia: 宋体 / 黑体; no embedded fonts",

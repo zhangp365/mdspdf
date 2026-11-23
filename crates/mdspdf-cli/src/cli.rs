@@ -12,6 +12,9 @@ pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
 
 示例：
   mdspdf info report.pdf
+  mdspdf report.pdf -o report.docx
+  mdspdf encrypt report.pdf --password-file password.txt -o locked.pdf
+  mdspdf extract-images report.pdf -o images/
   mdspdf report.pdf -o report.md
   mdspdf merge a.pdf b.pdf -o merged.pdf
   mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf
@@ -19,21 +22,21 @@ pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
   mdspdf split report.pdf --every 5 -o parts/
   mdspdf split report.pdf --pages-per-part 5 --out parts/
 
-命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、baseline、doctor、skill
+命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、skill
 帮助：mdspdf help [命令] 或 mdspdf 命令 --help
 高级入口：qpdf --help、pandoc --help；版本：--version
-M2 规划：extract-text、encrypt、decrypt、optimize、extract-images；M3 规划：licenses
+M3 规划：licenses
 
 输入：位置参数或 -i/--input FILE；输出：-o/--output/--out FILE
 转换可写 mdspdf source.pdf report.md；选页可写 mdspdf select source.pdf selected.pdf --pages 5,1-3,1。
 合并末尾输出仅在路径不存在时识别。
-通用参数：--json、--force、--timeout-seconds N（默认 60）
+通用参数：--json、--force、--timeout-seconds N（默认 60）、--password-file FILE
 PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N
 改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。
-转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR
+转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR、--docx-template auto|default|zh
 --json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。
 
-M1：PDF → GFM / Pandoc Markdown / HTML；保留 M0 的 GFM → DOCX。其余转换按 M2 实施。
+转换：PDF → GFM / Markdown / HTML / TXT / DOCX；MD、DOCX、HTML 之间转换及纯文本导出。
 需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。
 Windows 安装：winget install --source winget --exact --id JohnMacFarlane.Pandoc
 Linux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。
@@ -108,7 +111,7 @@ pub fn print_help(command: Option<Operation>) {
             "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-part 5 --out parts/\n--size、--pages-per-part 是 --every 的别名；--out 是 --output 的别名。\n默认每页一份，N 须为正整数；输出须为新目录。"
         }
         Some(Operation::Rotate) => {
-            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\n当前旋转全部页面；角度为 90、180 或 270；指定页面旋转按 M2 实施。"
+            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\n角度为 90、180 或 270；可用 --pages 指定页面，按集合处理。"
         }
         Some(Operation::Validate) => "mdspdf validate in.pdf [--json]\n校验 PDF 结构，不改写文件。",
         Some(Operation::Baseline) => {
@@ -116,8 +119,20 @@ pub fn print_help(command: Option<Operation>) {
         }
         Some(Operation::Doctor) => "mdspdf doctor [--json]\n检查内置 PDF 引擎与系统 Pandoc 状态。",
         Some(Operation::Skill) => "mdspdf skill\n输出内嵌的 Agent 使用说明。",
-        Some(op) if op.is_m2_planned() => {
-            "此命令按 M2 实施，当前不可用；完整规划见 docs/命令参考.md。"
+        Some(Operation::ExtractText) => {
+            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\n省略 -o 写 stdout；--json 必须指定输出文件；--allow-partial 允许跳过 OCR 页。"
+        }
+        Some(Operation::ExtractImages) => {
+            "mdspdf extract-images in.pdf [--pages 1-3] -o images/\n导出内嵌图片到新目录；不支持的图片通过 skipped_images 报告。"
+        }
+        Some(Operation::Optimize) => {
+            "mdspdf optimize in.pdf -o out.pdf\n优化 PDF 结构；报告体积变化，未缩小仍提交。"
+        }
+        Some(Operation::Encrypt) => {
+            "mdspdf encrypt in.pdf --password-file user.txt [--owner-password-file owner.txt] -o locked.pdf\nAES-256；至少提供一个密码文件；只给用户密码时兼作所有者密码；已加密输入请先 decrypt。"
+        }
+        Some(Operation::Decrypt) => {
+            "mdspdf decrypt locked.pdf --password-file password.txt -o out.pdf\n接受打开密码或所有者密码；未加密输入仍写出副本并警告。"
         }
         _ => "",
     };

@@ -554,3 +554,278 @@ fn pdf_docx_checks_pandoc_before_extraction() {
     assert_eq!(result.status.code(), Some(8));
     assert!(!output.exists());
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn real_terminal_signal_cancels_transaction() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/m2_signals.py");
+    let result = Command::new("python")
+        .arg(script)
+        .arg("--binary")
+        .arg(env!("CARGO_BIN_EXE_mdspdf"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn password_plaintext_never_enters_request_or_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 1, false);
+    let password = dir.path().join("password.txt");
+    let secret = r#"unique secret " \ 中文  "#;
+    fs::write(&password, format!("{secret}\r\n")).unwrap();
+    let capture = dir.path().join("request-copy.json");
+    let encrypted = dir.path().join("encrypted.pdf");
+    let result = Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .arg("encrypt")
+        .arg(&input)
+        .arg("--password-file")
+        .arg(&password)
+        .arg("-o")
+        .arg(&encrypted)
+        .arg("--json")
+        .env("MDSPDF_TEST_REQUEST_COPY", &capture)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for bytes in [&result.stdout, &result.stderr, &fs::read(&capture).unwrap()] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(secret));
+        assert!(!text.contains("unique secret"));
+    }
+    assert_eq!(
+        report(
+            &[
+                "validate".as_ref(),
+                encrypted.as_os_str(),
+                "--password-file".as_ref(),
+                password.as_os_str()
+            ],
+            0
+        )["pages"],
+        1
+    );
+    let text = dir.path().join("out.txt");
+    report(
+        &[
+            encrypted.as_os_str(),
+            "--password-file".as_ref(),
+            password.as_os_str(),
+            "-o".as_ref(),
+            text.as_os_str(),
+        ],
+        0,
+    );
+    assert!(fs::read_to_string(text).unwrap().contains("source page 1"));
+}
+
+#[test]
+fn baseline_path_and_decrypted_memory_agree() {
+    use mdspdf_core::{PdfEngine, TextExtractor};
+    let Some(directory) = std::env::var_os("MDSPDF_BASELINE_DIR") else {
+        return;
+    };
+    let mut count = 0;
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "pdf") {
+            continue;
+        }
+        let info = engine_qpdf::inspect(&path, false).unwrap();
+        let pages = (1..=info.pages)
+            .map(|p| p.try_into().unwrap())
+            .collect::<Vec<_>>();
+        let direct = engine_inspector::InspectorEngine
+            .extract(&path, &pages)
+            .unwrap();
+        let bytes = engine_qpdf::QpdfEngine
+            .decrypt_to_memory(path.as_path().into())
+            .unwrap();
+        let memory = engine_inspector::InspectorEngine
+            .extract_memory(bytes.as_ref(), &pages)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(direct).unwrap(),
+            serde_json::to_value(memory).unwrap(),
+            "{}",
+            path.display()
+        );
+        count += 1;
+    }
+    assert_eq!(count, 45);
+}
+
+#[test]
+fn directory_file_count_quota_and_password_paths_are_protected() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("too-many");
+    let staged = mdspdf_core::DirectoryOutput::prepare(&destination).unwrap();
+    for number in 0..=mdspdf_core::MAX_OUTPUT_FILES {
+        fs::File::create(staged.path().join(number.to_string())).unwrap();
+    }
+    assert!(matches!(
+        staged.commit(),
+        Err(mdspdf_core::OutputError::TooManyFiles(_))
+    ));
+    assert!(!destination.exists());
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 1, false);
+    let password = dir.path().join("password");
+    fs::write(&password, "secret").unwrap();
+    let result = report(
+        &[
+            "encrypt".as_ref(),
+            input.as_os_str(),
+            "--password-file".as_ref(),
+            password.as_os_str(),
+            "--force".as_ref(),
+            "-o".as_ref(),
+            password.as_os_str(),
+        ],
+        2,
+    );
+    assert_eq!(result["error"]["code"], "invalid_arguments");
+    assert_eq!(fs::read_to_string(password).unwrap(), "secret");
+}
+
+#[test]
+fn decrypt_is_idempotent_and_encrypted_merge_reports_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 2, false);
+    let plain = dir.path().join("copy.pdf");
+    let result = report(
+        &[
+            "decrypt".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            plain.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(result["was_encrypted"], false);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "input_not_encrypted")
+    );
+    let password = dir.path().join("password.txt");
+    fs::write(&password, "secret").unwrap();
+    let encrypted = dir.path().join("encrypted.pdf");
+    report(
+        &[
+            "encrypt".as_ref(),
+            input.as_os_str(),
+            "--password-file".as_ref(),
+            password.as_os_str(),
+            "-o".as_ref(),
+            encrypted.as_os_str(),
+        ],
+        0,
+    );
+    let merged = dir.path().join("merged.pdf");
+    let result = report(
+        &[
+            "merge".as_ref(),
+            encrypted.as_os_str(),
+            input.as_os_str(),
+            "--password-file".as_ref(),
+            password.as_os_str(),
+            "-o".as_ref(),
+            merged.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(result["pages"], 4);
+    assert_eq!(result["output_encrypted"], false);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "encryption_not_preserved")
+    );
+}
+
+#[test]
+fn jpeg_soft_mask_is_combined_as_png_alpha() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("masked.pdf");
+    images::fixture(&input);
+    let mut doc = lopdf::Document::load(&input).unwrap();
+    let page = *doc.get_pages().get(&1).unwrap();
+    let objects = doc
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"XObject")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let jpeg = objects.get(b"JPEG").unwrap().as_reference().unwrap();
+    let transparent = objects.get(b"Alpha").unwrap().as_reference().unwrap();
+    let mask = doc
+        .get_object(transparent)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .dict
+        .get(b"SMask")
+        .unwrap()
+        .clone();
+    doc.get_object_mut(jpeg)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict
+        .set("SMask", mask);
+    doc.save(&input).unwrap();
+    let output = dir.path().join("images");
+    let result = report(
+        &[
+            "extract-images".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ],
+        0,
+    );
+    assert!(
+        result["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["format"] == "png")
+    );
+    let mut alpha_count = 0;
+    for image in result["images"].as_array().unwrap() {
+        let decoder = png::Decoder::new(std::io::BufReader::new(
+            fs::File::open(output.join(image["file"].as_str().unwrap())).unwrap(),
+        ));
+        let mut reader = decoder.read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        if info.color_type == png::ColorType::Rgba {
+            alpha_count += 1;
+            assert_eq!(bytes[3], 128);
+        }
+    }
+    assert_eq!(alpha_count, 2);
+}

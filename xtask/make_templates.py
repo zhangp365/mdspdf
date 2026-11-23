@@ -73,7 +73,7 @@ def main():
         hashes[filename] = hashlib.sha256(data).hexdigest()
     lock_path = ROOT / "engines.lock"
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    lock["docx_templates"] = {"source": "Pandoc 3.10 data/docx/reference.docx", "url": "https://github.com/jgm/pandoc/tree/3.10/data/docx", "license_source": "https://github.com/jgm/pandoc/blob/3.10/COPYING.md", "changes": "A4; zh eastAsia: 宋体 / 黑体; no embedded fonts", "sha256": hashes}
+    lock["docx_templates"] = {"source": "Pandoc 3.10 --print-default-data-file=reference.docx", "url": "https://github.com/jgm/pandoc/tree/3.10/data/docx", "license_source": "https://github.com/jgm/pandoc/blob/3.10/COPYING.md", "changes": "A4; zh eastAsia: 宋体 / 黑体; no embedded fonts", "sha256": hashes}
     lock_path.write_text(json.dumps(lock, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(hashes))
 

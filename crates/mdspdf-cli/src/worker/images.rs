@@ -63,7 +63,12 @@ pub(super) fn extract(
                 }
                 images.push(json!({"file":file, "pages":image.pages, "width":image.width, "height":image.height, "format":if image.format=="jpg" {"jpg"} else {"png"}}));
             }
-            Err(e) if e.downcast_ref::<std::io::Error>().is_some() => return Err(e),
+            Err(e)
+                if e.downcast_ref::<std::io::Error>().is_some()
+                    || e.downcast_ref::<Failure>().is_some() =>
+            {
+                return Err(e);
+            }
             Err(e) => skipped
                 .push(json!({"pages":image.pages, "object":image.object, "reason":e.to_string()})),
         }
@@ -97,10 +102,14 @@ fn write_image(image: &RawImage, raw: &Path, output: &Path) -> Result<String> {
         png::ColorType::Rgb
     });
     encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
-    writer.finish()?;
+    let mut writer = encoder.write_header().map_err(png_error)?;
+    writer.write_image_data(&pixels).map_err(png_error)?;
+    writer.finish().map_err(png_error)?;
     Ok(name.to_string_lossy().into_owned())
+}
+
+fn png_error(error: png::EncodingError) -> Failure {
+    Failure::from_code(ErrorCode::OutputWriteFailed, error.to_string())
 }
 
 fn decode(image: &RawImage, directory: &Path) -> Result<Vec<u8>> {
@@ -202,4 +211,59 @@ fn rgb(image: &RawImage, s: [u8; 4], index: usize) -> Result<[u8; 3]> {
         }
         _ => anyhow::bail!("unsupported_color"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn supported_depths_and_decode_arrays_preserve_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        for bits in [1, 2, 4, 8, 16] {
+            let bytes = if bits == 16 {
+                vec![255, 255]
+            } else {
+                vec![255]
+            };
+            fs::write(dir.path().join("pixel.raw"), bytes).unwrap();
+            let mut image = RawImage {
+                file: "pixel.raw".into(),
+                pages: vec![1],
+                object: "1 0".into(),
+                width: 1,
+                height: 1,
+                format: "raw".into(),
+                color: "gray".into(),
+                channels: 1,
+                bits,
+                palette: vec![],
+                decode: vec![],
+                alpha: None,
+                mask_warning: None,
+            };
+            assert_eq!(decode(&image, dir.path()).unwrap(), vec![255, 255, 255]);
+            image.decode = vec![1.0, 0.0];
+            assert_eq!(decode(&image, dir.path()).unwrap(), vec![0, 0, 0]);
+        }
+        fs::write(dir.path().join("pixel.raw"), [0b0110_0000]).unwrap();
+        let image = RawImage {
+            file: "pixel.raw".into(),
+            pages: vec![1],
+            object: "1 0".into(),
+            width: 3,
+            height: 1,
+            format: "raw".into(),
+            color: "gray".into(),
+            channels: 1,
+            bits: 2,
+            palette: vec![],
+            decode: vec![],
+            alpha: None,
+            mask_warning: None,
+        };
+        assert_eq!(
+            decode(&image, dir.path()).unwrap(),
+            vec![85, 85, 85, 170, 170, 170, 0, 0, 0]
+        );
+    }
 }

@@ -41,28 +41,8 @@ pub(super) fn run_convert(
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
-    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
-    let extracted = task
-        .extract(inspector, &pages)
-        .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
-    let skipped = extracted
-        .iter()
-        .filter(|p| p.needs_ocr)
-        .map(|p| p.page)
-        .collect::<Vec<_>>();
-    let processed = extracted
-        .iter()
-        .filter(|p| !p.needs_ocr)
-        .map(|p| p.page)
-        .collect::<Vec<_>>();
-    if !skipped.is_empty() && (!task.spec.allow_partial() || processed.is_empty()) {
-        return Err(Failure::from_code(
-            ErrorCode::NeedsOcr,
-            "所选页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件",
-        )
-        .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
-        .into());
-    }
+    let extracted = readable_pages(task, info, inspector, report, warnings)?;
+    let processed = extracted.iter().map(|p| p.page).collect::<Vec<_>>();
     let media = if matches!(
         task.spec,
         TaskSpec::ConvertPdf {
@@ -108,13 +88,6 @@ pub(super) fn run_convert(
     markdown.push('\n');
     let output = task.output.as_deref().context("缺少输出路径")?;
     fs::write(output, markdown)?;
-    report["processed_pages"] = json!(processed);
-    report["skipped_pages"] = json!(skipped);
-    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
-    if !skipped.is_empty() {
-        report["status"] = json!("partial");
-        warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
-    }
     Ok(())
 }
 
@@ -143,6 +116,7 @@ fn docx_media(
     let output = task.workspace.join("media");
     fs::create_dir(&output)?;
     let manifest = images::extract(task, pdf, &pages, &output, warnings)?;
+    warnings.retain(|w| w["code"] != "no_images");
     let mut skipped = manifest["skipped_images"]
         .as_array()
         .context("无效图片清单")?
@@ -166,4 +140,43 @@ fn docx_media(
         .sum::<usize>();
     report["images"] = json!({"embedded":media.len(),"occurrences":occurrences,"skipped":skipped});
     Ok(media)
+}
+
+fn readable_pages(
+    task: &Job,
+    info: &PdfInspection,
+    inspector: &dyn TextExtractor,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<Vec<mdspdf_core::ExtractedPage>> {
+    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
+    let extracted = task
+        .extract(inspector, &pages)
+        .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
+    let skipped = extracted
+        .iter()
+        .filter(|p| p.needs_ocr)
+        .map(|p| p.page)
+        .collect::<Vec<_>>();
+    let processed = extracted
+        .iter()
+        .filter(|p| !p.needs_ocr)
+        .map(|p| p.page)
+        .collect::<Vec<_>>();
+    if !skipped.is_empty() && (!task.spec.allow_partial() || processed.is_empty()) {
+        return Err(Failure::from_code(
+            ErrorCode::NeedsOcr,
+            "所选页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件",
+        )
+        .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
+        .into());
+    }
+    report["processed_pages"] = json!(processed);
+    report["skipped_pages"] = json!(skipped);
+    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
+    if !skipped.is_empty() {
+        report["status"] = json!("partial");
+        warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
+    }
+    Ok(extracted.into_iter().filter(|p| !p.needs_ocr).collect())
 }

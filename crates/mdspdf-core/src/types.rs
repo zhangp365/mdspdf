@@ -64,17 +64,6 @@ impl Operation {
         }
     }
 
-    pub fn is_m2_planned(self) -> bool {
-        matches!(
-            self,
-            Self::ExtractText
-                | Self::Encrypt
-                | Self::Decrypt
-                | Self::Optimize
-                | Self::ExtractImages
-        )
-    }
-
     pub fn is_pdf_rewrite(self) -> bool {
         matches!(
             self,

@@ -26,3 +26,4 @@ cargo build --locked --release -p mdspdf-cli
 python3 xtask/check_binary.py target/linux/release/mdspdf
 python3 xtask/acceptance.py --binary target/linux/release/mdspdf
 python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
+python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m2/linux-acceptance.json

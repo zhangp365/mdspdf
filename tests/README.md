@@ -75,7 +75,7 @@ python xtask/compare_markdown.py target/pdf-baseline/windows-with-word --output 
 
 ## Word 对比
 
-样本 38–45 在 `target/pdf-baseline/inputs/` 中同时提供 PDF 和同名参考 DOCX，共 8 组、10 页 PDF。M0 的 `baseline` 可采集这些 PDF 的文字提取结果和耗时。PDF → DOCX 的端到端比对安排在 M2。
+样本 38–45 在 `target/pdf-baseline/inputs/` 中同时提供 PDF 和同名参考 DOCX，共 8 组、10 页 PDF。M0 的 `baseline` 可采集这些 PDF 的文字提取结果和耗时。PDF → DOCX 的端到端数据由 M2 评估脚本采集。
 
 比对 Word 产物时，按清单的 `review` 检查正文是否可编辑，标题、条款编号和阅读顺序是否正确，表格是否保留为可编辑单元格。分页、分栏、图注和重复表头结合原 PDF 复核。
 
@@ -86,3 +86,19 @@ python xtask/compare_markdown.py target/pdf-baseline/windows-with-word --output 
 3. 查看样本 25–29 的 `pages_needing_ocr` 是否包含第 1 页。样本 30 结合提取内容检查可搜索的 OCR 文字层。逐份 JSON 还记录了编码异常标志和引擎耗时。
 
 采集退出码 0 表示成功写出该文件的 baseline JSON。质量评分需要逐页对照参考资料。比较耗时时，记录各轮的二进制版本、运行环境和超时设置。
+
+## M2 验收与 Word 对比
+
+```text
+cargo test --locked --workspace --features mdspdf-cli/test-hooks
+python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
+python xtask/m2_evaluate.py --binary target/release/mdspdf.exe --inputs target/pdf-baseline/inputs --output target/m2/windows
+```
+
+`m2.rs` 在启用 test-hooks 时运行真实终端信号测试；依赖本机 Python。设置 `MDSPDF_BASELINE_DIR` 后可运行 `baseline_path_and_decrypted_memory_agree`，核对全部 45 份样本的路径与内存解密结果。
+
+评估脚本保存逐份报告、日志和 `summary.csv`。38–45 的字符召回率按 NFC 归一化并忽略空白，计算参考文字字符多重集合的覆盖比例，不反映字符顺序；同时比较 DOCX 表格数、单元格数和媒体数。`reading_order` 与 `layout_notes` 留给原 PDF / Markdown 的逐页视觉复核。自动评估不把空白列计为通过。
+
+安装了 LibreOffice 时向评估命令添加 `--soffice PATH`，验证 DOCX 可转成 PDF；Windows 仍需在 Word 中人工打开 38–45，记录表格和页眉页脚等版式。结果及限制见 [M2 验收记录](../docs/M2验收.md)。
+
+内置模板可用 `python xtask/make_templates.py --pandoc PATH_TO_PANDOC_3_10` 复现，来源版本与文件 SHA-256 保存在 engines.lock。

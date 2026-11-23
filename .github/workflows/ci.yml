@@ -1,4 +1,4 @@
-name: M1
+name: CI
 on: [push, pull_request]
 jobs:
   windows:
@@ -14,6 +14,7 @@ jobs:
       - run: python xtask/native.py --with-qpdf-cli
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --features mdspdf-cli/test-hooks
       - run: cargo build --locked --release -p mdspdf-cli
       - name: Check native dependencies
@@ -25,6 +26,7 @@ jobs:
           python xtask/check_binary.py target/release/mdspdf.exe
       - run: python xtask/acceptance.py --binary target/release/mdspdf.exe
       - run: python xtask/m1_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
+      - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
   linux:
     runs-on: ubuntu-24.04
     steps:

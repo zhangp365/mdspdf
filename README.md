@@ -1,6 +1,6 @@
 # mdspdf
 
-面向 Agent 的 PDF CLI，当前已实现 **M1 Agent CLI**。实现范围、实测结果及待验收项见 [M1 验收记录](docs/M1验收.md)，底层打包原型见 [M0 验收记录](docs/M0验收.md)，总体方案见 [MVP 方案](docs/mdspdf：面向%20Agent%20的%20PDF%20通用%20CLI（Rust%20胶水层%20MVP%20方案）.md)。
+面向 Agent 的 PDF CLI，当前已实现 **M2 文件与内容操作**。M2 功能和验证见 [M2 验收记录](docs/M2验收.md)，M1 历史记录见 [M1 验收记录](docs/M1验收.md)，底层打包原型见 [M0 验收记录](docs/M0验收.md)，总体方案见 [MVP 方案](docs/mdspdf：面向%20Agent%20的%20PDF%20通用%20CLI（Rust%20胶水层%20MVP%20方案）.md)。
 
 ## 构建
 
@@ -24,7 +24,7 @@ Windows 的脚本会初始化 Visual Studio 环境，全部原生库使用 `/MT`
 
 ## 命令文档
 
-全部设计命令、当前实现状态、参数、转换矩阵、页码规则、JSON 报告及退出码集中在[命令参考](docs/命令参考.md)。该文档同时列出 M2 / M3 规划，帮助区分已可用和待实现的能力。
+全部设计命令、当前实现状态、参数、转换矩阵、页码规则、JSON 报告及退出码集中在[命令参考](docs/命令参考.md)。该文档同时列出 M3 规划，帮助区分已可用和待实现的能力。
 
 针对 Agent 首次调用的兼容修改及验证边界见 [M1 盲测报告](docs/M1-Agent盲测.md#针对盲测的命令修订)。
 
@@ -34,6 +34,7 @@ Windows 的脚本会初始化 Visual Studio 环境，全部原生库使用 `/MT`
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 python xtask/acceptance.py --binary target/release/mdspdf.exe
 python xtask/m1_acceptance.py --binary target/release/mdspdf.exe
+python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
 python xtask/check_binary.py target/release/mdspdf.exe
 ```
 

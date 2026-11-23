@@ -1,5 +1,6 @@
 mod document;
 mod docx;
+mod pdf;
 mod staging;
 use crate::{
     cli::{Args, Route},
@@ -12,6 +13,7 @@ use mdspdf_core::{
     Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize, TimeoutSeconds,
     console, versions,
 };
+use pdf::run_pdf_pipeline;
 use serde_json::{Value, json};
 use staging::*;
 use std::{
@@ -93,6 +95,10 @@ pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, F
         .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
     fs::write(&file, payload)
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    #[cfg(feature = "test-hooks")]
+    if let Some(path) = std::env::var_os("MDSPDF_TEST_REQUEST_COPY") {
+        fs::copy(&file, path).map_err(|e| process_error(e.into()))?;
+    }
     let program = std::env::current_exe()
         .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
     let log = mdspdf_core::run(
@@ -178,6 +184,12 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
+    if args.docx_template.is_some() && route.source != Some(Format::Pdf) {
+        return Err(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "--docx-template 仅用于 PDF → DOCX",
+        ));
+    }
     if (args.reference_doc.is_some() || args.docx_template.is_some())
         && route.target != Some(Format::Docx)
     {
@@ -187,81 +199,6 @@ fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
         ));
     }
     Ok(())
-}
-
-fn run_pdf_pipeline(
-    args: &Args,
-    route: &Route,
-    inputs: &[PathBuf],
-    output: &Path,
-    task_dir: &Path,
-    pandoc: Option<&dyn DocumentConverter>,
-    deadline: Budget,
-) -> Result<Value, Failure> {
-    let worker_inputs = if route.operation.is_pdf_rewrite() {
-        snapshot_inputs(inputs, task_dir)?
-    } else {
-        inputs.to_vec()
-    };
-    let extracted = task_dir.join("extracted.md");
-    let worker_output = if route.operation == Operation::Convert && pandoc.is_some() {
-        &extracted
-    } else {
-        output
-    };
-    let mut report = work(
-        &Request::Task(Task {
-            spec: task_spec(args, route)?,
-            inputs: worker_inputs,
-            originals: inputs.to_vec(),
-            output: Some(worker_output.to_owned()),
-            password_file: args.password_file.clone(),
-            ignore_signatures: args.ignore_signatures,
-        }),
-        task_dir,
-        deadline,
-    )?;
-    if let Some(pandoc) = pandoc {
-        let to = route
-            .target
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少目标格式"))?
-            .name();
-        let reference = if route.target == Some(Format::Docx) {
-            let (path, label) = docx::reference(args, &extracted, task_dir)?;
-            report["template"] = json!(label);
-            Some(path)
-        } else {
-            None
-        };
-        let resource_paths = std::env::join_paths(
-            std::iter::once(task_dir.to_owned())
-                .chain(args.resource_path.iter().flat_map(std::env::split_paths)),
-        )
-        .map_err(|e| Failure::from_code(ErrorCode::InvalidArguments, e.to_string()))?;
-        pandoc
-            .convert(
-                &ConvertRequest {
-                    input: &extracted,
-                    output,
-                    from: Format::Gfm.name(),
-                    to,
-                    resource_path: Some(&resource_paths),
-                    reference_doc: reference.as_deref(),
-                    title: inputs
-                        .first()
-                        .and_then(|p| p.file_stem())
-                        .and_then(|s| s.to_str()),
-                },
-                deadline,
-            )
-            .map_err(process_error)?;
-        verify_artifact(output, route.target.expect("已校验目标格式"))?;
-        if route.target == Some(Format::Docx) {
-            verify_media(output, report["images"]["embedded"].as_u64().unwrap_or(0))?;
-        }
-        report["engines"]["pandoc"] = json!(pandoc.version());
-    }
-    Ok(report)
 }
 
 fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Failure> {
@@ -370,7 +307,7 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
         _ => {
             return Err(Failure::from_code(
                 ErrorCode::UnsupportedOption,
-                "此操作按 M2 实施",
+                "此命令不使用 PDF 工作进程",
             ));
         }
     })

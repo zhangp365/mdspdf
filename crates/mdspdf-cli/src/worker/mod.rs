@@ -229,6 +229,10 @@ pub fn error(error: anyhow::Error) -> Failure {
 
 pub fn respond(request: &Path, response: &Path) -> Result<()> {
     #[cfg(feature = "test-hooks")]
+    if let Some(path) = std::env::var_os("MDSPDF_TEST_WORKER_READY") {
+        fs::write(path, std::process::id().to_string())?;
+    }
+    #[cfg(feature = "test-hooks")]
     if let Ok(value) = std::env::var("MDSPDF_TEST_WORKER_SLEEP_MS")
         && let Ok(ms) = value.parse::<u64>()
     {
@@ -300,49 +304,14 @@ fn perform(
         "warnings": []
     });
     enforce_signature_policy(&task, &inspections, &mut report, &mut warnings)?;
-    match task.spec.operation() {
-        Operation::Info => run_info(
-            &task,
-            &inspections[0],
-            inspector,
-            &mut report,
-            &mut warnings,
-        )?,
-        Operation::Merge => run_merge(&task, &inspections, pdf, &mut report)?,
-        Operation::ExtractPages => run_extract_pages(&task, &inspections[0], pdf, &mut report)?,
-        Operation::Split => run_split(&task, &inspections[0], pdf, &mut report)?,
-        Operation::Rotate => run_rotate(&task, &inspections[0], pdf, &mut report)?,
-        Operation::Optimize | Operation::Encrypt | Operation::Decrypt => {
-            run_rewrite(&task, &inspections[0], pdf, &mut report, &mut warnings)?
-        }
-        Operation::Convert | Operation::ExtractText => run_convert(
-            &task,
-            &inspections[0],
-            inspector,
-            pdf,
-            &mut report,
-            &mut warnings,
-        )?,
-        Operation::Validate => {
-            run_validate(&task, &inspections[0], pdf, &mut report, &mut warnings)?
-        }
-        Operation::ExtractImages => {
-            let pages =
-                PageSelection::parse(task.spec.pages(), inspections[0].pages, PageOrder::Set)?
-                    .into_vec();
-            let manifest = images::extract(
-                &task,
-                pdf,
-                &pages,
-                task.output.as_deref().context("缺少图片目录")?,
-                &mut warnings,
-            )?;
-            report["images"] = manifest["images"].clone();
-            report["skipped_images"] = manifest["skipped_images"].clone();
-        }
-        Operation::Baseline => run_baseline(&task, inspector)?,
-        _ => anyhow::bail!("未知工作操作"),
-    }
+    dispatch(
+        &task,
+        &inspections,
+        pdf,
+        inspector,
+        &mut report,
+        &mut warnings,
+    )?;
     if matches!(task.spec, TaskSpec::Merge) && inspections.iter().any(|i| i.encrypted) {
         warnings.push(json!({"code":"encryption_not_preserved"}));
     }
@@ -422,5 +391,46 @@ fn enforce_signature_policy(
     }
     warnings.push(json!({"code": "signatures_may_be_invalidated", "inputs": affected}));
     report["affected_inputs"] = json!(affected);
+    Ok(())
+}
+
+fn dispatch(
+    task: &Job,
+    inspections: &[PdfInspection],
+    pdf: &dyn PdfEngine,
+    inspector: &dyn TextExtractor,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<()> {
+    match task.spec.operation() {
+        Operation::Info => run_info(task, &inspections[0], inspector, report, warnings)?,
+        Operation::Merge => run_merge(task, inspections, pdf, report)?,
+        Operation::ExtractPages => run_extract_pages(task, &inspections[0], pdf, report)?,
+        Operation::Split => run_split(task, &inspections[0], pdf, report)?,
+        Operation::Rotate => run_rotate(task, &inspections[0], pdf, report)?,
+        Operation::Optimize | Operation::Encrypt | Operation::Decrypt => {
+            run_rewrite(task, &inspections[0], pdf, report, warnings)?
+        }
+        Operation::Convert | Operation::ExtractText => {
+            run_convert(task, &inspections[0], inspector, pdf, report, warnings)?
+        }
+        Operation::Validate => run_validate(task, &inspections[0], pdf, report, warnings)?,
+        Operation::ExtractImages => {
+            let pages =
+                PageSelection::parse(task.spec.pages(), inspections[0].pages, PageOrder::Set)?
+                    .into_vec();
+            let manifest = images::extract(
+                task,
+                pdf,
+                &pages,
+                task.output.as_deref().context("缺少图片目录")?,
+                warnings,
+            )?;
+            report["images"] = manifest["images"].clone();
+            report["skipped_images"] = manifest["skipped_images"].clone();
+        }
+        Operation::Baseline => run_baseline(task, inspector)?,
+        _ => anyhow::bail!("未知工作操作"),
+    }
     Ok(())
 }
