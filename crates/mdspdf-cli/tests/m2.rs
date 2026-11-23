@@ -451,3 +451,106 @@ fn document_matrix_uses_real_pandoc_and_rejects_same_format() {
     let text = fs::read_to_string(output).unwrap();
     assert!(text.contains("Picture description") && !text.contains("missing.png"));
 }
+
+#[test]
+fn pdf_docx_templates_media_and_partial_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let chinese = dir.path().join("chinese.pdf");
+    chinese_pdf(&chinese);
+    let output = dir.path().join("chinese.docx");
+    let result = report(&[chinese.as_os_str(), "-o".as_ref(), output.as_os_str()], 0);
+    assert_eq!(result["template"], "builtin:zh");
+    let mut package = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+    use std::io::Read;
+    let mut styles = String::new();
+    package
+        .by_name("word/styles.xml")
+        .unwrap()
+        .read_to_string(&mut styles)
+        .unwrap();
+    assert!(styles.contains("宋体") && styles.contains("黑体"));
+    let mut document = String::new();
+    package
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut document)
+        .unwrap();
+    assert!(document.contains("中文合同正"));
+    assert!(document.contains("11906") && document.contains("16838"));
+    drop(package);
+    let custom = dir.path().join("custom.docx");
+    fs::write(
+        &custom,
+        include_bytes!("../../../assets/templates/reference-default.docx"),
+    )
+    .unwrap();
+    let output2 = dir.path().join("custom-output.docx");
+    let result = report(
+        &[
+            chinese.as_os_str(),
+            "-o".as_ref(),
+            output2.as_os_str(),
+            "--reference-doc".as_ref(),
+            custom.as_os_str(),
+            "--docx-template".as_ref(),
+            "zh".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(result["template"], custom.to_string_lossy().as_ref());
+    let image_pdf = dir.path().join("images.pdf");
+    images::readable_fixture(&image_pdf);
+    let image_docx = dir.path().join("images.docx");
+    let result = report(
+        &[image_pdf.as_os_str(), "-o".as_ref(), image_docx.as_os_str()],
+        0,
+    );
+    assert_eq!(result["images"]["embedded"], 6);
+    assert_eq!(result["images"]["occurrences"], 7);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "image_position_approximate")
+    );
+    let mut package = zip::ZipArchive::new(fs::File::open(image_docx).unwrap()).unwrap();
+    assert_eq!(
+        (0..package.len())
+            .filter(|i| package
+                .by_index(*i)
+                .unwrap()
+                .name()
+                .starts_with("word/media/"))
+            .count(),
+        6
+    );
+    let mixed = dir.path().join("mixed.pdf");
+    pdf(&mixed, 2, true);
+    let partial = dir.path().join("partial.docx");
+    let args = [mixed.as_os_str(), "-o".as_ref(), partial.as_os_str()];
+    report(&args, 4);
+    assert!(!partial.exists());
+    let mut args = args.to_vec();
+    args.push("--allow-partial".as_ref());
+    assert_eq!(report(&args, 7)["processed_pages"], serde_json::json!([1]));
+}
+
+#[test]
+fn pdf_docx_checks_pandoc_before_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("broken.pdf");
+    fs::write(&input, "invalid PDF").unwrap();
+    let output = dir.path().join("out.docx");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--json")
+        .env("PATH", dir.path())
+        .env("MDSPDF_TEST_WORKER_SLEEP_MS", "30000")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(8));
+    assert!(!output.exists());
+}

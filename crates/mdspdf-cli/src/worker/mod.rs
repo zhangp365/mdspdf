@@ -319,6 +319,7 @@ fn perform(
             &task,
             &inspections[0],
             inspector,
+            pdf,
             &mut report,
             &mut warnings,
         )?,

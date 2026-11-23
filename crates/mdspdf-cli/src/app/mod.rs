@@ -178,13 +178,9 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
-    if route.source == Some(Format::Pdf) && route.target == Some(Format::Docx) {
-        return Err(Failure::from_code(
-            ErrorCode::UnsupportedOption,
-            "PDF → DOCX 正在实施",
-        ));
-    }
-    if args.reference_doc.is_some() && route.target != Some(Format::Docx) {
+    if (args.reference_doc.is_some() || args.docx_template.is_some())
+        && route.target != Some(Format::Docx)
+    {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
             "--reference-doc 仅适用于 DOCX 输出",
@@ -230,6 +226,18 @@ fn run_pdf_pipeline(
             .target
             .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少目标格式"))?
             .name();
+        let reference = if route.target == Some(Format::Docx) {
+            let (path, label) = docx::reference(args, &extracted, task_dir)?;
+            report["template"] = json!(label);
+            Some(path)
+        } else {
+            None
+        };
+        let resource_paths = std::env::join_paths(
+            std::iter::once(task_dir.to_owned())
+                .chain(args.resource_path.iter().flat_map(std::env::split_paths)),
+        )
+        .map_err(|e| Failure::from_code(ErrorCode::InvalidArguments, e.to_string()))?;
         pandoc
             .convert(
                 &ConvertRequest {
@@ -237,8 +245,8 @@ fn run_pdf_pipeline(
                     output,
                     from: Format::Gfm.name(),
                     to,
-                    resource_path: args.resource_path.as_ref(),
-                    reference_doc: None,
+                    resource_path: Some(&resource_paths),
+                    reference_doc: reference.as_deref(),
                     title: inputs
                         .first()
                         .and_then(|p| p.file_stem())
@@ -248,6 +256,9 @@ fn run_pdf_pipeline(
             )
             .map_err(process_error)?;
         verify_artifact(output, route.target.expect("已校验目标格式"))?;
+        if route.target == Some(Format::Docx) {
+            verify_media(output, report["images"]["embedded"].as_u64().unwrap_or(0))?;
+        }
         report["engines"]["pandoc"] = json!(pandoc.version());
     }
     Ok(report)
@@ -331,10 +342,10 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
         Operation::Convert => TaskSpec::ConvertPdf {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
-            target: if route.target == Some(Format::Txt) {
-                PdfTarget::Text
-            } else {
-                PdfTarget::Gfm
+            target: match route.target {
+                Some(Format::Docx) => PdfTarget::Docx,
+                Some(Format::Txt) => PdfTarget::Text,
+                _ => PdfTarget::Gfm,
             },
         },
         Operation::Baseline => TaskSpec::Baseline,

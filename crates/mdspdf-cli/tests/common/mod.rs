@@ -105,3 +105,20 @@ pub fn signature(path: &Path, mode: &str) {
     }
     doc.save(path).unwrap();
 }
+
+pub fn chinese_pdf(path: &Path) {
+    pdf(path, 1, false);
+    let mut doc = Document::load(path).unwrap();
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar <41> <4E2D> <42> <6587> <43> <5408> <44> <540C> <45> <6B63> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+    let font=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","ToUnicode"=>unicode});
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf 30 700 Td (ABCDEABCDEABCDE) Tj ET".to_vec(),
+    ));
+    let page = *doc.get_pages().get(&1).unwrap();
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set("Resources", dictionary! {"Font"=>dictionary!{"F1"=>font}});
+    page.set("Contents", content);
+    doc.save(path).unwrap();
+}

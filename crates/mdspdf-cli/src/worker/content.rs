@@ -37,6 +37,7 @@ pub(super) fn run_convert(
     task: &Job,
     info: &PdfInspection,
     inspector: &dyn TextExtractor,
+    pdf: &dyn PdfEngine,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
@@ -62,6 +63,17 @@ pub(super) fn run_convert(
         .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
         .into());
     }
+    let media = if matches!(
+        task.spec,
+        TaskSpec::ConvertPdf {
+            target: PdfTarget::Docx,
+            ..
+        }
+    ) {
+        Some(docx_media(task, pdf, &processed, report, warnings)?)
+    } else {
+        None
+    };
     let plain = matches!(
         task.spec,
         TaskSpec::ExtractText { .. }
@@ -79,6 +91,18 @@ pub(super) fn run_convert(
             markdown.push_str(&text::plain_text(&page.markdown));
         } else {
             markdown.push_str(page.markdown.trim());
+            if let Some(media) = &media {
+                for image in media.iter().filter(|i| {
+                    i["pages"]
+                        .as_array()
+                        .is_some_and(|p| p.contains(&json!(page.page)))
+                }) {
+                    markdown.push_str(&format!(
+                        "\n\n![](media/{})",
+                        image["file"].as_str().context("无效图片名")?
+                    ));
+                }
+            }
         }
     }
     markdown.push('\n');
@@ -103,4 +127,43 @@ pub(super) fn run_baseline(task: &Job, inspector: &dyn TextExtractor) -> Result<
     };
     fs::write(output, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
+}
+
+fn docx_media(
+    task: &Job,
+    pdf: &dyn PdfEngine,
+    processed: &[u32],
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<Vec<Value>> {
+    let pages = processed
+        .iter()
+        .map(|p| PageNumber::try_from(*p).expect("一基页码"))
+        .collect::<Vec<_>>();
+    let output = task.workspace.join("media");
+    fs::create_dir(&output)?;
+    let manifest = images::extract(task, pdf, &pages, &output, warnings)?;
+    let mut skipped = manifest["skipped_images"]
+        .as_array()
+        .context("无效图片清单")?
+        .clone();
+    let mut media = Vec::new();
+    for image in manifest["images"].as_array().context("无效图片清单")? {
+        if image["width"].as_u64().unwrap_or(0) < 16 || image["height"].as_u64().unwrap_or(0) < 16 {
+            skipped.push(
+                json!({"file":image["file"], "pages":image["pages"],"reason":"decorative_image"}),
+            );
+        } else {
+            media.push(image.clone());
+        }
+    }
+    if !media.is_empty() {
+        warnings.push(json!({"code":"image_position_approximate"}));
+    }
+    let occurrences = media
+        .iter()
+        .map(|i| i["pages"].as_array().map_or(0, Vec::len))
+        .sum::<usize>();
+    report["images"] = json!({"embedded":media.len(),"occurrences":occurrences,"skipped":skipped});
+    Ok(media)
 }

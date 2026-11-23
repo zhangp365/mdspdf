@@ -59,6 +59,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--password-file",
     "--owner-password-file",
     "--reference-doc",
+    "--docx-template",
     "--resource-path",
     "--timeout-seconds",
 ];
@@ -148,6 +149,8 @@ pub struct Args {
     pub degrees: Option<u16>,
     #[arg(long)]
     pub reference_doc: Option<PathBuf>,
+    #[arg(long, value_parser = ["auto", "default", "zh"])]
+    pub docx_template: Option<String>,
     #[arg(long)]
     pub password_file: Option<PathBuf>,
     #[arg(long)]
@@ -468,7 +471,8 @@ fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
     {
         return Err(op_fail(operation, "覆盖或签名参数不适用于所选命令"));
     }
-    if (args.reference_doc.is_some()
+    if (args.docx_template.is_some()
+        || args.reference_doc.is_some()
         || args.resource_path.is_some()
         || args.from.is_some()
         || args.to.is_some())
