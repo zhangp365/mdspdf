@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod images;
 use lopdf::{Document, Object, Stream, dictionary};
 use serde_json::Value;
 use std::{

@@ -32,6 +32,16 @@ unsafe extern "C" {
         capacity: u64,
         error_length: *mut u64,
     ) -> i32;
+    fn mdspdf_qpdf_extract_images(
+        config: *const u8,
+        length: u64,
+        password: *const std::ffi::c_char,
+        result: *mut *mut u8,
+        result_length: *mut u64,
+        error: *mut u8,
+        capacity: u64,
+        error_length: *mut u64,
+    ) -> i32;
     fn mdspdf_qpdf_decrypt_memory(
         path: *const u8,
         length: u64,
@@ -128,6 +138,16 @@ impl PdfEngine for QpdfEngine {
         let mut config = rewrite_config(input, output)?;
         config["decrypt"] = json!("");
         run_config(config)
+    }
+    fn extract_images(
+        &self,
+        input: PdfSource<'_>,
+        pages: &[PageNumber],
+        staging_dir: &Path,
+        max_pixels: u64,
+    ) -> Result<Value> {
+        let config = json!({"input":utf8_path(input.path)?, "pages":pages, "staging_dir":utf8_path(staging_dir)?, "max_pixels": max_pixels}).to_string();
+        extract_image_config(&config, input.password)
     }
     fn decrypt_to_memory(&self, input: PdfSource<'_>) -> Result<DecryptedPdf> {
         let path = utf8_path(input.path)?;
@@ -396,4 +416,30 @@ pub fn inject_exception(unknown: bool) -> Result<()> {
     } else {
         "test:std-exception"
     })
+}
+
+fn extract_image_config(config: &str, password: Option<&Password>) -> Result<Value> {
+    let bytes = password_bytes(password);
+    let mut result = std::ptr::null_mut();
+    let mut size = 0;
+    call(|error, capacity, length| unsafe {
+        mdspdf_qpdf_extract_images(
+            config.as_ptr(),
+            config.len() as u64,
+            password_ptr(&bytes),
+            &mut result,
+            &mut size,
+            error,
+            capacity,
+            length,
+        )
+    })
+    .map_err(|e| password_error(e, password))?;
+    let buffer = owned_buffer(result, size)?;
+    Ok(serde_json::from_slice(&buffer)?)
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn inject_image_exception() -> Result<()> {
+    extract_image_config("{\"inject_exception\":true}", None).map(|_| ())
 }

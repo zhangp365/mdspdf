@@ -54,6 +54,13 @@ pub trait PdfEngine {
         owner: &Password,
     ) -> Result<()>;
     fn decrypt(&self, input: PdfSource<'_>, output: &Path) -> Result<()>;
+    fn extract_images(
+        &self,
+        input: PdfSource<'_>,
+        pages: &[PageNumber],
+        staging_dir: &Path,
+        max_pixels: u64,
+    ) -> Result<serde_json::Value>;
     fn decrypt_to_memory(&self, input: PdfSource<'_>) -> Result<DecryptedPdf>;
     fn check(&self, config: &serde_json::Value) -> Result<i32>;
     fn page_count(&self, path: &Path) -> Result<u32>;

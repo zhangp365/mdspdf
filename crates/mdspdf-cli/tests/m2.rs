@@ -301,3 +301,76 @@ fn text_selection_stdout_partial_and_pdf_txt_match() {
     args.push("--allow-partial".as_ref());
     assert_eq!(report(&args, 7)["skipped_pages"], serde_json::json!([2]));
 }
+
+#[test]
+fn images_decode_and_report_skips_reuse_and_nested_forms() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("images.pdf");
+    let output = dir.path().join("images");
+    images::fixture(&input);
+    let result = report(
+        &[
+            "extract-images".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ],
+        0,
+    );
+    let images = result["images"].as_array().unwrap();
+    assert_eq!(images.len(), 6, "{result}");
+    assert!(
+        images
+            .iter()
+            .any(|i| i["pages"] == serde_json::json!([1, 2]))
+    );
+    assert!(images.iter().any(|i| i["pages"] == serde_json::json!([2])));
+    let reasons = result["skipped_images"].to_string();
+    for reason in ["JPXDecode", "ImageMask", "Lab", "pixel_limit"] {
+        assert!(reasons.contains(reason), "{result}");
+    }
+    let mut has_alpha = false;
+    for image in images {
+        let path = output.join(image["file"].as_str().unwrap());
+        if image["format"] == "jpg" {
+            let mut decoder = jpeg_decoder::Decoder::new(fs::File::open(path).unwrap());
+            decoder.decode().unwrap();
+            assert_eq!(decoder.info().unwrap().width, 16);
+        } else {
+            let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).unwrap()));
+            let mut reader = decoder.read_info().unwrap();
+            let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut buffer).unwrap();
+            assert_eq!((info.width, info.height), (16, 16));
+            if info.color_type == png::ColorType::Rgba {
+                has_alpha = true;
+                assert_eq!(buffer[3], 128);
+            }
+        }
+    }
+    assert!(has_alpha);
+    let selected = dir.path().join("selected");
+    let result = report(
+        &[
+            "extract-images".as_ref(),
+            input.as_os_str(),
+            "--pages".as_ref(),
+            "2,2".as_ref(),
+            "-o".as_ref(),
+            selected.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(result["images"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_dir(selected).unwrap().count(), 2);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn image_cpp_exception_does_not_poison_next_call() {
+    assert!(engine_qpdf::inject_image_exception().is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 1, false);
+    assert_eq!(engine_qpdf::page_count(&input).unwrap(), 1);
+}

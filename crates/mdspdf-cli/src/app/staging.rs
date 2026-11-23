@@ -33,15 +33,16 @@ pub(super) fn prepare_staged_output(
             "二进制输出须通过管道或文件重定向，或使用 -o FILE",
         ));
     }
-    let file = if !to_stdout && route.operation != Operation::Split {
-        args.output
-            .as_deref()
-            .map(|path| prepare_file(path, protected, args.force))
-            .transpose()?
-    } else {
-        None
-    };
-    let dir = if route.operation == Operation::Split {
+    let file =
+        if !to_stdout && !matches!(route.operation, Operation::Split | Operation::ExtractImages) {
+            args.output
+                .as_deref()
+                .map(|path| prepare_file(path, protected, args.force))
+                .transpose()?
+        } else {
+            None
+        };
+    let dir = if matches!(route.operation, Operation::Split | Operation::ExtractImages) {
         let path = args
             .output
             .as_deref()
@@ -82,8 +83,10 @@ pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<
         report["output_bytes"] = json!(bytes);
     } else if let Some(dir_output) = staged.dir {
         let path = dir_output.commit().map_err(map_commit_error)?;
-        let parts = report["parts"]
-            .as_array()
+        let parts = report
+            .get("parts")
+            .or_else(|| report.get("images"))
+            .and_then(Value::as_array)
             .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少拆分产物清单"))?;
         let mut outputs = Vec::with_capacity(parts.len());
         for part in parts {

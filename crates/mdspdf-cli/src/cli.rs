@@ -551,7 +551,7 @@ fn validate_output_rules(
     if operation.rejects_output() && args.output.is_some() {
         return Err(op_fail(operation, "该命令不接受 -o"));
     }
-    if operation == Operation::Split
+    if matches!(operation, Operation::Split | Operation::ExtractImages)
         && (args.every == Some(0) || args.output.as_deref() == Some(Path::new("-")))
     {
         return Err(op_fail(

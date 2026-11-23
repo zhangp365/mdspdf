@@ -47,6 +47,7 @@ int32_t boundary(F&& operation, uint8_t* error, uint64_t capacity,
         return 3;
     } catch (std::exception const& e) {
         diagnostic(e.what(), error, capacity, length);
+        if (std::string(e.what()).find("quota exceeded") != std::string::npos) return 6;
     } catch (...) {
         diagnostic("unknown C++ exception", error, capacity, length);
     }
@@ -329,3 +330,5 @@ extern "C" int32_t mdspdf_qpdf_decrypt_memory(
         *result_length = bytes->getSize();
     }, error, capacity, error_length);
 }
+
+#include "images.hh"

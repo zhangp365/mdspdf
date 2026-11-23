@@ -1,4 +1,5 @@
 mod content;
+mod images;
 mod pdf_ops;
 mod text;
 use anyhow::{Context, Result};
@@ -128,6 +129,7 @@ pub struct Task {
 
 struct Job {
     task: Task,
+    workspace: PathBuf,
     password: Option<Password>,
     decrypted: Option<DecryptedPdf>,
 }
@@ -217,6 +219,7 @@ pub fn error(error: anyhow::Error) -> Failure {
             2 => ErrorCode::PasswordRequired,
             3 => ErrorCode::InvalidPdf,
             4 => ErrorCode::OutputWriteFailed,
+            6 => ErrorCode::ResourceLimit,
             _ => ErrorCode::EngineFailed,
         };
         return Failure::from_code(code, qpdf.message.clone());
@@ -233,7 +236,12 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
     }
     let outcome = std::panic::catch_unwind(|| -> Result<Value> {
         match serde_json::from_slice::<Request>(&fs::read(request)?)? {
-            Request::Task(task) => perform(task, &QpdfEngine, &InspectorEngine),
+            Request::Task(task) => perform(
+                task,
+                &QpdfEngine,
+                &InspectorEngine,
+                request.parent().context("缺少任务目录")?,
+            ),
             #[cfg(feature = "test-hooks")]
             Request::Panic => panic!("injected worker panic"),
             _ => anyhow::bail!("无效工作请求"),
@@ -250,7 +258,12 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
     Ok(())
 }
 
-fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Result<Value> {
+fn perform(
+    task: Task,
+    pdf: &dyn PdfEngine,
+    inspector: &dyn TextExtractor,
+    workspace: &Path,
+) -> Result<Value> {
     let password = if matches!(task.spec, TaskSpec::Encrypt { .. }) {
         None
     } else {
@@ -261,6 +274,7 @@ fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Re
     };
     let mut task = Job {
         task,
+        workspace: workspace.to_owned(),
         password,
         decrypted: None,
     };
@@ -310,6 +324,20 @@ fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Re
         )?,
         Operation::Validate => {
             run_validate(&task, &inspections[0], pdf, &mut report, &mut warnings)?
+        }
+        Operation::ExtractImages => {
+            let pages =
+                PageSelection::parse(task.spec.pages(), inspections[0].pages, PageOrder::Set)?
+                    .into_vec();
+            let manifest = images::extract(
+                &task,
+                pdf,
+                &pages,
+                task.output.as_deref().context("缺少图片目录")?,
+                &mut warnings,
+            )?;
+            report["images"] = manifest["images"].clone();
+            report["skipped_images"] = manifest["skipped_images"].clone();
         }
         Operation::Baseline => run_baseline(&task, inspector)?,
         _ => anyhow::bail!("未知工作操作"),

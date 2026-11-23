@@ -178,12 +178,6 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
-    if route.operation == Operation::ExtractImages {
-        return Err(Failure::from_code(
-            ErrorCode::UnsupportedOption,
-            "此操作按 M2 实施",
-        ));
-    }
     if route.operation == Operation::Convert
         && !matches!(
             (route.source, route.target),
@@ -346,6 +340,9 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
             },
         },
         Operation::Baseline => TaskSpec::Baseline,
+        Operation::ExtractImages => TaskSpec::ExtractImages {
+            pages: args.pages.clone(),
+        },
         Operation::ExtractText => TaskSpec::ExtractText {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
