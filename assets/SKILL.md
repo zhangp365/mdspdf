@@ -12,7 +12,9 @@ mdspdf split report.pdf --every 5 -o parts/ --json
 ```
 
 `info report.pdf` 默认文本包含页数、PDF 版本、标题、作者、加密、OCR 页与签名，完整元数据可用 `--json`。
-`select` 是 `extract-pages` 的别名；支持 `-i/--input`、`-p/--pages`、`--size/--every`。
+`select` 是 `extract-pages` 的别名；支持 `-i/--input`、`-p/--pages`、`-o/--output/--out`。
+`split` 的每份页数可写 `--every`、`--size` 或 `--pages-per-part`，例如 `mdspdf split source.pdf --pages-per-part 5 --out parts`。
+显式选页也可写 `mdspdf select source.pdf selected.pdf --pages 5,1-3,1`，保留页序与重复页，并沿用覆盖和签名保护。
 转换也可写 `mdspdf source.pdf report.md`；合并末尾输出仅在该 PDF 路径不存在时识别，已有目标应明确使用 `-o`。
 帮助可用 `mdspdf help`、`mdspdf help merge` 或 `mdspdf merge --help`。
 

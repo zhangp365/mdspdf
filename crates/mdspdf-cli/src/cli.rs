@@ -5,7 +5,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "mdspdf：面向 Agent 的 PDF CLI\n\n示例：\n  mdspdf info report.pdf\n  mdspdf report.pdf -o report.md\n  mdspdf merge a.pdf b.pdf -o merged.pdf\n  mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf\n  mdspdf split report.pdf -o parts/\n  mdspdf split report.pdf --every 5 -o parts/\n\n命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、baseline、doctor、skill\n帮助：mdspdf help [命令] 或 mdspdf 命令 --help\n高级入口：qpdf --help、pandoc --help；版本：--version\nM2 规划：extract-text、encrypt、decrypt、optimize、extract-images、licenses（M3）\n\n输入：位置参数或 -i/--input FILE；输出：-o/--output FILE\n转换可写 mdspdf source.pdf report.md；合并末尾输出仅在路径不存在时识别。\n通用参数：--json、--force、--timeout-seconds N（默认 60）\nPDF：-p/--pages N-M,odd,even,last；拆分：--every/--size N\n改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。\n转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR\n--json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。\n\nM1：PDF → GFM / Pandoc Markdown / HTML；保留 M0 的 GFM → DOCX。其余转换按 M2 实施。\n需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。\nWindows 安装：winget install --source winget --exact --id JohnMacFarlane.Pandoc\nLinux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。\nhttps://pandoc.org/installing.html\n";
+pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
+
+示例：
+  mdspdf info report.pdf
+  mdspdf report.pdf -o report.md
+  mdspdf merge a.pdf b.pdf -o merged.pdf
+  mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf
+  mdspdf split report.pdf -o parts/
+  mdspdf split report.pdf --every 5 -o parts/
+  mdspdf split report.pdf --pages-per-part 5 --out parts/
+
+命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、baseline、doctor、skill
+帮助：mdspdf help [命令] 或 mdspdf 命令 --help
+高级入口：qpdf --help、pandoc --help；版本：--version
+M2 规划：extract-text、encrypt、decrypt、optimize、extract-images；M3 规划：licenses
+
+输入：位置参数或 -i/--input FILE；输出：-o/--output/--out FILE
+转换可写 mdspdf source.pdf report.md；选页可写 mdspdf select source.pdf selected.pdf --pages 5,1-3,1。
+合并末尾输出仅在路径不存在时识别。
+通用参数：--json、--force、--timeout-seconds N（默认 60）
+PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N
+改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。
+转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR
+--json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。
+
+M1：PDF → GFM / Pandoc Markdown / HTML；保留 M0 的 GFM → DOCX。其余转换按 M2 实施。
+需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。
+Windows 安装：winget install --source winget --exact --id JohnMacFarlane.Pandoc
+Linux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。
+https://pandoc.org/installing.html
+"#;
 
 pub fn print_help(command: Option<&str>) {
     let usage = match command {
@@ -19,10 +49,10 @@ pub fn print_help(command: Option<&str>) {
             "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\n保留输入顺序；末尾输出须为不存在的 PDF 路径，已有目标请明确使用 -o。"
         }
         Some("extract-pages") => {
-            "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\n保留指定页序与重复页。"
+            "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select in.pdf out.pdf --pages 5,1-3,1\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\n保留指定页序与重复页。"
         }
         Some("split") => {
-            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --every 5 -o parts/\n--size 是 --every 的别名；默认每页一份，N 须为正整数；-o 须为新目录。"
+            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-part 5 --out parts/\n--size、--pages-per-part 是 --every 的别名；--out 是 --output 的别名。\n默认每页一份，N 须为正整数；输出须为新目录。"
         }
         Some("rotate") => {
             "mdspdf rotate in.pdf --degrees 90 -o out.pdf\n当前旋转全部页面；角度为 90、180 或 270；指定页面旋转按 M2 实施。"
@@ -52,7 +82,7 @@ pub struct Args {
     pub named_inputs: Vec<PathBuf>,
     #[arg(skip)]
     trailing_positional: bool,
-    #[arg(short, long)]
+    #[arg(short, long, visible_alias = "out")]
     pub output: Option<PathBuf>,
     #[arg(short = 'f', long)]
     pub from: Option<String>,
@@ -60,7 +90,7 @@ pub struct Args {
     pub to: Option<String>,
     #[arg(short = 'p', long)]
     pub pages: Option<String>,
-    #[arg(long, visible_alias = "size")]
+    #[arg(long, visible_aliases = ["size", "pages-per-part"])]
     pub every: Option<u32>,
     #[arg(long)]
     pub degrees: Option<u16>,
@@ -130,6 +160,8 @@ impl Args {
             && self.inputs.last().and_then(|p| Format::suffix(p)).is_some()
             && (Format::suffix(&self.inputs[0]) != Some(Format::Pdf)
                 || Format::suffix(&self.inputs[1]) != Some(Format::Pdf));
+        // 显式选页只接受一个输入，第二个位置路径可明确作为输出。
+        let extract_pages = command == Some("extract-pages") && self.inputs.len() == 2;
         let merge = self.inputs.len() >= 3
             && matches!(command, None | Some("merge"))
             && self.from.is_none()
@@ -142,7 +174,7 @@ impl Args {
                 .inputs
                 .last()
                 .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
-        if conversion || merge {
+        if conversion || extract_pages || merge {
             self.output = self.inputs.pop();
         }
     }
@@ -181,6 +213,7 @@ pub fn explicit(raw: &[OsString]) -> Option<(usize, String)> {
             "--input",
             "-o",
             "--output",
+            "--out",
             "-f",
             "--from",
             "-t",
@@ -189,6 +222,7 @@ pub fn explicit(raw: &[OsString]) -> Option<(usize, String)> {
             "-p",
             "--every",
             "--size",
+            "--pages-per-part",
             "--degrees",
             "--reference-doc",
             "--resource-path",
@@ -538,6 +572,18 @@ mod tests {
                 "extract-pages",
             ),
             (
+                vec!["select", "a.pdf", "b.pdf", "--pages", "5,1-3,1"],
+                "extract-pages",
+            ),
+            (
+                vec!["--out", "parts", "split", "a.pdf", "--pages-per-part", "5"],
+                "split",
+            ),
+            (
+                vec!["--pages-per-part", "5", "split", "a.pdf", "--out", "parts"],
+                "split",
+            ),
+            (
                 vec!["a.unknown", "-f", "pdf", "-t", "gfm", "-o", "b.md"],
                 "convert",
             ),
@@ -550,11 +596,14 @@ mod tests {
             vec!["a.pdf", "-f", "docx", "-t", "gfm"],
             vec!["a.pdf", "-o", "-"],
             vec!["split", "a.pdf", "--every", "0", "-o", "parts"],
+            vec!["split", "a.pdf", "--pages-per-part", "0", "--out", "parts"],
+            vec!["select", "a.pdf", "b.pdf", "--pages", "1", "-o", "c.pdf"],
             vec!["a.pdf", "-o", "-", "-t", "gfm", "--json"],
         ] {
             assert!(selected(&words).is_err(), "{words:?}");
         }
         assert!(explicit(&["mdspdf".into(), "--".into(), "info".into()]).is_none());
         assert!(explicit(&["mdspdf".into(), "--input".into(), "select".into()]).is_none());
+        assert!(explicit(&["mdspdf".into(), "--out".into(), "split".into()]).is_none());
     }
 }

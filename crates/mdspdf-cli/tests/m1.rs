@@ -239,7 +239,76 @@ fn blind_report_first_commands_deliver_complete_results() {
             &["split", "source.pdf", "--every", "5", "--output", "parts"],
         ),
     ];
-    for (task, args) in cases {
+    assert_blind_command_cases(&cases);
+}
+
+#[test]
+fn rerun_blind_report_first_commands_deliver_complete_results() {
+    // 原样保留第二轮 15 条首命令，包含拆分的两次 --out 与一次 --pages-per-part。
+    let cases: [(&str, &[&str]); 15] = [
+        ("info", &["info", "source.pdf"]),
+        ("convert", &["convert", "source.pdf", "report.md"]),
+        (
+            "merge",
+            &["merge", "first.pdf", "second.pdf", "-o", "merged.pdf"],
+        ),
+        (
+            "select",
+            &[
+                "select",
+                "source.pdf",
+                "--pages",
+                "5,1-3,1",
+                "-o",
+                "selected.pdf",
+            ],
+        ),
+        (
+            "split",
+            &["split", "source.pdf", "--every", "5", "--out", "parts"],
+        ),
+        ("info", &["info", "source.pdf"]),
+        ("convert", &["source.pdf", "report.md"]),
+        ("merge", &["merge", "first.pdf", "second.pdf", "merged.pdf"]),
+        (
+            "select",
+            &["select", "source.pdf", "selected.pdf", "--pages", "5,1-3,1"],
+        ),
+        (
+            "split",
+            &["split", "source.pdf", "--every", "5", "--out", "parts"],
+        ),
+        ("info", &["info", "source.pdf"]),
+        ("convert", &["source.pdf", "report.md"]),
+        ("merge", &["first.pdf", "second.pdf", "merged.pdf"]),
+        (
+            "select",
+            &[
+                "select",
+                "--pages",
+                "5,1-3,1",
+                "source.pdf",
+                "-o",
+                "selected.pdf",
+            ],
+        ),
+        (
+            "split",
+            &[
+                "split",
+                "source.pdf",
+                "--pages-per-part",
+                "5",
+                "--output",
+                "parts",
+            ],
+        ),
+    ];
+    assert_blind_command_cases(&cases);
+}
+
+fn assert_blind_command_cases(cases: &[(&str, &[&str])]) {
+    for &(task, args) in cases {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.pdf");
         pdf(&source, 12, false);
@@ -308,6 +377,154 @@ fn blind_report_first_commands_deliver_complete_results() {
             _ => unreachable!(),
         }
     }
+}
+
+#[test]
+fn rerun_aliases_and_positional_selection_preserve_protections() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.pdf");
+    pdf(&input, 12, false);
+    let original = fs::read(&input).unwrap();
+    let parts = dir.path().join("parts");
+    for value in ["0", "-1", "4294967296"] {
+        let result = report(
+            &[
+                "split".as_ref(),
+                input.as_os_str(),
+                "--pages-per-part".as_ref(),
+                value.as_ref(),
+                "--out".as_ref(),
+                parts.as_os_str(),
+            ],
+            2,
+        );
+        assert_eq!(result["operation"], "split");
+        assert_eq!(result["error"]["code"], "invalid_arguments");
+        assert!(!parts.exists());
+    }
+    for options in [
+        vec!["--pages-per-part", "5", "--every", "2"],
+        vec!["--pages-per-part", "5", "--out", "-"],
+        vec![
+            "--pages-per-part",
+            "5",
+            "--out",
+            "parts",
+            "--output",
+            "other",
+        ],
+    ] {
+        let mut args = vec![OsStr::new("split"), input.as_os_str()];
+        args.extend(options.iter().map(OsStr::new));
+        let result = report(&args, 2);
+        assert_eq!(result["error"]["code"], "invalid_arguments");
+        assert!(!parts.exists());
+    }
+    // 每份页数别名不能被误当作内容选页或用于非 split 操作。
+    let result = report(
+        &[
+            "info".as_ref(),
+            input.as_os_str(),
+            "--pages-per-part".as_ref(),
+            "5".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(result["error"]["code"], "invalid_arguments");
+    fs::create_dir(&parts).unwrap();
+    let marker = parts.join("keep.txt");
+    fs::write(&marker, "existing directory").unwrap();
+    report(
+        &[
+            "split".as_ref(),
+            input.as_os_str(),
+            "--pages-per-part".as_ref(),
+            "5".as_ref(),
+            "--out".as_ref(),
+            parts.as_os_str(),
+        ],
+        2,
+    );
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "existing directory");
+
+    let selected = dir.path().join("selected.pdf");
+    pdf(&selected, 1, false);
+    let existing = fs::read(&selected).unwrap();
+    let positional = [
+        "select".as_ref(),
+        input.as_os_str(),
+        selected.as_os_str(),
+        "--pages".as_ref(),
+        "5,1-3,1".as_ref(),
+    ];
+    let result = report(&positional, 2);
+    assert_eq!(result["error"]["code"], "output_exists");
+    assert_eq!(fs::read(&selected).unwrap(), existing);
+    let mut forced = positional.to_vec();
+    forced.push("--force".as_ref());
+    let result = report(&forced, 0);
+    assert_eq!(result["operation"], "extract-pages");
+    assert_eq!(
+        result["processed_pages"],
+        serde_json::json!([5, 1, 2, 3, 1])
+    );
+    assert_page_sequence(&selected, &[5, 1, 2, 3, 1]);
+    report(
+        &[
+            "select".as_ref(),
+            input.as_os_str(),
+            input.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+            "--force".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(fs::read(&input).unwrap(), original);
+
+    let missing = dir.path().join("missing.pdf");
+    report(
+        &[
+            "select".as_ref(),
+            "-i".as_ref(),
+            input.as_os_str(),
+            "-i".as_ref(),
+            missing.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+        ],
+        2,
+    );
+    assert!(!missing.exists());
+    let signed = dir.path().join("signed.pdf");
+    pdf(&signed, 2, false);
+    signature(&signed, "signed");
+    let result = report(
+        &[
+            "extract-pages".as_ref(),
+            signed.as_os_str(),
+            missing.as_os_str(),
+            "--pages".as_ref(),
+            "2,1,1".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(result["error"]["code"], "signed_pdf");
+    assert!(!missing.exists());
+    let signed_parts = dir.path().join("signed-parts");
+    let result = report(
+        &[
+            "split".as_ref(),
+            signed.as_os_str(),
+            "--pages-per-part".as_ref(),
+            "1".as_ref(),
+            "--out".as_ref(),
+            signed_parts.as_os_str(),
+        ],
+        2,
+    );
+    assert_eq!(result["error"]["code"], "signed_pdf");
+    assert!(!signed_parts.exists());
 }
 
 fn assert_page_sequence(path: &Path, pages: &[u32]) {
