@@ -1,10 +1,8 @@
 use anyhow::{Context, Result};
-use mdspdf_core::{PageNumber, PdfEngine, PdfInspection};
+pub use mdspdf_core::Rotation;
+use mdspdf_core::{PageNumber, PdfEngine, PdfInspection, PdfSource};
 use serde_json::json;
-use std::{
-    fmt::Write,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write, path::Path};
 
 unsafe extern "C" {
     fn mdspdf_qpdf_job(
@@ -61,21 +59,26 @@ impl std::error::Error for QpdfError {}
 pub struct QpdfEngine;
 
 impl PdfEngine for QpdfEngine {
-    fn inspect(&self, path: &Path, strict_signatures: bool) -> Result<PdfInspection> {
-        inspect(path, strict_signatures)
+    fn inspect(&self, source: PdfSource<'_>, strict_signatures: bool) -> Result<PdfInspection> {
+        inspect(source.path, strict_signatures)
     }
 
-    fn merge(&self, inputs: &[PathBuf], output: &Path) -> Result<()> {
-        merge(inputs, output)
+    fn merge(&self, inputs: &[PdfSource<'_>], output: &Path) -> Result<()> {
+        merge(&inputs.iter().map(|s| s.path).collect::<Vec<_>>(), output)
     }
 
-    fn extract_pages(&self, input: &Path, output: &Path, pages: &[PageNumber]) -> Result<()> {
+    fn extract_pages(
+        &self,
+        input: PdfSource<'_>,
+        output: &Path,
+        pages: &[PageNumber],
+    ) -> Result<()> {
         let numbers = pages.iter().map(|p| p.get()).collect::<Vec<_>>();
-        extract_pages(input, output, &numbers)
+        extract_pages(input.path, output, &numbers)
     }
 
-    fn rotate(&self, input: &Path, output: &Path, degrees: u16) -> Result<()> {
-        rotate(input, output, Rotation::new(degrees)?)
+    fn rotate(&self, input: PdfSource<'_>, output: &Path, rotation: Rotation) -> Result<()> {
+        rotate(input.path, output, rotation)
     }
 
     fn check(&self, config: &serde_json::Value) -> Result<i32> {
@@ -203,25 +206,12 @@ pub fn merge(inputs: &[impl AsRef<Path>], output: &Path) -> Result<()> {
     )
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Rotation(u16);
-
-impl Rotation {
-    pub fn new(degrees: u16) -> Result<Self> {
-        anyhow::ensure!(
-            matches!(degrees, 90 | 180 | 270),
-            "旋转角度只接受 90、180、270"
-        );
-        Ok(Self(degrees))
-    }
-}
-
 pub fn rotate(input: &Path, output: &Path, rotation: Rotation) -> Result<()> {
     run_json(
         &json!({
             "inputFile": utf8_path(input)?,
             "outputFile": utf8_path(output)?,
-            "rotate": [format!("+{}:1-z", rotation.0)]
+            "rotate": [format!("+{}:1-z", rotation.degrees())]
         })
         .to_string(),
     )

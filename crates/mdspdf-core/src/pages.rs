@@ -30,11 +30,17 @@ impl PageNumber {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageOrder {
+    Set,
+    Sequence,
+}
+
 #[derive(Clone, Debug)]
 pub struct PageSelection(Vec<PageNumber>);
 
 impl PageSelection {
-    pub fn parse(expression: Option<&str>, count: u32, sequence: bool) -> Result<Self, Failure> {
+    pub fn parse(expression: Option<&str>, count: u32, order: PageOrder) -> Result<Self, Failure> {
         let invalid = || {
             Failure::new(
                 2,
@@ -85,7 +91,7 @@ impl PageSelection {
             }
             pages.extend((start..=end).step_by(step).map(PageNumber));
         }
-        if !sequence {
+        if order == PageOrder::Set {
             pages.sort_unstable();
             pages.dedup();
         }
@@ -115,12 +121,15 @@ mod tests {
                 .map(PageNumber::get)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(read("5,1-3,1", true), [5, 1, 2, 3, 1]);
-        assert_eq!(read("5,1-3,1", false), [1, 2, 3, 5]);
-        assert_eq!(read("-2,4-,odd,even,last", false), [1, 2, 3, 4, 5]);
+        assert_eq!(read("5,1-3,1", PageOrder::Sequence), [5, 1, 2, 3, 1]);
+        assert_eq!(read("5,1-3,1", PageOrder::Set), [1, 2, 3, 5]);
+        assert_eq!(read("-2,4-,odd,even,last", PageOrder::Set), [1, 2, 3, 4, 5]);
         for s in ["0", "01", "3-1", "6", "1,,2", "-", "1-2-3", "odd,", " 1"] {
-            assert!(PageSelection::parse(Some(s), 5, true).is_err(), "{s}");
+            assert!(
+                PageSelection::parse(Some(s), 5, PageOrder::Sequence).is_err(),
+                "{s}"
+            );
         }
-        assert!(PageSelection::parse(Some("even"), 1, false).is_err());
+        assert!(PageSelection::parse(Some("even"), 1, PageOrder::Set).is_err());
     }
 }

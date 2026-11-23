@@ -3,14 +3,18 @@ mod output;
 mod pages;
 mod process;
 mod report;
+mod rotation;
+mod source;
 mod traits;
 mod types;
 pub mod versions;
 
 pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, Output, OutputError};
-pub use pages::{PageNumber, PageSelection};
+pub use pages::{PageNumber, PageOrder, PageSelection};
 pub use process::{Deadline, ProcessError, run, run_inherited};
 pub use report::Failure;
+pub use rotation::Rotation;
+pub use source::PdfSource;
 pub use traits::{
     BaselineReport, ConvertRequest, DocumentConverter, ExtractedPage, PdfEngine, TextExtractor,
 };

@@ -1,10 +1,7 @@
-use crate::{Deadline, PageNumber, PdfInspection};
+use crate::{Deadline, PageNumber, PdfInspection, PdfSource, Rotation};
 use anyhow::Result;
 use serde::Serialize;
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, path::Path};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ExtractedPage {
@@ -33,10 +30,15 @@ pub struct ConvertRequest<'a> {
 }
 
 pub trait PdfEngine {
-    fn inspect(&self, path: &Path, strict_signatures: bool) -> Result<PdfInspection>;
-    fn merge(&self, inputs: &[PathBuf], output: &Path) -> Result<()>;
-    fn extract_pages(&self, input: &Path, output: &Path, pages: &[PageNumber]) -> Result<()>;
-    fn rotate(&self, input: &Path, output: &Path, degrees: u16) -> Result<()>;
+    fn inspect(&self, source: PdfSource<'_>, strict_signatures: bool) -> Result<PdfInspection>;
+    fn merge(&self, inputs: &[PdfSource<'_>], output: &Path) -> Result<()>;
+    fn extract_pages(
+        &self,
+        input: PdfSource<'_>,
+        output: &Path,
+        pages: &[PageNumber],
+    ) -> Result<()>;
+    fn rotate(&self, input: PdfSource<'_>, output: &Path, rotation: Rotation) -> Result<()>;
     fn check(&self, config: &serde_json::Value) -> Result<i32>;
     fn page_count(&self, path: &Path) -> Result<u32>;
 }

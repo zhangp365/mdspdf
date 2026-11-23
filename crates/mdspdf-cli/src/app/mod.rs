@@ -1,13 +1,19 @@
+mod document;
+mod docx;
+mod staging;
 use crate::{
     cli::{Args, Route},
-    worker::{Request, Task},
+    worker::{PdfTarget, Request, Task, TaskSpec},
 };
+use document::*;
+use docx::*;
 use mdspdf_core::{
     ConvertRequest, Deadline, DirectoryOutput, DocumentConverter, ErrorCode, Failure, Format,
-    Operation, Output, OutputError, ProcessError, SplitChunkSize, TimeoutSeconds, console,
-    versions,
+    Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize, TimeoutSeconds,
+    console, versions,
 };
 use serde_json::{Value, json};
+use staging::*;
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -105,23 +111,6 @@ pub fn work(request: &Request, task: &Path, deadline: Deadline) -> Result<Value,
         .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?
 }
 
-struct StagedOutput {
-    file: Option<Output>,
-    dir: Option<DirectoryOutput>,
-    temp_path: PathBuf,
-    to_stdout: bool,
-}
-
-impl StagedOutput {
-    fn work_path(&self) -> &Path {
-        self.dir
-            .as_ref()
-            .map(DirectoryOutput::path)
-            .or_else(|| self.file.as_ref().map(Output::path))
-            .unwrap_or(&self.temp_path)
-    }
-}
-
 pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Failure> {
     validate_m1_scope(args, route)?;
     let timeout = TimeoutSeconds::new(args.timeout_seconds)?;
@@ -210,83 +199,6 @@ fn validate_m1_scope(args: &Args, route: &Route) -> Result<(), Failure> {
     Ok(())
 }
 
-fn prepare_staged_output(
-    args: &Args,
-    route: &Route,
-    protected: &[PathBuf],
-    task_dir: &Path,
-) -> Result<StagedOutput, Failure> {
-    let to_stdout = args.output.as_deref() == Some(Path::new("-"))
-        || route.operation == Operation::Convert && args.output.is_none();
-    let binary = route.operation.is_pdf_file_output() || route.target == Some(Format::Docx);
-    if to_stdout && binary && io::stdout().is_terminal() {
-        return Err(Failure::from_code(
-            ErrorCode::BinaryStdoutRequiresRedirect,
-            "二进制输出须通过管道或文件重定向，或使用 -o FILE",
-        ));
-    }
-    let file = if !to_stdout && route.operation != Operation::Split {
-        args.output
-            .as_deref()
-            .map(|path| prepare_file(path, protected, args.force))
-            .transpose()?
-    } else {
-        None
-    };
-    let dir = if route.operation == Operation::Split {
-        let path = args
-            .output
-            .as_deref()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "缺少输出目录"))?;
-        Some(DirectoryOutput::prepare(path).map_err(map_prepare_error)?)
-    } else {
-        None
-    };
-    Ok(StagedOutput {
-        file,
-        dir,
-        temp_path: task_dir.join("artifact"),
-        to_stdout,
-    })
-}
-
-fn run_document_convert(
-    args: &Args,
-    route: &Route,
-    input: &Path,
-    output: &Path,
-    reference: Option<&Path>,
-    pandoc: &dyn DocumentConverter,
-    deadline: Deadline,
-) -> Result<Value, Failure> {
-    let from = route
-        .source
-        .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少源格式"))?
-        .name();
-    pandoc
-        .convert(
-            &ConvertRequest {
-                input,
-                output,
-                from,
-                to: Format::Docx.name(),
-                resource_path: args.resource_path.as_ref(),
-                reference_doc: reference,
-            },
-            deadline,
-        )
-        .map_err(process_error)?;
-    verify_docx(output)?;
-    Ok(json!({
-        "schema_version": 1,
-        "status": "ok",
-        "operation": Operation::Convert.as_str(),
-        "outputs": [],
-        "engines": {"pandoc": pandoc.version()},
-        "warnings": []
-    }))
-}
-
 fn run_pdf_pipeline(
     args: &Args,
     route: &Route,
@@ -307,22 +219,14 @@ fn run_pdf_pipeline(
     } else {
         output
     };
-    let every = match args.every {
-        Some(n) => SplitChunkSize::try_from(n)
-            .map_err(|msg| Failure::from_code(ErrorCode::InvalidArguments, msg))?,
-        None => SplitChunkSize::one(),
-    };
     let mut report = work(
         &Request::Task(Task {
-            operation: route.operation,
+            spec: task_spec(args, route)?,
             inputs: worker_inputs,
             originals: inputs.to_vec(),
             output: Some(worker_output.to_owned()),
-            pages: args.pages.clone(),
-            every,
-            degrees: args.degrees.unwrap_or(90),
+            password_file: None,
             ignore_signatures: args.ignore_signatures,
-            allow_partial: args.allow_partial,
         }),
         task_dir,
         deadline,
@@ -350,110 +254,18 @@ fn run_pdf_pipeline(
     Ok(report)
 }
 
-fn snapshot_inputs(inputs: &[PathBuf], task_dir: &Path) -> Result<Vec<PathBuf>, Failure> {
-    let mut snapshots = Vec::with_capacity(inputs.len());
-    for (i, path) in inputs.iter().enumerate() {
-        let snapshot = task_dir.join(format!("input-{i}.pdf"));
-        fs::copy(path, &snapshot)
-            .map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?;
-        snapshots.push(snapshot);
-    }
-    Ok(snapshots)
-}
-
-fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<(), Failure> {
-    if let Some(file_output) = staged.file {
-        let bytes = fs::metadata(file_output.path())
-            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?
-            .len();
-        let path = file_output.commit().map_err(map_commit_error)?;
-        report["outputs"] = json!([path]);
-        report["output_bytes"] = json!(bytes);
-    } else if let Some(dir_output) = staged.dir {
-        let path = dir_output.commit().map_err(map_commit_error)?;
-        let parts = report["parts"]
-            .as_array()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少拆分产物清单"))?;
-        let mut outputs = Vec::with_capacity(parts.len());
-        for part in parts {
-            let name = part["file"]
-                .as_str()
-                .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "拆分产物名无效"))?;
-            outputs.push(path.join(name));
-        }
-        report["outputs"] = json!(outputs);
-    } else if staged.to_stdout {
-        let mut file = File::open(&staged.temp_path)
-            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
-        io::copy(&mut file, &mut io::stdout().lock())
-            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
-    }
-    Ok(())
-}
-
-fn prepare_file(path: &Path, inputs: &[PathBuf], force: bool) -> Result<Output, Failure> {
-    Output::prepare_with_force(path, inputs, force).map_err(map_prepare_error)
-}
-
-fn map_prepare_error(err: OutputError) -> Failure {
-    match err {
-        OutputError::OutputExists(_) => {
-            Failure::from_code(ErrorCode::OutputExists, err.to_string())
-        }
-        OutputError::SameAsInput | OutputError::InvalidDestination(_) => {
-            Failure::from_code(ErrorCode::InvalidArguments, err.to_string())
-        }
-        OutputError::OutputTooLarge(_) => {
-            Failure::from_code(ErrorCode::ResourceLimit, err.to_string())
-        }
-        OutputError::EmptyOutput => Failure::from_code(ErrorCode::EngineFailed, err.to_string()),
-        OutputError::Io(_) => Failure::from_code(ErrorCode::PathUnreachable, err.to_string()),
-    }
-}
-
-fn map_commit_error(err: OutputError) -> Failure {
-    match err {
-        OutputError::OutputTooLarge(_) => {
-            Failure::from_code(ErrorCode::ResourceLimit, err.to_string())
-        }
-        OutputError::EmptyOutput => Failure::from_code(ErrorCode::EngineFailed, err.to_string()),
-        _ => Failure::from_code(ErrorCode::OutputWriteFailed, err.to_string()),
-    }
-}
-
-fn verify_docx(path: &Path) -> Result<(), Failure> {
-    let check = || -> anyhow::Result<()> {
-        let mut archive = zip::ZipArchive::new(File::open(path)?)?;
-        for entry in [
-            "[Content_Types].xml",
-            "word/document.xml",
-            "word/_rels/document.xml.rels",
-        ] {
-            anyhow::ensure!(
-                archive.by_name(entry)?.size() > 0,
-                "DOCX 缺少必要条目：{entry}"
-            );
-        }
-        Ok(())
-    };
-    check().map_err(|e| Failure::from_code(ErrorCode::EngineFailed, format!("{e:#}")))
-}
-
 fn doctor(task: &Path, deadline: Deadline, raw: &[OsString]) -> Result<Value, Failure> {
     let sample = task.join("sample.pdf");
-    fs::write(&sample, include_bytes!("../../../assets/probe.pdf"))
+    fs::write(&sample, include_bytes!("../../../../assets/probe.pdf"))
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let report = work(
         &Request::Task(Task {
-            operation: Operation::Info,
+            spec: TaskSpec::Info,
             inputs: vec![sample.clone()],
             originals: vec![sample],
             output: None,
-            pages: None,
-            every: SplitChunkSize::one(),
-            degrees: 90,
+            password_file: None,
             ignore_signatures: false,
-            allow_partial: false,
         }),
         task,
         deadline,
@@ -498,4 +310,35 @@ fn doctor(task: &Path, deadline: Deadline, raw: &[OsString]) -> Result<Value, Fa
         "document_conversion": pandoc,
         "warnings": []
     }))
+}
+
+fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
+    Ok(match route.operation {
+        Operation::Info => TaskSpec::Info,
+        Operation::Validate => TaskSpec::Validate,
+        Operation::Merge => TaskSpec::Merge,
+        Operation::ExtractPages => TaskSpec::ExtractPages {
+            pages: args.pages.clone().unwrap_or_default(),
+        },
+        Operation::Split => TaskSpec::Split {
+            every: SplitChunkSize::try_from(args.every.unwrap_or(1))
+                .map_err(|m| Failure::from_code(ErrorCode::InvalidArguments, m))?,
+        },
+        Operation::Rotate => TaskSpec::Rotate {
+            rotation: Rotation::new(args.degrees.unwrap_or(90))?,
+            pages: args.pages.clone(),
+        },
+        Operation::Convert => TaskSpec::ConvertPdf {
+            pages: args.pages.clone(),
+            allow_partial: args.allow_partial,
+            target: PdfTarget::Gfm,
+        },
+        Operation::Baseline => TaskSpec::Baseline,
+        _ => {
+            return Err(Failure::from_code(
+                ErrorCode::UnsupportedOption,
+                "此操作按 M2 实施",
+            ));
+        }
+    })
 }

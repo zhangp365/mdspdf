@@ -1,0 +1,90 @@
+use super::*;
+pub(super) fn run_info(
+    task: &Task,
+    info: &PdfInspection,
+    inspector: &dyn TextExtractor,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<()> {
+    report["pages"] = json!(info.pages);
+    report["encrypted"] = json!(info.encrypted);
+    report["pdf_version"] = json!(info.pdf_version);
+    report["metadata"] = json!(info.metadata);
+    report["signatures"] = json!(info.signatures);
+    let selected = (1..=info.pages)
+        .map(|page| PageNumber::try_from(page).expect("一基页码"))
+        .collect::<Vec<_>>();
+    match inspector.extract(&task.inputs[0], &selected) {
+        Ok(pages) => {
+            report["pages_needing_ocr"] = json!(
+                pages
+                    .iter()
+                    .filter(|p| p.needs_ocr)
+                    .map(|p| p.page)
+                    .collect::<Vec<_>>()
+            );
+        }
+        Err(e) => {
+            report["pages_needing_ocr"] = Value::Null;
+            warnings.push(json!({"code": "scan_detection_unavailable", "message": e.to_string()}));
+        }
+    }
+    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
+    Ok(())
+}
+
+pub(super) fn run_convert(
+    task: &Task,
+    info: &PdfInspection,
+    inspector: &dyn TextExtractor,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<()> {
+    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
+    let extracted = inspector
+        .extract(&task.inputs[0], &pages)
+        .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
+    let skipped = extracted
+        .iter()
+        .filter(|p| p.needs_ocr)
+        .map(|p| p.page)
+        .collect::<Vec<_>>();
+    let processed = extracted
+        .iter()
+        .filter(|p| !p.needs_ocr)
+        .map(|p| p.page)
+        .collect::<Vec<_>>();
+    if !skipped.is_empty() && (!task.spec.allow_partial() || processed.is_empty()) {
+        return Err(Failure::from_code(
+            ErrorCode::NeedsOcr,
+            "所选页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件",
+        )
+        .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
+        .into());
+    }
+    let mut markdown = String::new();
+    for page in extracted.into_iter().filter(|p| !p.needs_ocr) {
+        if !markdown.is_empty() {
+            markdown.push_str("\n\n");
+        }
+        markdown.push_str(page.markdown.trim());
+    }
+    markdown.push('\n');
+    let output = task.output.as_deref().context("缺少输出路径")?;
+    fs::write(output, markdown)?;
+    report["processed_pages"] = json!(processed);
+    report["skipped_pages"] = json!(skipped);
+    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
+    if !skipped.is_empty() {
+        report["status"] = json!("partial");
+        warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
+    }
+    Ok(())
+}
+
+pub(super) fn run_baseline(task: &Task, inspector: &dyn TextExtractor) -> Result<()> {
+    let output = task.output.as_deref().context("缺少输出路径")?;
+    let report = inspector.baseline(&task.inputs[0])?;
+    fs::write(output, serde_json::to_vec_pretty(&report)?)?;
+    Ok(())
+}
