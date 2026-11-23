@@ -992,7 +992,11 @@ fn incompatible_dependency_and_panic_have_structured_exit_codes() {
     );
     let request = dir.path().join("request.json");
     let response = dir.path().join("response.json");
-    fs::write(&request,serde_json::to_vec(&serde_json::json!({"Task":{"operation":"__panic","inputs":[],"originals":[],"output":null,"pages":null,"every":1,"degrees":90,"ignore_signatures":false,"allow_partial":false}})).unwrap()).unwrap();
+    fs::write(
+        &request,
+        serde_json::to_vec(&serde_json::json!("Panic")).unwrap(),
+    )
+    .unwrap();
     let result = run(&[
         "__worker".as_ref(),
         request.as_os_str(),
@@ -1001,4 +1005,141 @@ fn incompatible_dependency_and_panic_have_structured_exit_codes() {
     assert!(result.status.success());
     let result: Value = serde_json::from_slice(&fs::read(response).unwrap()).unwrap();
     assert_eq!(result["Err"]["exit"], 1);
+}
+
+#[test]
+fn review_regressions_signatures_cli_and_advanced_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_form = dir.path().join("bad-acroform.pdf");
+    pdf(&bad_form, 2, false);
+    {
+        let mut doc = Document::load(&bad_form).unwrap();
+        let catalog = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        let form = doc.add_object(dictionary! {"Fields" => vec![Object::Integer(42)]});
+        doc.get_dictionary_mut(catalog)
+            .unwrap()
+            .set("AcroForm", form);
+        doc.save(&bad_form).unwrap();
+    }
+    let info = report(&[bad_form.as_os_str()], 0);
+    assert_eq!(info["pages"], 2);
+    assert!(info["signatures"].is_null());
+    assert!(
+        info["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "signature_check_unavailable")
+    );
+    let md = dir.path().join("bad-form.md");
+    report(&[bad_form.as_os_str(), "-o".as_ref(), md.as_os_str()], 0);
+    assert!(
+        fs::read_to_string(&md)
+            .unwrap()
+            .contains("Unique source page 1")
+    );
+    let rotated = dir.path().join("bad-form-rotated.pdf");
+    let rewrite = report(
+        &[
+            "rotate".as_ref(),
+            bad_form.as_os_str(),
+            "--degrees".as_ref(),
+            "90".as_ref(),
+            "-o".as_ref(),
+            rotated.as_os_str(),
+        ],
+        3,
+    );
+    assert_eq!(rewrite["error"]["code"], "invalid_pdf");
+    assert!(!rotated.exists());
+
+    let inline_fields = dir.path().join("inline-fields.pdf");
+    pdf(&inline_fields, 1, false);
+    {
+        let mut doc = Document::load(&inline_fields).unwrap();
+        let catalog = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        let dup =
+            Object::Dictionary(dictionary! {"FT" => "Tx", "T" => Object::string_literal("Same")});
+        let form = doc.add_object(dictionary! {"Fields" => vec![dup.clone(), dup]});
+        doc.get_dictionary_mut(catalog)
+            .unwrap()
+            .set("AcroForm", form);
+        doc.save(&inline_fields).unwrap();
+    }
+    let inline_out = dir.path().join("inline-rotated.pdf");
+    report(
+        &[
+            "rotate".as_ref(),
+            inline_fields.as_os_str(),
+            "--degrees".as_ref(),
+            "90".as_ref(),
+            "-o".as_ref(),
+            inline_out.as_os_str(),
+        ],
+        0,
+    );
+    assert!(inline_out.exists());
+
+    let missing_worker_arg = run(&["__worker".as_ref()]);
+    assert_eq!(missing_worker_arg.status.code(), Some(2));
+
+    let bad_typo = report(
+        &[
+            "info".as_ref(),
+            inline_fields.as_os_str(),
+            "--evry".as_ref(),
+            "5".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(bad_typo["suggestions"], serde_json::json!([]));
+
+    let eq_typo = report(
+        &[
+            "split".as_ref(),
+            inline_fields.as_os_str(),
+            "--evry=5".as_ref(),
+            "-o".as_ref(),
+            dir.path().join("parts").as_os_str(),
+        ],
+        2,
+    );
+    assert!(
+        eq_typo["suggestions"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "--every=5")
+    );
+
+    let same_file = report(
+        &[
+            "select".as_ref(),
+            inline_fields.as_os_str(),
+            inline_fields.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+            "--force".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(same_file["error"]["code"], "invalid_arguments");
+
+    let qpdf_dash_h = run(&[
+        "qpdf".as_ref(),
+        "--check".as_ref(),
+        "--".as_ref(),
+        "-h".as_ref(),
+    ]);
+    assert_eq!(qpdf_dash_h.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&qpdf_dash_h.stderr).contains("path_unreachable"));
+
+    let remote_res = run(&[
+        "pandoc".as_ref(),
+        "--resource-path".as_ref(),
+        "https://example.com/assets".as_ref(),
+        md.as_os_str(),
+    ]);
+    assert_eq!(remote_res.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&remote_res.stderr).contains("unsupported_option"));
 }

@@ -3,166 +3,203 @@ mod app;
 mod cli;
 mod worker;
 
-use mdspdf_core::Failure;
+use cli::ExplicitCommand;
+use mdspdf_core::{ErrorCode, Failure, Operation, console, versions};
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::Path,
+    process::ExitCode,
 };
 
-fn main() -> std::process::ExitCode {
+fn main() -> ExitCode {
     let raw = std::env::args_os().collect::<Vec<_>>();
     #[cfg(feature = "test-hooks")]
-    if raw.get(1).is_some_and(|s| s == "--version")
-        && let Some(version) = std::env::var_os("MDSPDF_TEST_PANDOC_VERSION")
-    {
-        if version == "exit:9" {
-            return std::process::ExitCode::from(9);
-        }
-        println!("pandoc {}", version.to_string_lossy());
-        return std::process::ExitCode::SUCCESS;
+    if let Some(code) = maybe_pandoc_version_hook(&raw) {
+        return code;
     }
     if raw.get(1).is_some_and(|s| s == "__worker") {
-        let outcome = std::panic::catch_unwind(|| {
-            if let Some(response) = raw.get(3) {
-                worker::respond(Path::new(&raw[2]), Path::new(response))
-            } else {
-                worker::execute(Path::new(&raw[2]))
-            }
-        });
-        return std::process::ExitCode::from(match outcome {
-            Ok(Ok(())) => 0,
-            Ok(Err(e)) => {
-                eprintln!("{e:#}");
-                5
-            }
-            Err(_) => 1,
-        });
+        return run_worker(&raw);
     }
     let explicit = cli::explicit(&raw);
     let is_advanced = explicit
-        .as_ref()
-        .is_some_and(|(_, s)| ["qpdf", "pandoc"].contains(&s.as_str()));
+        .is_some_and(|(_, cmd)| matches!(cmd, ExplicitCommand::Qpdf | ExplicitCommand::Pandoc));
     let json = if is_advanced {
-        explicit
-            .as_ref()
-            .is_some_and(|(i, _)| cli::requested_json(&raw[..*i]))
+        explicit.is_some_and(|(i, _)| cli::requested_json(&raw[..i]))
     } else {
         cli::requested_json(&raw)
     };
-    let mut operation = explicit.as_ref().map(|(_, s)| s.clone());
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-        || -> Result<u8, Failure> {
-            #[cfg(feature = "test-hooks")]
-            if raw.get(1).is_some_and(|s| s == "__panic") {
-                panic!("injected Rust panic");
-            }
-            if operation.as_deref() == Some("help") {
-                let mut requested = raw.clone();
-                requested.remove(explicit.as_ref().unwrap().0);
-                let topic = cli::explicit(&requested);
-                if let Some((index, _)) = &topic {
-                    requested.remove(*index);
-                }
-                let args = cli::Args::parse_args(&requested)
-                    .map_err(|error| cli::parse_error(error, &raw))?;
-                if !args.inputs.is_empty() || topic.as_ref().is_some_and(|(_, s)| s == "help") {
-                    return Err(Failure::new(
-                        2,
-                        "invalid_arguments",
-                        "未知帮助主题，请使用 mdspdf help 或 mdspdf help COMMAND",
-                    ));
-                }
-                let topic = topic.as_ref().map(|(_, s)| s.as_str());
-                if let Some(command @ ("qpdf" | "pandoc")) = topic {
-                    advanced::print_help(command);
-                } else {
-                    cli::print_help(topic);
-                }
-                return Ok(0);
-            }
-            if is_advanced {
-                return advanced::execute(&raw, explicit.as_ref().unwrap(), json);
-            }
-            let mut normalized = raw.clone();
-            if let Some((index, _)) = &explicit {
-                normalized.remove(*index);
-            }
-            let mut args = cli::Args::parse_args(&normalized)
-                .map_err(|error| cli::parse_error(error, &raw))?;
-            if args.help {
-                cli::print_help(operation.as_deref());
-                return Ok(0);
-            }
-            if args.version {
-                println!(
-                    "mdspdf {}\nqpdf 12.4.2\npdf-inspector 1.26.1\nPandoc >= 3.10（按需使用系统版本）",
-                    env!("CARGO_PKG_VERSION")
-                );
-                return Ok(0);
-            }
-            args.infer_output(operation.as_deref());
-            let route = cli::route(&args, operation.as_deref())?;
-            operation = Some(route.operation.clone());
-            if route.operation == "skill" {
-                print!("{}", include_str!("../../../assets/SKILL.md"));
-                return Ok(0);
-            }
-            let report = app::execute(&args, &route, &raw)?;
-            let code = if report["status"] == "partial" { 7 } else { 0 };
-            if json {
-                write_json(&report)
-                    .map_err(|e| Failure::new(5, "output_write_failed", e.to_string()))?;
-            } else if route.operation == "info" {
-                println!(
-                    "{} 页；PDF {}；加密：{}",
-                    report["pages"],
-                    report["pdf_version"].as_str().unwrap_or("?"),
-                    report["encrypted"]
-                );
-                println!(
-                    "标题：{}",
-                    report["metadata"]["Title"].as_str().unwrap_or("未设置")
-                );
-                println!(
-                    "作者：{}",
-                    report["metadata"]["Author"].as_str().unwrap_or("未设置")
-                );
-                println!(
-                    "需 OCR 页面：{}；签名：{}",
-                    report["pages_needing_ocr"], report["signatures"]
-                );
-            } else if route.operation == "doctor" {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
-            } else if report["outputs"].as_array().is_some_and(|s| !s.is_empty()) {
-                eprintln!("已生成 {}", report["outputs"]);
-            }
-            if !json {
-                for warning in report["warnings"].as_array().into_iter().flatten() {
-                    eprintln!("警告：{warning}");
-                }
-            }
-            Ok(code)
-        },
-    ));
+    let mut operation = explicit.map(|(_, cmd)| cmd.as_str().to_owned());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch(&raw, explicit, is_advanced, json, &mut operation)
+    }));
     let code = match outcome {
         Ok(Ok(code)) => code,
         Ok(Err(error)) => {
             if json {
                 let _ = write_json(&error.report(operation.as_deref()));
             }
-            eprintln!("{error}");
+            let _ = console::write_stderr_text(&format!("{error}\n"));
             error.exit
         }
         Err(_) => {
-            let error = Failure::new(1, "internal_error", "已捕获 Rust panic");
+            let error = Failure::from_code(ErrorCode::InternalError, "已捕获 Rust panic");
             if json {
                 let _ = write_json(&error.report(operation.as_deref()));
             }
-            eprintln!("{error}");
+            let _ = console::write_stderr_text(&format!("{error}\n"));
             1
         }
     };
-    std::process::ExitCode::from(code)
+    ExitCode::from(code)
+}
+
+#[cfg(feature = "test-hooks")]
+fn maybe_pandoc_version_hook(raw: &[OsString]) -> Option<ExitCode> {
+    if raw.get(1).is_some_and(|s| s == "--version")
+        && let Some(version) = std::env::var_os("MDSPDF_TEST_PANDOC_VERSION")
+    {
+        if version == "exit:9" {
+            return Some(ExitCode::from(9));
+        }
+        let _ = console::write_stdout_text(&format!("pandoc {}\n", version.to_string_lossy()));
+        return Some(ExitCode::SUCCESS);
+    }
+    None
+}
+
+fn run_worker(raw: &[OsString]) -> ExitCode {
+    let Some(request) = raw.get(2) else {
+        let _ = console::write_stderr_text("invalid_arguments: 缺少工作请求路径\n");
+        return ExitCode::from(2);
+    };
+    let outcome = std::panic::catch_unwind(|| {
+        if let Some(response) = raw.get(3) {
+            worker::respond(Path::new(request), Path::new(response))
+        } else {
+            worker::execute(Path::new(request))
+        }
+    });
+    ExitCode::from(match outcome {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => {
+            let _ = console::write_stderr_text(&format!("{e:#}\n"));
+            5
+        }
+        Err(_) => 1,
+    })
+}
+
+fn dispatch(
+    raw: &[OsString],
+    explicit: Option<(usize, ExplicitCommand)>,
+    is_advanced: bool,
+    json: bool,
+    operation: &mut Option<String>,
+) -> Result<u8, Failure> {
+    #[cfg(feature = "test-hooks")]
+    if raw.get(1).is_some_and(|s| s == "__panic") {
+        panic!("injected Rust panic");
+    }
+    if let Some((index, ExplicitCommand::Help)) = explicit {
+        return run_help(raw, index);
+    }
+    if is_advanced {
+        let (index, cmd) =
+            explicit.ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少高级命令"))?;
+        return advanced::execute(raw, index, cmd, json);
+    }
+    let mut normalized = raw.to_vec();
+    if let Some((index, _)) = explicit {
+        normalized.remove(index);
+    }
+    let explicit_op = explicit.and_then(|(_, cmd)| cmd.operation());
+    let mut args = cli::Args::parse_args(&normalized)
+        .map_err(|error| cli::parse_error(error, raw, explicit_op))?;
+    if args.help {
+        cli::print_help(explicit_op);
+        return Ok(0);
+    }
+    if args.version {
+        let text = format!(
+            "mdspdf {}\nqpdf {}\npdf-inspector {}\nPandoc >= {}（按需使用系统版本）\n",
+            env!("CARGO_PKG_VERSION"),
+            versions::QPDF_VERSION,
+            versions::INSPECTOR_VERSION,
+            versions::PANDOC_MIN_VERSION
+        );
+        let _ = console::write_stdout_text(&text);
+        return Ok(0);
+    }
+    args.infer_output(explicit_op);
+    let route = cli::route(&args, explicit_op)?;
+    *operation = Some(route.operation.as_str().to_owned());
+    if route.operation == Operation::Skill {
+        let _ = console::write_stdout_text(include_str!("../../../assets/SKILL.md"));
+        return Ok(0);
+    }
+    let report = app::execute(&args, &route, raw)?;
+    render_result(route.operation, &report, json)
+}
+
+fn run_help(raw: &[OsString], help_index: usize) -> Result<u8, Failure> {
+    let mut requested = raw.to_vec();
+    requested.remove(help_index);
+    let topic = cli::explicit(&requested);
+    if let Some((index, _)) = topic {
+        requested.remove(index);
+    }
+    let args =
+        cli::Args::parse_args(&requested).map_err(|error| cli::parse_error(error, raw, None))?;
+    if !args.inputs.is_empty() || topic.is_some_and(|(_, cmd)| cmd == ExplicitCommand::Help) {
+        return Err(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "未知帮助主题，请使用 mdspdf help 或 mdspdf help COMMAND",
+        ));
+    }
+    match topic.map(|(_, cmd)| cmd) {
+        Some(cmd @ (ExplicitCommand::Qpdf | ExplicitCommand::Pandoc)) => {
+            advanced::print_help(cmd);
+        }
+        other => cli::print_help(other.and_then(ExplicitCommand::operation)),
+    }
+    Ok(0)
+}
+
+fn render_result(
+    operation: Operation,
+    report: &serde_json::Value,
+    json: bool,
+) -> Result<u8, Failure> {
+    let code = if report["status"] == "partial" { 7 } else { 0 };
+    if json {
+        write_json(report)
+            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+        return Ok(code);
+    }
+    if operation == Operation::Info {
+        let text = format!(
+            "{} 页；PDF {}；加密：{}\n标题：{}\n作者：{}\n需 OCR 页面：{}；签名：{}\n",
+            report["pages"],
+            report["pdf_version"].as_str().unwrap_or("?"),
+            report["encrypted"],
+            report["metadata"]["Title"].as_str().unwrap_or("未设置"),
+            report["metadata"]["Author"].as_str().unwrap_or("未设置"),
+            report["pages_needing_ocr"],
+            report["signatures"]
+        );
+        let _ = console::write_stdout_text(&text);
+    } else if operation == Operation::Doctor {
+        let pretty = serde_json::to_string_pretty(report)
+            .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
+        let _ = console::write_stdout_text(&format!("{pretty}\n"));
+    } else if report["outputs"].as_array().is_some_and(|s| !s.is_empty()) {
+        let _ = console::write_stderr_text(&format!("已生成 {}\n", report["outputs"]));
+    }
+    for warning in report["warnings"].as_array().into_iter().flatten() {
+        let _ = console::write_stderr_text(&format!("警告：{warning}\n"));
+    }
+    Ok(code)
 }
 
 fn write_json(value: &serde_json::Value) -> io::Result<()> {

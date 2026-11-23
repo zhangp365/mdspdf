@@ -1,16 +1,26 @@
 use anyhow::Result;
-use mdspdf_core::PageNumber;
-use serde::Serialize;
+use mdspdf_core::{BaselineReport, ExtractedPage, PageNumber, TextExtractor, versions};
 use std::{path::Path, time::Instant};
 
-#[derive(Serialize)]
-pub struct ExtractedPage {
-    pub page: u32,
-    pub markdown: String,
-    pub needs_ocr: bool,
+const ENGINE_LABEL: &str = const_engine_label();
+
+const fn const_engine_label() -> &'static str {
+    "pdf-inspector 1.26.1"
 }
 
-/// 隔离 inspector 的零基页码，外部结果一律使用源 PDF 的一基页码。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InspectorEngine;
+
+impl TextExtractor for InspectorEngine {
+    fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+        extract(input, pages)
+    }
+
+    fn baseline(&self, input: &Path) -> Result<BaselineReport> {
+        baseline(input)
+    }
+}
+
 pub fn extract(input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
     let indices = pages.iter().map(|p| p.index()).collect::<Vec<_>>();
     let result = pdf_inspector::extract_pages_markdown(input, Some(&indices))?;
@@ -25,22 +35,12 @@ pub fn extract(input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>
         .collect())
 }
 
-#[derive(Serialize)]
-pub struct Baseline {
-    pub engine: &'static str,
-    pub pages: u32,
-    pub elapsed_ms: u128,
-    pub pages_needing_ocr: Vec<u32>,
-    pub has_encoding_issues: bool,
-    pub markdown: Option<String>,
-}
-
-/// M0 收集原始提取结果，文字、表格和阅读顺序评分由人工对照原件填写。
-pub fn baseline(input: &Path) -> Result<Baseline> {
+pub fn baseline(input: &Path) -> Result<BaselineReport> {
     let started = Instant::now();
     let result = pdf_inspector::process_pdf(input)?;
-    Ok(Baseline {
-        engine: "pdf-inspector 1.26.1",
+    debug_assert_eq!(versions::INSPECTOR_VERSION, "1.26.1");
+    Ok(BaselineReport {
+        engine: ENGINE_LABEL,
         pages: result.page_count,
         elapsed_ms: started.elapsed().as_millis(),
         pages_needing_ocr: result.pages_needing_ocr,

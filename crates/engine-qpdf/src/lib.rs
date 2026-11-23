@@ -1,6 +1,10 @@
 use anyhow::{Context, Result};
+use mdspdf_core::{PageNumber, PdfEngine, PdfInspection};
 use serde_json::json;
-use std::path::Path;
+use std::{
+    fmt::Write,
+    path::{Path, PathBuf},
+};
 
 unsafe extern "C" {
     fn mdspdf_qpdf_job(
@@ -21,6 +25,7 @@ unsafe extern "C" {
     fn mdspdf_qpdf_inspect(
         path: *const u8,
         length: u64,
+        strict_signatures: u8,
         result: *mut *mut u8,
         result_length: *mut u64,
         error: *mut u8,
@@ -43,12 +48,44 @@ pub struct QpdfError {
     pub kind: i32,
     pub message: String,
 }
+
 impl std::fmt::Display for QpdfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "qpdf: {}", self.message)
     }
 }
+
 impl std::error::Error for QpdfError {}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QpdfEngine;
+
+impl PdfEngine for QpdfEngine {
+    fn inspect(&self, path: &Path, strict_signatures: bool) -> Result<PdfInspection> {
+        inspect(path, strict_signatures)
+    }
+
+    fn merge(&self, inputs: &[PathBuf], output: &Path) -> Result<()> {
+        merge(inputs, output)
+    }
+
+    fn extract_pages(&self, input: &Path, output: &Path, pages: &[PageNumber]) -> Result<()> {
+        let numbers = pages.iter().map(|p| p.get()).collect::<Vec<_>>();
+        extract_pages(input, output, &numbers)
+    }
+
+    fn rotate(&self, input: &Path, output: &Path, degrees: u16) -> Result<()> {
+        rotate(input, output, Rotation::new(degrees)?)
+    }
+
+    fn check(&self, config: &serde_json::Value) -> Result<i32> {
+        check(config)
+    }
+
+    fn page_count(&self, path: &Path) -> Result<u32> {
+        page_count(path)
+    }
+}
 
 fn call(operation: impl FnOnce(*mut u8, u64, *mut u64) -> i32) -> Result<()> {
     let mut error = [0u8; 4096];
@@ -65,15 +102,23 @@ fn call(operation: impl FnOnce(*mut u8, u64, *mut u64) -> i32) -> Result<()> {
     Ok(())
 }
 
-pub fn inspect(path: &Path) -> Result<serde_json::Value> {
+struct OwnedBuffer(*mut u8);
+
+impl Drop for OwnedBuffer {
+    fn drop(&mut self) {
+        unsafe { mdspdf_qpdf_free(self.0) }
+    }
+}
+
+pub fn inspect(path: &Path, strict_signatures: bool) -> Result<PdfInspection> {
     let path = utf8_path(path)?;
     let mut result = std::ptr::null_mut();
     let mut size = 0;
-    // SAFETY: 输入在同步调用期间有效，成功后缓冲区由 Buffer 按分配方 API 释放。
     call(|error, capacity, length| unsafe {
         mdspdf_qpdf_inspect(
             path.as_ptr(),
             path.len() as u64,
+            u8::from(strict_signatures),
             &mut result,
             &mut size,
             error,
@@ -81,13 +126,7 @@ pub fn inspect(path: &Path) -> Result<serde_json::Value> {
             length,
         )
     })?;
-    struct Buffer(*mut u8);
-    impl Drop for Buffer {
-        fn drop(&mut self) {
-            unsafe { mdspdf_qpdf_free(self.0) }
-        }
-    }
-    let buffer = Buffer(result);
+    let buffer = OwnedBuffer(result);
     anyhow::ensure!(
         !buffer.0.is_null() && size <= isize::MAX as u64,
         "无效的 qpdf 缓冲区"
@@ -97,7 +136,6 @@ pub fn inspect(path: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn extract_pages(input: &Path, output: &Path, pages: &[u32]) -> Result<()> {
-    use std::fmt::Write;
     let mut range = String::new();
     for (i, page) in pages.iter().enumerate() {
         if i != 0 {
@@ -106,13 +144,15 @@ pub fn extract_pages(input: &Path, output: &Path, pages: &[u32]) -> Result<()> {
         write!(range, "{page}")?;
     }
     run_json(
-        &json!({"inputFile":utf8_path(input)?, "outputFile":utf8_path(output)?,
-        "pages":[{"file":".","range":range}]})
+        &json!({
+            "inputFile": utf8_path(input)?,
+            "outputFile": utf8_path(output)?,
+            "pages": [{"file": ".", "range": range}]
+        })
         .to_string(),
     )
 }
 
-/// 调用方只提供已校验的检查配置，保留 qpdf 原生标准流和状态。
 pub fn check(config: &serde_json::Value) -> Result<i32> {
     let config = config.to_string();
     let mut code = 0;
@@ -130,7 +170,6 @@ pub fn check(config: &serde_json::Value) -> Result<i32> {
 }
 
 fn run_json(config: &str) -> Result<()> {
-    // SAFETY: 所有指针在同步调用期间有效，长度与切片相符，C++ 不保留指针。
     call(|error, capacity, length| unsafe {
         mdspdf_qpdf_job(
             config.as_ptr(),
@@ -143,7 +182,7 @@ fn run_json(config: &str) -> Result<()> {
 }
 
 fn utf8_path(path: &Path) -> Result<&str> {
-    let path = path.to_str().context("qpdf 原型要求路径可表示为 UTF-8")?;
+    let path = path.to_str().context("qpdf 要求路径可表示为 UTF-8")?;
     anyhow::ensure!(!path.contains('\0'), "路径不能包含 NUL");
     Ok(path)
 }
@@ -154,7 +193,14 @@ pub fn merge(inputs: &[impl AsRef<Path>], output: &Path) -> Result<()> {
         .iter()
         .map(|p| Ok(json!({"file": utf8_path(p.as_ref())?})))
         .collect::<Result<Vec<_>>>()?;
-    run_json(&json!({"empty":"", "outputFile":utf8_path(output)?, "pages":pages}).to_string())
+    run_json(
+        &json!({
+            "empty": "",
+            "outputFile": utf8_path(output)?,
+            "pages": pages
+        })
+        .to_string(),
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,15 +216,20 @@ impl Rotation {
     }
 }
 
-// M0 只旋转全部页面，完整 --pages 语义在 M1/M2 实现。
 pub fn rotate(input: &Path, output: &Path, rotation: Rotation) -> Result<()> {
-    run_json(&json!({"inputFile":utf8_path(input)?, "outputFile":utf8_path(output)?, "rotate":[format!("+{}:1-z", rotation.0)]}).to_string())
+    run_json(
+        &json!({
+            "inputFile": utf8_path(input)?,
+            "outputFile": utf8_path(output)?,
+            "rotate": [format!("+{}:1-z", rotation.0)]
+        })
+        .to_string(),
+    )
 }
 
 pub fn page_count(path: &Path) -> Result<u32> {
     let path = utf8_path(path)?;
     let mut pages = 0;
-    // SAFETY: 页数及诊断输出由 Rust 持有，封装仅在调用期间写入。
     call(|error, capacity, length| unsafe {
         mdspdf_qpdf_probe(
             path.as_ptr(),
