@@ -488,15 +488,15 @@ fn validate_convert(
     let (Some(source), Some(target)) = (source, target) else {
         return Err(op_fail(op, "convert 需要通过后缀或 -f/-t 指定源和目标格式"));
     };
-    if target == Format::Pdf
-        || source == Format::Txt
-        || source == target && source != Format::Gfm && source != Format::Markdown
-    {
+    if target == Format::Pdf || source == Format::Txt || source == target {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedFormat,
             format!("首版不支持 {} → {}", source.name(), target.name()),
         )
         .with_details(serde_json::json!({"operation": op.as_str()})));
+    }
+    if args.password_file.is_some() && source != Format::Pdf {
+        return Err(op_fail(op, "--password-file 仅用于 PDF 输入"));
     }
     if args.pages.is_some() && source != Format::Pdf {
         return Err(op_fail(op, "--pages 仅支持 PDF 输入"));

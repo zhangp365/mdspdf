@@ -61,6 +61,26 @@ impl Pandoc {
             OsString::from("--output"),
             request.output.as_os_str().to_owned(),
         ];
+        match request.to {
+            "html" => {
+                args.extend([
+                    "--standalone".into(),
+                    "--embed-resources".into(),
+                    "--metadata".into(),
+                ]);
+                let title = request.title.map(str::to_owned).unwrap_or_else(|| {
+                    request
+                        .input
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
+                args.push(format!("pagetitle={title}").into());
+            }
+            "gfm" | "markdown" | "plain" => args.push("--wrap=none".into()),
+            _ => (),
+        }
         if let Some(resource) = request.resource_path {
             args.push(OsString::from("--resource-path"));
             args.push(resource.clone());

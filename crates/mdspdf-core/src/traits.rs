@@ -27,6 +27,7 @@ pub struct ConvertRequest<'a> {
     pub to: &'a str,
     pub resource_path: Option<&'a OsString>,
     pub reference_doc: Option<&'a Path>,
+    pub title: Option<&'a str>,
 }
 
 pub trait PdfEngine {

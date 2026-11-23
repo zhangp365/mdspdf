@@ -374,3 +374,80 @@ fn image_cpp_exception_does_not_poison_next_call() {
     pdf(&input, 1, false);
     assert_eq!(engine_qpdf::page_count(&input).unwrap(), 1);
 }
+
+#[test]
+fn document_matrix_uses_real_pandoc_and_rejects_same_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = dir.path().join("notes.md");
+    let html = dir.path().join("page.html");
+    let docx = dir.path().join("notes.docx");
+    fs::write(&md, "# Heading\n\nEditable body\n").unwrap();
+    fs::write(
+        &html,
+        "<html><body><h1>Heading</h1><p>Editable body</p></body></html>",
+    )
+    .unwrap();
+    report(&[md.as_os_str(), "-o".as_ref(), docx.as_os_str()], 0);
+    for (source, input) in [
+        ("gfm", &md),
+        ("markdown", &md),
+        ("html", &html),
+        ("docx", &docx),
+    ] {
+        for (target, suffix) in [
+            ("gfm", "md"),
+            ("markdown", "md"),
+            ("html", "html"),
+            ("docx", "docx"),
+            ("plain", "txt"),
+        ] {
+            let output = dir.path().join(format!("{source}-{target}.{suffix}"));
+            let args = [
+                input.as_os_str(),
+                "-f".as_ref(),
+                source.as_ref(),
+                "-t".as_ref(),
+                target.as_ref(),
+                "-o".as_ref(),
+                output.as_os_str(),
+            ];
+            if source == target {
+                assert_eq!(report(&args, 2)["error"]["code"], "unsupported_format");
+                assert!(!output.exists());
+            } else {
+                report(&args, 0);
+                if target == "docx" {
+                    assert!(
+                        zip::ZipArchive::new(fs::File::open(output).unwrap())
+                            .unwrap()
+                            .by_name("word/document.xml")
+                            .unwrap()
+                            .size()
+                            > 0
+                    );
+                } else {
+                    let text = fs::read_to_string(output).unwrap();
+                    assert!(text.contains("Editable body"));
+                    if target == "html" {
+                        assert!(text.contains("<html"));
+                    }
+                }
+            }
+        }
+    }
+    let image_html = dir.path().join("image.html");
+    fs::write(
+        &image_html,
+        "<p>Text<img src='missing.png' alt='Picture description'></p>",
+    )
+    .unwrap();
+    let output = dir.path().join("image.md");
+    let result = report(
+        &[image_html.as_os_str(), "-o".as_ref(), output.as_os_str()],
+        0,
+    );
+    assert_eq!(result["warnings"][0]["code"], "images_not_extracted");
+    assert_eq!(result["warnings"][0]["count"], 1);
+    let text = fs::read_to_string(output).unwrap();
+    assert!(text.contains("Picture description") && !text.contains("missing.png"));
+}

@@ -178,18 +178,10 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
-    if route.operation == Operation::Convert
-        && !matches!(
-            (route.source, route.target),
-            (
-                Some(Format::Pdf),
-                Some(Format::Gfm | Format::Markdown | Format::Html | Format::Txt)
-            ) | (Some(Format::Gfm | Format::Markdown), Some(Format::Docx))
-        )
-    {
+    if route.source == Some(Format::Pdf) && route.target == Some(Format::Docx) {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedOption,
-            "此转换按 M2 实施",
+            "PDF → DOCX 正在实施",
         ));
     }
     if args.reference_doc.is_some() && route.target != Some(Format::Docx) {
@@ -247,10 +239,15 @@ fn run_pdf_pipeline(
                     to,
                     resource_path: args.resource_path.as_ref(),
                     reference_doc: None,
+                    title: inputs
+                        .first()
+                        .and_then(|p| p.file_stem())
+                        .and_then(|s| s.to_str()),
                 },
                 deadline,
             )
             .map_err(process_error)?;
+        verify_artifact(output, route.target.expect("已校验目标格式"))?;
         report["engines"]["pandoc"] = json!(pandoc.version());
     }
     Ok(report)
@@ -291,6 +288,7 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
                         to: Format::Docx.name(),
                         resource_path: None,
                         reference_doc: None,
+                        title: Some("mdspdf"),
                     },
                     deadline,
                 )
