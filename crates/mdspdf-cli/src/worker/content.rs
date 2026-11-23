@@ -62,12 +62,24 @@ pub(super) fn run_convert(
         .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
         .into());
     }
+    let plain = matches!(
+        task.spec,
+        TaskSpec::ExtractText { .. }
+            | TaskSpec::ConvertPdf {
+                target: PdfTarget::Text,
+                ..
+            }
+    );
     let mut markdown = String::new();
     for page in extracted.into_iter().filter(|p| !p.needs_ocr) {
         if !markdown.is_empty() {
-            markdown.push_str("\n\n");
+            markdown.push_str(if plain { "\x0c" } else { "\n\n" });
         }
-        markdown.push_str(page.markdown.trim());
+        if plain {
+            markdown.push_str(&text::plain_text(&page.markdown));
+        } else {
+            markdown.push_str(page.markdown.trim());
+        }
     }
     markdown.push('\n');
     let output = task.output.as_deref().context("缺少输出路径")?;

@@ -448,7 +448,7 @@ fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
         ));
     }
     if args.allow_partial
-        && (operation != Operation::Convert
+        && (!matches!(operation, Operation::Convert | Operation::ExtractText)
             || args.output.is_none()
             || args.output.as_deref() == Some(Path::new("-")))
     {
@@ -523,6 +523,17 @@ fn validate_output_rules(
     operation: Operation,
     target: Option<Format>,
 ) -> Result<(), Failure> {
+    if operation == Operation::ExtractText {
+        if args.json && args.output.is_none() {
+            return Err(op_fail(operation, "--json 独占 stdout，请指定 -o 文件路径"));
+        }
+        if target.is_some_and(|f| f != Format::Txt) {
+            return Err(op_fail(
+                operation,
+                "extract-text 输出须为 .txt 或无后缀文件",
+            ));
+        }
+    }
     if operation.requires_output() && args.output.is_none() {
         let message = if operation == Operation::Merge {
             "merge 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"

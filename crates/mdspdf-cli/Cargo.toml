@@ -13,6 +13,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
+pulldown-cmark = { version = "0.13", default-features = false }
 tempfile.workspace = true
 clap = { version = "4", features = ["derive"] }
 engine-qpdf = { path = "../engine-qpdf" }

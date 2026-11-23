@@ -24,7 +24,8 @@ pub(super) fn prepare_staged_output(
     task_dir: &Path,
 ) -> Result<StagedOutput, Failure> {
     let to_stdout = args.output.as_deref() == Some(Path::new("-"))
-        || route.operation == Operation::Convert && args.output.is_none();
+        || matches!(route.operation, Operation::Convert | Operation::ExtractText)
+            && args.output.is_none();
     let binary = route.operation.is_pdf_file_output() || route.target == Some(Format::Docx);
     if to_stdout && binary && io::stdout().is_terminal() {
         return Err(Failure::from_code(

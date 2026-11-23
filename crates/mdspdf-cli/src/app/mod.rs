@@ -138,7 +138,11 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
         protected.push(input(password)?);
     }
     let staged = prepare_staged_output(args, route, &protected, task_dir.path())?;
-    let needs_pandoc = route.operation == Operation::Convert && route.target != Some(Format::Gfm);
+    let needs_pandoc = route.operation == Operation::Convert
+        && !matches!(
+            (route.source, route.target),
+            (Some(Format::Pdf), Some(Format::Gfm | Format::Txt))
+        );
     let pandoc = if needs_pandoc {
         Some(discover(deadline, raw)?)
     } else {
@@ -174,10 +178,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
-    if matches!(
-        route.operation,
-        Operation::ExtractText | Operation::ExtractImages
-    ) {
+    if route.operation == Operation::ExtractImages {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedOption,
             "此操作按 M2 实施",
@@ -188,7 +189,7 @@ fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
             (route.source, route.target),
             (
                 Some(Format::Pdf),
-                Some(Format::Gfm | Format::Markdown | Format::Html)
+                Some(Format::Gfm | Format::Markdown | Format::Html | Format::Txt)
             ) | (Some(Format::Gfm | Format::Markdown), Some(Format::Docx))
         )
     {
@@ -338,9 +339,17 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
         Operation::Convert => TaskSpec::ConvertPdf {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
-            target: PdfTarget::Gfm,
+            target: if route.target == Some(Format::Txt) {
+                PdfTarget::Text
+            } else {
+                PdfTarget::Gfm
+            },
         },
         Operation::Baseline => TaskSpec::Baseline,
+        Operation::ExtractText => TaskSpec::ExtractText {
+            pages: args.pages.clone(),
+            allow_partial: args.allow_partial,
+        },
         Operation::Optimize => TaskSpec::Optimize,
         Operation::Decrypt => TaskSpec::Decrypt,
         Operation::Encrypt => TaskSpec::Encrypt {

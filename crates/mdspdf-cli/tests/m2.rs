@@ -247,3 +247,57 @@ fn new_rewrites_share_signature_preflight_and_password_rules() {
         );
     }
 }
+
+#[test]
+fn text_selection_stdout_partial_and_pdf_txt_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    let text = dir.path().join("text.txt");
+    let converted = dir.path().join("converted.txt");
+    pdf(&input, 5, false);
+    let args = [
+        "extract-text".as_ref(),
+        input.as_os_str(),
+        "--pages".as_ref(),
+        "5,1-3,1".as_ref(),
+        "-o".as_ref(),
+        text.as_os_str(),
+    ];
+    let result = report(&args, 0);
+    assert_eq!(result["processed_pages"], serde_json::json!([1, 2, 3, 5]));
+    let contents = fs::read_to_string(&text).unwrap();
+    assert_eq!(contents.matches('\x0c').count(), 3);
+    let stdout = run(&[
+        "extract-text".as_ref(),
+        input.as_os_str(),
+        "--pages".as_ref(),
+        "5,1-3,1".as_ref(),
+    ]);
+    assert!(stdout.status.success());
+    assert_eq!(String::from_utf8(stdout.stdout).unwrap(), contents);
+    report(
+        &[
+            input.as_os_str(),
+            "--pages".as_ref(),
+            "5,1-3,1".as_ref(),
+            "-o".as_ref(),
+            converted.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(fs::read(converted).unwrap(), contents.as_bytes());
+    let mixed = dir.path().join("mixed.pdf");
+    pdf(&mixed, 2, true);
+    let partial = dir.path().join("partial.txt");
+    let args = [
+        "extract-text".as_ref(),
+        mixed.as_os_str(),
+        "-o".as_ref(),
+        partial.as_os_str(),
+    ];
+    report(&args, 4);
+    assert!(!partial.exists());
+    let mut args = args.to_vec();
+    args.push("--allow-partial".as_ref());
+    assert_eq!(report(&args, 7)["skipped_pages"], serde_json::json!([2]));
+}

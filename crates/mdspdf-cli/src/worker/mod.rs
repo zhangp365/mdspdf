@@ -1,5 +1,6 @@
 mod content;
 mod pdf_ops;
+mod text;
 use anyhow::{Context, Result};
 use content::*;
 use engine_inspector::InspectorEngine;
@@ -300,7 +301,7 @@ fn perform(task: Task, pdf: &dyn PdfEngine, inspector: &dyn TextExtractor) -> Re
         Operation::Optimize | Operation::Encrypt | Operation::Decrypt => {
             run_rewrite(&task, &inspections[0], pdf, &mut report, &mut warnings)?
         }
-        Operation::Convert => run_convert(
+        Operation::Convert | Operation::ExtractText => run_convert(
             &task,
             &inspections[0],
             inspector,

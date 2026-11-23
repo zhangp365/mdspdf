@@ -167,7 +167,7 @@ impl Operation {
             "--degrees" => self == Self::Rotate,
             "--force" => self.allows_force(),
             "--ignore-signatures" => self.is_pdf_rewrite(),
-            "--allow-partial" => self == Self::Convert,
+            "--allow-partial" => matches!(self, Self::Convert | Self::ExtractText),
             _ => false,
         }
     }
