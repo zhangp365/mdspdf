@@ -71,7 +71,14 @@ fn verify_exception_alternation(valid_path: &Path, valid_bytes: &[u8], pages: u3
     bad_xref.write_all(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 99 0 R >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n")?;
     bad_xref.flush()?;
 
-    let corrupted_stream = b"%PDF-1.7\n\
+    let bad_flate_xref = b"%PDF-1.5\n\
+1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Filter /FlateDecode /Length 24 >>\nstream\n\x78\x9cINVALID_ZLIB_PAYLOAD!!\nendstream\nendobj\n\
+startxref\n9\n%%EOF\n";
+    let mut bad_flate_file = tempfile::NamedTempFile::new()?;
+    bad_flate_file.write_all(bad_flate_xref)?;
+    bad_flate_file.flush()?;
+
+    let corrupted_content_stream = b"%PDF-1.7\n\
 1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
 2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
 3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n\
@@ -79,25 +86,22 @@ fn verify_exception_alternation(valid_path: &Path, valid_bytes: &[u8], pages: u3
 xref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000202 00000 n \n\
 trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n295\n%%EOF\n";
 
-    let mut bad_stream_file = tempfile::NamedTempFile::new()?;
-    bad_stream_file.write_all(corrupted_stream)?;
-    bad_stream_file.flush()?;
-
     for _ in 0..3 {
         ensure!(QpdfEngine.page_count(bad_xref.path()).is_err());
         ensure!(
             QpdfEngine
-                .decrypt_to_memory(PdfSource::from(bad_stream_file.path()))
+                .decrypt_to_memory(PdfSource::from(bad_flate_file.path()))
                 .is_err()
         );
         #[cfg(feature = "pdfium-spike")]
         {
             ensure!(PdfiumExtractor.extract_path(bad_xref.path(), None).is_err());
-            let _ = PdfiumExtractor.extract_bytes(corrupted_stream, None);
+            ensure!(PdfiumExtractor.extract_bytes(bad_flate_xref, None).is_err());
+            let _ = PdfiumExtractor.extract_bytes(corrupted_content_stream, None);
             let extracted = PdfiumExtractor.extract_bytes(valid_bytes, None)?;
             ensure!(extracted.page_count == pages);
         }
-        let _ = valid_bytes;
+        let _ = (valid_bytes, corrupted_content_stream);
         ensure!(QpdfEngine.page_count(valid_path)? == pages);
     }
     Ok(())
