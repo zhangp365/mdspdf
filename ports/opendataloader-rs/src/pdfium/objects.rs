@@ -172,11 +172,20 @@ fn extract_path_object(
         return;
     }
     let full_ctm = parent_ctm.concat(read_object_matrix(obj));
-    let fill_color = read_obj_rgba(obj, ffi::FPDFPageObj_GetFillColor).unwrap_or(Rgba::BLACK);
-    let stroke_color = read_obj_rgba(obj, ffi::FPDFPageObj_GetStrokeColor).unwrap_or(Rgba::BLACK);
-    let stroke_width = read_stroke_width(obj);
-    // SAFETY: obj 为路径对象。
-    let is_dashed = stroked && unsafe { ffi::FPDFPageObj_GetDashCount(obj) } > 0;
+    let fill_color = if filled {
+        read_obj_rgba(obj, ffi::FPDFPageObj_GetFillColor).unwrap_or(Rgba::BLACK)
+    } else {
+        Rgba::TRANSPARENT
+    };
+    let (stroke_color, stroke_width, is_dashed) = if stroked {
+        let color = read_obj_rgba(obj, ffi::FPDFPageObj_GetStrokeColor).unwrap_or(Rgba::BLACK);
+        let width = read_stroke_width(obj);
+        // SAFETY: obj 为路径对象。
+        let dashed = unsafe { ffi::FPDFPageObj_GetDashCount(obj) } > 0;
+        (color, width, dashed)
+    } else {
+        (Rgba::TRANSPARENT, 0.0, false)
+    };
     let style = PathDrawStyle {
         filled: filled && !fill_color.is_transparent(),
         stroked: stroked && !stroke_color.is_transparent(),

@@ -5,11 +5,13 @@ mod links;
 mod objects;
 mod text;
 
-use crate::model::{ExtractError, PageIndex, PageStats, PdfPrimitiveSource, RawDocument, RawPage};
+use crate::{
+    model::{ExtractError, PageIndex, PdfPrimitiveSource, RawDocument, RawPage},
+    scan::evaluate_page_stats,
+};
 use geom::PageGeometry;
 use handles::{Bitmap, Document, LibrarySession, Page, TextPage, load_error};
 use std::{ffi::c_ulong, path::Path};
-use text::TextCharCounts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageCount(pub u32);
@@ -129,7 +131,11 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
     let (texts, char_counts) = text::extract_text_page(&text_page, &geometry);
     let extracted_objects = objects::extract_page_objects(&page, &geometry);
     let page_links = links::extract_links(document, &page, &geometry);
-    let stats = raw_stats(char_counts, &extracted_objects.images);
+    let stats = evaluate_page_stats(
+        geometry.effective_box(),
+        char_counts,
+        &extracted_objects.images,
+    );
     Ok(RawPage {
         index,
         media_box: geometry.media_box,
@@ -142,42 +148,6 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
         links: page_links,
         stats,
     })
-}
-
-fn raw_stats(counts: TextCharCounts, images: &[crate::model::ImageBox]) -> PageStats {
-    let bad = counts.unicode_map_error_chars
-        + counts.replacement_chars
-        + counts.pua_chars
-        + counts.control_chars;
-    let invalid_char_ratio = if counts.non_whitespace_chars > 0 {
-        (bad as f32 / counts.non_whitespace_chars as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let max_image_coverage_ratio = images
-        .iter()
-        .map(|image| image.area_ratio)
-        .fold(0.0_f32, f32::max);
-    let image_coverage_ratio = images
-        .iter()
-        .map(|image| image.area_ratio)
-        .sum::<f32>()
-        .clamp(0.0, 1.0);
-    PageStats {
-        total_chars: counts.total_chars,
-        non_whitespace_chars: counts.non_whitespace_chars,
-        visible_non_whitespace_chars: counts.visible_non_whitespace_chars,
-        invisible_non_whitespace_chars: counts.invisible_non_whitespace_chars,
-        unicode_map_error_chars: counts.unicode_map_error_chars,
-        replacement_chars: counts.replacement_chars,
-        pua_chars: counts.pua_chars,
-        control_chars: counts.control_chars,
-        invalid_char_ratio,
-        image_coverage_ratio,
-        max_image_coverage_ratio,
-        has_encoding_issues: false,
-        needs_ocr: false,
-    }
 }
 
 pub fn probe(input: &[u8]) -> Result<ProbeReport, PdfiumError> {

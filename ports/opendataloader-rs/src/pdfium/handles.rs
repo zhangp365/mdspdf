@@ -2,12 +2,15 @@ use super::{PdfiumError, ffi};
 use crate::model::ExtractError;
 use std::{
     ffi::{c_int, c_uchar, c_ulong, c_void},
-    fs::File,
+    fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::Path,
     ptr::NonNull,
     sync::{Mutex, MutexGuard, Once},
 };
+
+const IN_MEMORY_FILE_LIMIT: u64 = 64 * 1024 * 1024;
+const STREAM_BUFFER_BYTES: usize = 64 * 1024;
 
 static PDFIUM: Mutex<()> = Mutex::new(());
 static PDFIUM_INIT: Once = Once::new();
@@ -30,6 +33,46 @@ impl LibrarySession {
 struct FileReader {
     file: File,
     len: u64,
+    buf_offset: u64,
+    buf_len: usize,
+    buf: Vec<u8>,
+}
+
+impl FileReader {
+    fn new(file: File, len: u64) -> Self {
+        Self {
+            file,
+            len,
+            buf_offset: 0,
+            buf_len: 0,
+            buf: vec![0_u8; STREAM_BUFFER_BYTES],
+        }
+    }
+
+    fn read_at(&mut self, pos: u64, target: &mut [u8]) -> bool {
+        if pos.saturating_add(target.len() as u64) > self.len {
+            return false;
+        }
+        if target.len() > self.buf.len() {
+            return self.file.seek(SeekFrom::Start(pos)).is_ok()
+                && self.file.read_exact(target).is_ok();
+        }
+        let buf_end = self.buf_offset.saturating_add(self.buf_len as u64);
+        if pos < self.buf_offset || pos.saturating_add(target.len() as u64) > buf_end {
+            let chunk = ((self.len - pos) as usize).min(self.buf.len());
+            if self.file.seek(SeekFrom::Start(pos)).is_err()
+                || self.file.read_exact(&mut self.buf[..chunk]).is_err()
+            {
+                self.buf_len = 0;
+                return false;
+            }
+            self.buf_offset = pos;
+            self.buf_len = chunk;
+        }
+        let offset = (pos - self.buf_offset) as usize;
+        target.copy_from_slice(&self.buf[offset..offset + target.len()]);
+        true
+    }
 }
 
 unsafe extern "C" fn read_file_block(
@@ -47,19 +90,14 @@ unsafe extern "C" fn read_file_block(
     };
     // SAFETY: param 指向 Document 持有的稳定堆分配 FileReader，且处于全局会话锁内。
     let reader = unsafe { &mut *param.cast::<FileReader>() };
-    if pos.saturating_add(len as u64) > reader.len {
-        return 0;
-    }
     // SAFETY: PDFium 保证 buf 至少可写 len 字节。
     let target = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-    if reader.file.seek(SeekFrom::Start(pos)).is_err() {
-        return 0;
-    }
-    i32::from(reader.file.read_exact(target).is_ok())
+    i32::from(reader.read_at(pos, target))
 }
 
 enum DocumentBacking<'a> {
     Memory { _bytes: &'a [u8] },
+    OwnedMemory { _bytes: Vec<u8> },
     File { _reader: Box<FileReader> },
 }
 
@@ -90,14 +128,30 @@ impl<'a> Document<'a> {
     }
 
     pub fn load_file(library: &'a LibrarySession, path: &Path) -> Result<Self, ExtractError> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
+        let len = fs::metadata(path)?.len();
         if len == 0 {
             return Err(load_error(ffi::FPDF_ERR_FORMAT));
         }
+        if len <= IN_MEMORY_FILE_LIMIT {
+            let bytes = fs::read(path)?;
+            // SAFETY: bytes 移入 OwnedMemory 且底层堆缓冲区在移动后地址稳定，直到 FPDF_CloseDocument 后释放。
+            let raw = unsafe {
+                ffi::FPDF_LoadMemDocument64(bytes.as_ptr().cast(), bytes.len(), std::ptr::null())
+            };
+            let handle = NonNull::new(raw).ok_or_else(|| {
+                // SAFETY: 仍持有全局会话锁，读取刚才的加载错误。
+                load_error(unsafe { ffi::FPDF_GetLastError() })
+            })?;
+            return Ok(Self {
+                handle,
+                _library: library,
+                _backing: DocumentBacking::OwnedMemory { _bytes: bytes },
+            });
+        }
+        let file = File::open(path)?;
         let file_len = c_ulong::try_from(len)
             .map_err(|_| ExtractError::Operation("PDF file exceeds FPDF_FILEACCESS limit"))?;
-        let mut reader = Box::new(FileReader { file, len });
+        let mut reader = Box::new(FileReader::new(file, len));
         let mut access = ffi::FpdfFileAccess {
             file_len,
             get_block: read_file_block,
