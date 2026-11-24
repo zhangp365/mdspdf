@@ -1,0 +1,567 @@
+use super::{ffi, geom::PageGeometry, handles::TextPage};
+use crate::model::{BBox, FontFlags, FontSize, Pt, Rgba, RotationDeg, TextRenderMode, TextSpan};
+use std::ffi::{c_int, c_ulong, c_void};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct TextCharCounts {
+    pub total_chars: usize,
+    pub non_whitespace_chars: usize,
+    pub visible_non_whitespace_chars: usize,
+    pub invisible_non_whitespace_chars: usize,
+    pub unicode_map_error_chars: usize,
+    pub replacement_chars: usize,
+    pub pua_chars: usize,
+    pub control_chars: usize,
+}
+
+#[derive(Clone)]
+struct CachedObjStyle {
+    object: *mut c_void,
+    font_name: String,
+    font_flags: FontFlags,
+    font_weight: Option<i32>,
+    is_bold: bool,
+    is_italic: bool,
+    fill_color: Rgba,
+    stroke_color: Option<Rgba>,
+    render_mode: TextRenderMode,
+}
+
+struct CharSample {
+    ch: char,
+    bbox: BBox,
+    loose_bbox: BBox,
+    origin: (Pt, Pt),
+    font_size: FontSize,
+    rotation: RotationDeg,
+    is_generated: bool,
+    has_unicode_map_error: bool,
+}
+
+struct OpenSpan {
+    span: TextSpan,
+    last_origin: (Pt, Pt),
+    last_bbox: BBox,
+    pending_spaces: usize,
+}
+
+struct SpanCollector {
+    spans: Vec<TextSpan>,
+    current: Option<OpenSpan>,
+    counts: TextCharCounts,
+}
+
+impl SpanCollector {
+    fn new() -> Self {
+        Self {
+            spans: Vec::new(),
+            current: None,
+            counts: TextCharCounts::default(),
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(open) = self.current.take()
+            && !open.span.text.is_empty()
+        {
+            self.spans.push(open.span);
+        }
+    }
+
+    fn push_char(&mut self, sample: CharSample, style: &CachedObjStyle) {
+        if sample.is_generated && (sample.ch == '\r' || sample.ch == '\n') {
+            self.flush();
+            return;
+        }
+        record_char_counts(&mut self.counts, &sample, style);
+        if sample.ch == '\r' || sample.ch == '\n' || sample.ch == '\t' {
+            self.flush();
+            return;
+        }
+        if sample.is_generated && is_space_like(sample.ch) {
+            self.flush();
+            return;
+        }
+        if is_space_like(sample.ch) {
+            if let Some(open) = self.current.as_mut() {
+                open.pending_spaces += 1;
+            }
+            return;
+        }
+        self.append_visible_char(sample, style);
+    }
+
+    fn append_visible_char(&mut self, sample: CharSample, style: &CachedObjStyle) {
+        let can_merge = self
+            .current
+            .as_ref()
+            .is_some_and(|open| can_append_to_span(open, &sample, style));
+        if !can_merge {
+            self.flush();
+            self.current = Some(start_span(sample, style));
+            return;
+        }
+        let open = self.current.as_mut().unwrap();
+        if open.pending_spaces == 1 {
+            open.span.text.push(' ');
+        }
+        open.span.text.push(sample.ch);
+        open.span.bbox = open.span.bbox.union(sample.bbox);
+        open.span.loose_bbox = open.span.loose_bbox.union(sample.loose_bbox);
+        open.span.char_count += 1;
+        open.last_origin = sample.origin;
+        open.last_bbox = sample.bbox;
+        open.pending_spaces = 0;
+    }
+
+    fn finish(mut self) -> (Vec<TextSpan>, TextCharCounts) {
+        self.flush();
+        (self.spans, self.counts)
+    }
+}
+
+pub(super) fn extract_text_page(
+    text_page: &TextPage<'_>,
+    geometry: &PageGeometry,
+) -> (Vec<TextSpan>, TextCharCounts) {
+    let handle = text_page.handle.as_ptr();
+    // SAFETY: text_page 在会话锁内有效。
+    let count = unsafe { ffi::FPDFText_CountChars(handle) };
+    if count <= 0 {
+        return (Vec::new(), TextCharCounts::default());
+    }
+    let mut collector = SpanCollector::new();
+    let mut font_buf = vec![0_u8; 128];
+    let mut cached: Option<CachedObjStyle> = None;
+    let mut index = 0;
+    while index < count {
+        let (sample, consumed) = read_char_sample(handle, index, count, geometry);
+        // SAFETY: index 在 0..count 范围内。
+        let text_obj = unsafe { ffi::FPDFText_GetTextObject(handle, index) };
+        let style = resolve_style(handle, index, text_obj, &mut cached, &mut font_buf);
+        collector.push_char(sample, &style);
+        index += consumed;
+    }
+    collector.finish()
+}
+
+fn read_char_sample(
+    handle: *mut c_void,
+    index: c_int,
+    count: c_int,
+    geometry: &PageGeometry,
+) -> (CharSample, c_int) {
+    // SAFETY: handle 在会话锁内有效，index 处于 0..count。
+    let raw_code = unsafe { ffi::FPDFText_GetUnicode(handle, index) };
+    // SAFETY: handle 在会话锁内有效，index 处于 0..count。
+    let is_generated = unsafe { ffi::FPDFText_IsGenerated(handle, index) } == 1;
+    // SAFETY: handle 在会话锁内有效，index 处于 0..count。
+    let mut map_error = unsafe { ffi::FPDFText_HasUnicodeMapError(handle, index) } == 1;
+    let (ch, consumed) =
+        decode_unicode(handle, index, count, raw_code, is_generated, &mut map_error);
+    let (mut bbox, mut loose_bbox) = read_char_boxes(handle, index, geometry);
+    if consumed == 2 {
+        let (next_bbox, next_loose) = read_char_boxes(handle, index + 1, geometry);
+        bbox = bbox.union(next_bbox);
+        loose_bbox = loose_bbox.union(next_loose);
+    }
+    let origin = read_char_origin(handle, index, geometry, bbox);
+    // SAFETY: handle 在会话锁内有效，index 处于 0..count。
+    let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
+    let font_size = FontSize::new(if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        0.0
+    });
+    // SAFETY: handle 在会话锁内有效，index 处于 0..count。
+    let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
+    let rotation = if angle_rad.is_finite() && angle_rad >= 0.0 {
+        geometry.map_angle_deg(angle_rad.to_degrees())
+    } else {
+        geometry.map_angle_deg(0.0)
+    };
+    let sample = CharSample {
+        ch,
+        bbox,
+        loose_bbox,
+        origin,
+        font_size,
+        rotation,
+        is_generated,
+        has_unicode_map_error: map_error,
+    };
+    (sample, consumed)
+}
+
+fn decode_unicode(
+    handle: *mut c_void,
+    index: c_int,
+    count: c_int,
+    raw_code: u32,
+    is_generated: bool,
+    map_error: &mut bool,
+) -> (char, c_int) {
+    if raw_code == 0 {
+        if !is_generated {
+            *map_error = true;
+        }
+        return ('\u{FFFD}', 1);
+    }
+    if (0xD800..=0xDBFF).contains(&raw_code) && index + 1 < count {
+        // SAFETY: index + 1 < count 处于有效区间。
+        let low = unsafe { ffi::FPDFText_GetUnicode(handle, index + 1) };
+        if (0xDC00..=0xDFFF).contains(&low) {
+            let scalar = 0x10000 + ((raw_code - 0xD800) << 10) + (low - 0xDC00);
+            if let Some(ch) = char::from_u32(scalar) {
+                return (ch, 2);
+            }
+        }
+        *map_error = true;
+        return ('\u{FFFD}', 1);
+    }
+    match char::from_u32(raw_code) {
+        Some(ch) => (ch, 1),
+        None => {
+            *map_error = true;
+            ('\u{FFFD}', 1)
+        }
+    }
+}
+
+fn read_char_boxes(handle: *mut c_void, index: c_int, geometry: &PageGeometry) -> (BBox, BBox) {
+    let (mut left, mut right, mut bottom, mut top) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    // SAFETY: handle 在会话锁内有效，四个输出指针均独立合法。
+    let has_tight = unsafe {
+        ffi::FPDFText_GetCharBox(handle, index, &mut left, &mut right, &mut bottom, &mut top)
+    } != 0;
+    let mut loose_raw = ffi::FsRectF::default();
+    // SAFETY: handle 在会话锁内有效，loose_raw 指针合法。
+    let has_loose = unsafe { ffi::FPDFText_GetLooseCharBox(handle, index, &mut loose_raw) } != 0;
+    let tight = if has_tight {
+        Some(geometry.map_bbox(BBox::new(
+            left as f32,
+            bottom as f32,
+            right as f32,
+            top as f32,
+        )))
+    } else {
+        None
+    };
+    let loose = if has_loose {
+        Some(geometry.map_bbox(BBox::new(
+            loose_raw.left,
+            loose_raw.bottom,
+            loose_raw.right,
+            loose_raw.top,
+        )))
+    } else {
+        None
+    };
+    match (tight, loose) {
+        (Some(t), Some(l)) if !t.is_empty() => (t, l),
+        (Some(_), Some(l)) => (l, l),
+        (Some(t), None) => (t, t),
+        (None, Some(l)) => (l, l),
+        (None, None) => (BBox::default(), BBox::default()),
+    }
+}
+
+fn read_char_origin(
+    handle: *mut c_void,
+    index: c_int,
+    geometry: &PageGeometry,
+    fallback: BBox,
+) -> (Pt, Pt) {
+    let (mut x, mut y) = (0.0_f64, 0.0_f64);
+    // SAFETY: handle 在会话锁内有效，输出指针独立合法。
+    if unsafe { ffi::FPDFText_GetCharOrigin(handle, index, &mut x, &mut y) } != 0 {
+        geometry.map_point(x as f32, y as f32)
+    } else {
+        (fallback.left, fallback.bottom)
+    }
+}
+
+fn resolve_style(
+    handle: *mut c_void,
+    index: c_int,
+    text_obj: *mut c_void,
+    cached: &mut Option<CachedObjStyle>,
+    font_buf: &mut Vec<u8>,
+) -> CachedObjStyle {
+    if !text_obj.is_null()
+        && let Some(style) = cached.as_ref()
+        && style.object == text_obj
+    {
+        return style.clone();
+    }
+    let style = query_char_style(handle, index, text_obj, font_buf);
+    if !text_obj.is_null() {
+        *cached = Some(style.clone());
+    }
+    style
+}
+
+fn query_char_style(
+    handle: *mut c_void,
+    index: c_int,
+    text_obj: *mut c_void,
+    font_buf: &mut Vec<u8>,
+) -> CachedObjStyle {
+    let (font_name, font_flags) = read_font_info(handle, index, font_buf);
+    // SAFETY: handle 在会话锁内有效。
+    let raw_weight = unsafe { ffi::FPDFText_GetFontWeight(handle, index) };
+    let font_weight = (raw_weight > 0).then_some(raw_weight);
+    let is_bold = font_weight.is_some_and(|w| w >= 600)
+        || font_flags.is_force_bold()
+        || name_indicates_bold(&font_name);
+    let is_italic = font_flags.is_italic() || name_indicates_italic(&font_name);
+    let fill_color = read_rgba(handle, index, ffi::FPDFText_GetFillColor).unwrap_or(Rgba::BLACK);
+    let stroke_color = read_rgba(handle, index, ffi::FPDFText_GetStrokeColor);
+    let render_mode = read_render_mode(text_obj);
+    CachedObjStyle {
+        object: text_obj,
+        font_name,
+        font_flags,
+        font_weight,
+        is_bold,
+        is_italic,
+        fill_color,
+        stroke_color,
+        render_mode,
+    }
+}
+
+fn read_font_info(handle: *mut c_void, index: c_int, buf: &mut Vec<u8>) -> (String, FontFlags) {
+    let mut flags: c_int = 0;
+    // SAFETY: 首次传入容量，FPDFText_GetFontInfo 返回包含 NUL 的字节数。
+    let needed = unsafe {
+        ffi::FPDFText_GetFontInfo(
+            handle,
+            index,
+            buf.as_mut_ptr().cast(),
+            buf.len() as c_ulong,
+            &mut flags,
+        )
+    } as usize;
+    if needed == 0 {
+        return (String::new(), FontFlags::default());
+    }
+    if needed > buf.len() {
+        buf.resize(needed, 0);
+        // SAFETY: 扩容后缓冲区足以容纳字体名与结尾 NUL。
+        let retry = unsafe {
+            ffi::FPDFText_GetFontInfo(
+                handle,
+                index,
+                buf.as_mut_ptr().cast(),
+                buf.len() as c_ulong,
+                &mut flags,
+            )
+        } as usize;
+        if retry == 0 || retry > buf.len() {
+            return (String::new(), FontFlags::default());
+        }
+    }
+    let slice = &buf[..needed.saturating_sub(1)];
+    let name = String::from_utf8_lossy(slice)
+        .trim_end_matches('\0')
+        .to_string();
+    (name, FontFlags::from_raw(flags.max(0) as u32))
+}
+
+fn read_rgba(
+    handle: *mut c_void,
+    index: c_int,
+    getter: unsafe extern "C" fn(
+        *mut c_void,
+        c_int,
+        *mut u32,
+        *mut u32,
+        *mut u32,
+        *mut u32,
+    ) -> c_int,
+) -> Option<Rgba> {
+    let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
+    // SAFETY: handle 在会话锁内有效，颜色指针独立合法。
+    let ok = unsafe { getter(handle, index, &mut r, &mut g, &mut b, &mut a) };
+    (ok != 0).then(|| Rgba::from_u32_clamped(r, g, b, a))
+}
+
+fn read_render_mode(text_obj: *mut c_void) -> TextRenderMode {
+    if text_obj.is_null() {
+        return TextRenderMode::Fill;
+    }
+    // SAFETY: text_obj 非空且属于当前活动页面。
+    match unsafe { ffi::FPDFTextObj_GetTextRenderMode(text_obj) } {
+        0 => TextRenderMode::Fill,
+        1 => TextRenderMode::Stroke,
+        2 => TextRenderMode::FillStroke,
+        3 => TextRenderMode::Invisible,
+        4 => TextRenderMode::FillClip,
+        5 => TextRenderMode::StrokeClip,
+        6 => TextRenderMode::FillStrokeClip,
+        7 => TextRenderMode::Clip,
+        _ => TextRenderMode::Unknown,
+    }
+}
+
+fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
+    let mut text = String::with_capacity(16);
+    text.push(sample.ch);
+    let span = TextSpan {
+        text,
+        bbox: sample.bbox,
+        loose_bbox: sample.loose_bbox,
+        origin: sample.origin,
+        font_name: style.font_name.clone(),
+        font_size: sample.font_size,
+        font_weight: style.font_weight,
+        font_flags: style.font_flags,
+        is_bold: style.is_bold,
+        is_italic: style.is_italic,
+        rotation: sample.rotation,
+        fill_color: style.fill_color,
+        stroke_color: style.stroke_color,
+        render_mode: style.render_mode,
+        has_unicode_map_error: sample.has_unicode_map_error,
+        is_generated: sample.is_generated,
+        char_count: 1,
+    };
+    OpenSpan {
+        span,
+        last_origin: sample.origin,
+        last_bbox: sample.bbox,
+        pending_spaces: 0,
+    }
+}
+
+fn can_append_to_span(open: &OpenSpan, sample: &CharSample, style: &CachedObjStyle) -> bool {
+    if open.pending_spaces > 1 {
+        return false;
+    }
+    let s = &open.span;
+    if s.font_name != style.font_name
+        || (s.font_size.0 - sample.font_size.0).abs() > 0.05
+        || s.font_weight != style.font_weight
+        || s.font_flags != style.font_flags
+        || s.is_bold != style.is_bold
+        || s.is_italic != style.is_italic
+        || s.fill_color != style.fill_color
+        || s.stroke_color != style.stroke_color
+        || s.render_mode != style.render_mode
+        || s.has_unicode_map_error != sample.has_unicode_map_error
+        || s.is_generated != sample.is_generated
+        || angle_diff(s.rotation.0, sample.rotation.0) > 1.0
+    {
+        return false;
+    }
+    let em = s.font_size.0.max(4.0);
+    let rad = s.rotation.0.to_radians();
+    let (cos_a, sin_a) = (rad.cos(), rad.sin());
+    let dx = sample.origin.0.0 - open.last_origin.0.0;
+    let dy = sample.origin.1.0 - open.last_origin.1.0;
+    let perp = (-dx * sin_a + dy * cos_a).abs();
+    if perp > em * 0.2 {
+        return false;
+    }
+    let along = dx * cos_a + dy * sin_a;
+    if along < -em * 0.35 {
+        return false;
+    }
+    let gap = directional_gap(open.last_bbox, sample.bbox, cos_a, sin_a);
+    let max_gap = if open.pending_spaces == 1 {
+        em * 0.65
+    } else {
+        em * 0.35
+    };
+    gap >= -em * 0.35 && gap <= max_gap
+}
+
+fn directional_gap(prev: BBox, curr: BBox, cos_a: f32, sin_a: f32) -> f32 {
+    if cos_a.abs() >= sin_a.abs() {
+        if cos_a >= 0.0 {
+            curr.left.0 - prev.right.0
+        } else {
+            prev.left.0 - curr.right.0
+        }
+    } else if sin_a >= 0.0 {
+        curr.bottom.0 - prev.top.0
+    } else {
+        prev.bottom.0 - curr.top.0
+    }
+}
+
+fn record_char_counts(counts: &mut TextCharCounts, sample: &CharSample, style: &CachedObjStyle) {
+    if sample.is_generated {
+        return;
+    }
+    counts.total_chars += 1;
+    let invisible = style.render_mode.is_invisible()
+        || (style.render_mode == TextRenderMode::Fill && style.fill_color.is_transparent());
+    if sample.has_unicode_map_error {
+        counts.unicode_map_error_chars += 1;
+        counts.non_whitespace_chars += 1;
+        if invisible {
+            counts.invisible_non_whitespace_chars += 1;
+        } else {
+            counts.visible_non_whitespace_chars += 1;
+        }
+        return;
+    }
+    if is_space_like(sample.ch) || sample.ch == '\r' || sample.ch == '\n' || sample.ch == '\t' {
+        return;
+    }
+    counts.non_whitespace_chars += 1;
+    if invisible {
+        counts.invisible_non_whitespace_chars += 1;
+    } else {
+        counts.visible_non_whitespace_chars += 1;
+    }
+    if sample.ch == '\u{FFFD}' {
+        counts.replacement_chars += 1;
+    } else if is_pua(sample.ch) {
+        counts.pua_chars += 1;
+    } else if sample.ch.is_control() {
+        counts.control_chars += 1;
+    }
+}
+
+fn is_space_like(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{200B}' | '\u{FEFF}')
+}
+
+fn is_pua(ch: char) -> bool {
+    let code = ch as u32;
+    (0xE000..=0xF8FF).contains(&code)
+        || (0xF0000..=0xFFFFD).contains(&code)
+        || (0x100000..=0x10FFFD).contains(&code)
+}
+
+fn angle_diff(a: f32, b: f32) -> f32 {
+    let diff = (a - b).abs() % 360.0;
+    diff.min(360.0 - diff)
+}
+
+fn normalized_font_tail(name: &str) -> String {
+    let tail = name.split_once('+').map_or(name, |(_, rhs)| rhs);
+    tail.to_ascii_lowercase()
+}
+
+fn name_indicates_bold(name: &str) -> bool {
+    let lower = normalized_font_tail(name);
+    ["bold", "black", "heavy", "semibold", "demibold", "demi"]
+        .iter()
+        .any(|token| lower.contains(token))
+        || lower.ends_with("-bd")
+        || lower.ends_with("_bd")
+        || lower.ends_with("-b")
+}
+
+fn name_indicates_italic(name: &str) -> bool {
+    let lower = normalized_font_tail(name);
+    ["italic", "oblique", "slanted"]
+        .iter()
+        .any(|token| lower.contains(token))
+        || lower.ends_with("-it")
+        || lower.ends_with("_it")
+}

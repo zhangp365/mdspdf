@@ -1,6 +1,10 @@
 use super::{PdfiumError, ffi};
+use crate::model::ExtractError;
 use std::{
-    ffi::c_void,
+    ffi::{c_int, c_uchar, c_ulong, c_void},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
     ptr::NonNull,
     sync::{Mutex, MutexGuard, Once},
 };
@@ -23,14 +27,53 @@ impl LibrarySession {
     }
 }
 
+struct FileReader {
+    file: File,
+    len: u64,
+}
+
+unsafe extern "C" fn read_file_block(
+    param: *mut c_void,
+    position: c_ulong,
+    buf: *mut c_uchar,
+    size: c_ulong,
+) -> c_int {
+    if param.is_null() || buf.is_null() {
+        return 0;
+    }
+    let pos = u64::from(position);
+    let Ok(len) = usize::try_from(size) else {
+        return 0;
+    };
+    // SAFETY: param 指向 Document 持有的稳定堆分配 FileReader，且处于全局会话锁内。
+    let reader = unsafe { &mut *param.cast::<FileReader>() };
+    if pos.saturating_add(len as u64) > reader.len {
+        return 0;
+    }
+    // SAFETY: PDFium 保证 buf 至少可写 len 字节。
+    let target = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+    if reader.file.seek(SeekFrom::Start(pos)).is_err() {
+        return 0;
+    }
+    i32::from(reader.file.read_exact(target).is_ok())
+}
+
+enum DocumentBacking<'a> {
+    Memory { _bytes: &'a [u8] },
+    File { _reader: Box<FileReader> },
+}
+
 pub(super) struct Document<'a> {
     pub handle: NonNull<c_void>,
     _library: &'a LibrarySession,
-    _input: &'a [u8],
+    _backing: DocumentBacking<'a>,
 }
 
 impl<'a> Document<'a> {
     pub fn load(library: &'a LibrarySession, input: &'a [u8]) -> Result<Self, PdfiumError> {
+        if input.is_empty() {
+            return Err(PdfiumError::Load(ffi::FPDF_ERR_FORMAT));
+        }
         // SAFETY: input 与会话均被文档借用，直到 FPDF_CloseDocument 后才可释放。
         let raw = unsafe {
             ffi::FPDF_LoadMemDocument64(input.as_ptr().cast(), input.len(), std::ptr::null())
@@ -42,14 +85,47 @@ impl<'a> Document<'a> {
         Ok(Self {
             handle,
             _library: library,
-            _input: input,
+            _backing: DocumentBacking::Memory { _bytes: input },
         })
+    }
+
+    pub fn load_file(library: &'a LibrarySession, path: &Path) -> Result<Self, ExtractError> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            return Err(load_error(ffi::FPDF_ERR_FORMAT));
+        }
+        let file_len = c_ulong::try_from(len)
+            .map_err(|_| ExtractError::Operation("PDF file exceeds FPDF_FILEACCESS limit"))?;
+        let mut reader = Box::new(FileReader { file, len });
+        let mut access = ffi::FpdfFileAccess {
+            file_len,
+            get_block: read_file_block,
+            param: (&mut *reader as *mut FileReader).cast(),
+        };
+        // SAFETY: reader 在堆上地址稳定并移入 Document，生命周期覆盖 FPDF_CloseDocument。
+        let raw = unsafe { ffi::FPDF_LoadCustomDocument(&mut access, std::ptr::null()) };
+        let handle = NonNull::new(raw).ok_or_else(|| {
+            // SAFETY: 仍持有全局会话锁，读取刚才的加载错误。
+            load_error(unsafe { ffi::FPDF_GetLastError() })
+        })?;
+        Ok(Self {
+            handle,
+            _library: library,
+            _backing: DocumentBacking::File { _reader: reader },
+        })
+    }
+
+    pub fn page_count(&self) -> Result<u32, PdfiumError> {
+        // SAFETY: 文档持有会话锁，句柄在有效生命周期内。
+        let count = unsafe { ffi::FPDF_GetPageCount(self.handle.as_ptr()) };
+        u32::try_from(count).map_err(|_| PdfiumError::Operation("FPDF_GetPageCount"))
     }
 }
 
 impl Drop for Document<'_> {
     fn drop(&mut self) {
-        // SAFETY: 私有句柄唯一所有权，且会话与 input 仍然有效。
+        // SAFETY: 私有句柄唯一所有权，且会话与底层存储仍有效。
         unsafe { ffi::FPDF_CloseDocument(self.handle.as_ptr()) };
     }
 }
@@ -119,5 +195,20 @@ impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: 位图唯一所有权，在会话内销毁。
         unsafe { ffi::FPDFBitmap_Destroy(self.handle.as_ptr()) };
+    }
+}
+
+pub(super) fn load_error(code: c_ulong) -> ExtractError {
+    let message = match code {
+        ffi::FPDF_ERR_FILE => "file not found or unreadable",
+        ffi::FPDF_ERR_FORMAT => "invalid or corrupted PDF format",
+        ffi::FPDF_ERR_PASSWORD => "password required or incorrect",
+        ffi::FPDF_ERR_SECURITY => "unsupported PDF security scheme",
+        ffi::FPDF_ERR_PAGE => "page not found or content error",
+        _ => "unknown PDFium load error",
+    };
+    ExtractError::LoadFailed {
+        code: u64::from(code),
+        message,
     }
 }

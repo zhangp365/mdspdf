@@ -1,7 +1,57 @@
-use std::ffi::{c_int, c_ulong, c_void};
+use std::ffi::{c_int, c_uchar, c_uint, c_ulong, c_void};
 
-// 签名对应 engines.lock 固定版本的 public/fpdfview.h 和 public/fpdf_text.h。
-// 支持的两个 x64 ABI 下，FPDF_CALLCONV 与 extern "C" 一致。
+pub const FPDF_ERR_FORMAT: c_ulong = 3;
+pub const FPDF_ERR_PASSWORD: c_ulong = 4;
+pub const FPDF_ERR_SECURITY: c_ulong = 5;
+pub const FPDF_ERR_PAGE: c_ulong = 6;
+pub const FPDF_ERR_FILE: c_ulong = 2;
+
+pub const FPDF_PAGEOBJ_PATH: c_int = 2;
+pub const FPDF_PAGEOBJ_IMAGE: c_int = 3;
+pub const FPDF_PAGEOBJ_FORM: c_int = 5;
+
+pub const FPDF_SEGMENT_LINETO: c_int = 0;
+pub const FPDF_SEGMENT_BEZIERTO: c_int = 1;
+pub const FPDF_SEGMENT_MOVETO: c_int = 2;
+
+pub const FPDF_FILLMODE_NONE: c_int = 0;
+
+pub const PDFACTION_URI: c_ulong = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FsRectF {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FsMatrix {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+pub type GetBlockFn = unsafe extern "C" fn(
+    param: *mut c_void,
+    position: c_ulong,
+    buf: *mut c_uchar,
+    size: c_ulong,
+) -> c_int;
+
+#[repr(C)]
+pub struct FpdfFileAccess {
+    pub file_len: c_ulong,
+    pub get_block: GetBlockFn,
+    pub param: *mut c_void,
+}
+
 unsafe extern "C" {
     pub fn FPDF_InitLibrary();
     pub fn FPDF_LoadMemDocument64(
@@ -9,18 +59,71 @@ unsafe extern "C" {
         length: usize,
         password: *const i8,
     ) -> *mut c_void;
+    pub fn FPDF_LoadCustomDocument(
+        file_access: *mut FpdfFileAccess,
+        password: *const i8,
+    ) -> *mut c_void;
     pub fn FPDF_GetLastError() -> c_ulong;
     pub fn FPDF_GetPageCount(document: *mut c_void) -> c_int;
     pub fn FPDF_CloseDocument(document: *mut c_void);
     pub fn FPDF_LoadPage(document: *mut c_void, index: c_int) -> *mut c_void;
     pub fn FPDF_ClosePage(page: *mut c_void);
+    pub fn FPDF_GetPageWidthF(page: *mut c_void) -> f32;
+    pub fn FPDF_GetPageHeightF(page: *mut c_void) -> f32;
+    pub fn FPDF_GetPageBoundingBox(page: *mut c_void, rect: *mut FsRectF) -> c_int;
+    pub fn FPDFPage_GetMediaBox(
+        page: *mut c_void,
+        left: *mut f32,
+        bottom: *mut f32,
+        right: *mut f32,
+        top: *mut f32,
+    ) -> c_int;
+    pub fn FPDFPage_GetCropBox(
+        page: *mut c_void,
+        left: *mut f32,
+        bottom: *mut f32,
+        right: *mut f32,
+        top: *mut f32,
+    ) -> c_int;
+    pub fn FPDFPage_GetRotation(page: *mut c_void) -> c_int;
+
     pub fn FPDFText_LoadPage(page: *mut c_void) -> *mut c_void;
+    pub fn FPDFText_ClosePage(text: *mut c_void);
     pub fn FPDFText_CountChars(text: *mut c_void) -> c_int;
+    pub fn FPDFText_GetUnicode(text: *mut c_void, index: c_int) -> c_uint;
     pub fn FPDFText_GetText(
         text: *mut c_void,
         start: c_int,
         count: c_int,
         result: *mut u16,
+    ) -> c_int;
+    pub fn FPDFText_GetTextObject(text: *mut c_void, index: c_int) -> *mut c_void;
+    pub fn FPDFText_IsGenerated(text: *mut c_void, index: c_int) -> c_int;
+    pub fn FPDFText_HasUnicodeMapError(text: *mut c_void, index: c_int) -> c_int;
+    pub fn FPDFText_GetFontSize(text: *mut c_void, index: c_int) -> f64;
+    pub fn FPDFText_GetFontInfo(
+        text: *mut c_void,
+        index: c_int,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+        flags: *mut c_int,
+    ) -> c_ulong;
+    pub fn FPDFText_GetFontWeight(text: *mut c_void, index: c_int) -> c_int;
+    pub fn FPDFText_GetCharAngle(text: *mut c_void, index: c_int) -> f32;
+    pub fn FPDFText_GetCharBox(
+        text: *mut c_void,
+        index: c_int,
+        left: *mut f64,
+        right: *mut f64,
+        bottom: *mut f64,
+        top: *mut f64,
+    ) -> c_int;
+    pub fn FPDFText_GetLooseCharBox(text: *mut c_void, index: c_int, rect: *mut FsRectF) -> c_int;
+    pub fn FPDFText_GetCharOrigin(
+        text: *mut c_void,
+        index: c_int,
+        x: *mut f64,
+        y: *mut f64,
     ) -> c_int;
     pub fn FPDFText_GetFillColor(
         text: *mut c_void,
@@ -30,7 +133,78 @@ unsafe extern "C" {
         blue: *mut u32,
         alpha: *mut u32,
     ) -> c_int;
-    pub fn FPDFText_ClosePage(text: *mut c_void);
+    pub fn FPDFText_GetStrokeColor(
+        text: *mut c_void,
+        index: c_int,
+        red: *mut u32,
+        green: *mut u32,
+        blue: *mut u32,
+        alpha: *mut u32,
+    ) -> c_int;
+    pub fn FPDFTextObj_GetTextRenderMode(text_object: *mut c_void) -> c_int;
+
+    pub fn FPDFPage_CountObjects(page: *mut c_void) -> c_int;
+    pub fn FPDFPage_GetObject(page: *mut c_void, index: c_int) -> *mut c_void;
+    pub fn FPDFPageObj_GetType(page_object: *mut c_void) -> c_int;
+    pub fn FPDFPageObj_GetIsActive(page_object: *mut c_void, active: *mut c_int) -> c_int;
+    pub fn FPDFPageObj_GetBounds(
+        page_object: *mut c_void,
+        left: *mut f32,
+        bottom: *mut f32,
+        right: *mut f32,
+        top: *mut f32,
+    ) -> c_int;
+    pub fn FPDFPageObj_GetMatrix(page_object: *mut c_void, matrix: *mut FsMatrix) -> c_int;
+    pub fn FPDFPageObj_HasTransparency(page_object: *mut c_void) -> c_int;
+    pub fn FPDFPageObj_GetFillColor(
+        page_object: *mut c_void,
+        red: *mut c_uint,
+        green: *mut c_uint,
+        blue: *mut c_uint,
+        alpha: *mut c_uint,
+    ) -> c_int;
+    pub fn FPDFPageObj_GetStrokeColor(
+        page_object: *mut c_void,
+        red: *mut c_uint,
+        green: *mut c_uint,
+        blue: *mut c_uint,
+        alpha: *mut c_uint,
+    ) -> c_int;
+    pub fn FPDFPageObj_GetStrokeWidth(page_object: *mut c_void, width: *mut f32) -> c_int;
+    pub fn FPDFPageObj_GetDashCount(page_object: *mut c_void) -> c_int;
+    pub fn FPDFPath_CountSegments(path: *mut c_void) -> c_int;
+    pub fn FPDFPath_GetPathSegment(path: *mut c_void, index: c_int) -> *const c_void;
+    pub fn FPDFPathSegment_GetPoint(segment: *const c_void, x: *mut f32, y: *mut f32) -> c_int;
+    pub fn FPDFPathSegment_GetType(segment: *const c_void) -> c_int;
+    pub fn FPDFPathSegment_GetClose(segment: *const c_void) -> c_int;
+    pub fn FPDFPath_GetDrawMode(
+        path: *mut c_void,
+        fillmode: *mut c_int,
+        stroke: *mut c_int,
+    ) -> c_int;
+    pub fn FPDFImageObj_GetImagePixelSize(
+        image_object: *mut c_void,
+        width: *mut c_uint,
+        height: *mut c_uint,
+    ) -> c_int;
+    pub fn FPDFFormObj_CountObjects(form_object: *mut c_void) -> c_int;
+    pub fn FPDFFormObj_GetObject(form_object: *mut c_void, index: c_ulong) -> *mut c_void;
+
+    pub fn FPDFLink_Enumerate(
+        page: *mut c_void,
+        start_pos: *mut c_int,
+        link_annot: *mut *mut c_void,
+    ) -> c_int;
+    pub fn FPDFLink_GetAnnotRect(link_annot: *mut c_void, rect: *mut FsRectF) -> c_int;
+    pub fn FPDFLink_GetAction(link_annot: *mut c_void) -> *mut c_void;
+    pub fn FPDFAction_GetType(action: *mut c_void) -> c_ulong;
+    pub fn FPDFAction_GetURIPath(
+        document: *mut c_void,
+        action: *mut c_void,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+    ) -> c_ulong;
+
     pub fn FPDFBitmap_Create(width: c_int, height: c_int, alpha: c_int) -> *mut c_void;
     pub fn FPDFBitmap_Destroy(bitmap: *mut c_void);
     pub fn FPDFBitmap_GetBuffer(bitmap: *mut c_void) -> *mut c_void;
