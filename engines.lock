@@ -24,7 +24,11 @@
       "ENABLE_SHARED=OFF",
       "WITH_TURBOJPEG=OFF",
       "WITH_SIMD=OFF"
-    ]
+    ],
+    "symbol_renames": {
+      "jpeg_natural_order": "mdspdf_qpdf_jpeg_natural_order",
+      "jpeg_nbits_table": "mdspdf_qpdf_jpeg_nbits_table"
+    }
   },
   "pdf-inspector": {
     "version": "1.26.1",
@@ -50,5 +54,45 @@
       "reference-default.docx": "ff189cb22f6f66e9e9a8d80415c711549a486cd2056659ae3b9a7283c3b35e5f",
       "reference-zh.docx": "66f41c0e4f6cbc0dba0c64d82a30e7f5a20b2e5768362f24c6763b2eadb2c499"
     }
+  },
+  "pdfium": {
+    "version": "149.0.7809.0",
+    "source": "https://pdfium.googlesource.com/pdfium/",
+    "branch": "chromium/7809",
+    "build_repository": "https://github.com/kognitos/pdfium-static",
+    "build_commit": "63cd306f63a080a96b934fd2d711bc9f87bc80e6",
+    "options": [
+      "pdf_is_complete_lib=true",
+      "is_component_build=false",
+      "is_debug=false",
+      "pdf_enable_v8=false",
+      "pdf_enable_xfa=false",
+      "pdf_use_partition_alloc=false"
+    ],
+    "targets": {
+      "x86_64-pc-windows-msvc": {
+        "url": "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-win-x64-static.tgz",
+        "sha256": "5ca9a715255250a58ee569944abdb6516c92317f1571e366321780a94e83b6d6",
+        "archives": [
+          "pdfium.lib"
+        ],
+        "crt": "MT_StaticRelease",
+        "minimum_msvc": "14.44"
+      },
+      "x86_64-unknown-linux-gnu": {
+        "url": "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-linux-x64-static.tgz",
+        "sha256": "13908bb2d40a6e017c4c5a6a7baecc6efd7b1c30392c8a79e80072d2b48b18eb",
+        "archives": [
+          "libpdfium.a",
+          "libc++.a",
+          "libc++abi.a"
+        ],
+        "cxx_runtime": "bundled static libc++ (std::__Cr), qpdf uses static libstdc++",
+        "glibc_max": "2.35",
+        "linker": "Rust bundled LLD (CREL support required)",
+        "isolate_cxx_runtime": true
+      }
+    },
+    "source_commit": "af723b98f2da2d10e96f273fc673e0cedfa9b595"
   }
 }

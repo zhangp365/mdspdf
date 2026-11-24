@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd /work
-export PATH="/opt/python/cp312-cp312/bin:$HOME/.cargo/bin:$PATH"
-python3 -m pip install ninja
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 python3-pip python-is-python3
+export PATH="$HOME/.cargo/bin:$PATH"
+python3 -m pip install cmake==3.31.6 ninja==1.11.1.3
 if ! command -v cargo >/dev/null; then
     curl -fsSL https://sh.rustup.rs -o /tmp/mdspdf-rustup.sh
     sh /tmp/mdspdf-rustup.sh -y --profile minimal --default-toolchain 1.96.1
@@ -18,12 +21,15 @@ tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
 export PATH="/opt/pandoc-3.10/bin:$PATH"
 export CARGO_TARGET_DIR=/work/target/linux
 python3 xtask/native.py --with-qpdf-cli
+python3 -m unittest discover -s xtask -p 'test_native_checks.py'
+cargo test --locked -p opendataloader-rs --no-default-features
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
+cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks,mdspdf-cli/pdfium-spike -- -D warnings
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
 python3 xtask/check_binary.py target/linux/release/mdspdf
+python3 xtask/pdfium_acceptance.py --output target/pdfium-stage1a/linux
 python3 xtask/acceptance.py --binary target/linux/release/mdspdf
 python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
 python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m2/linux-acceptance.json

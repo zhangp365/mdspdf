@@ -10,6 +10,8 @@ import sys
 import tarfile
 import urllib.request
 
+from pdfium_native import install_pdfium
+
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
@@ -23,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--with-qpdf-cli", action="store_true", help="同时构建同版本 qpdf CLI，仅用于检查入口对照验收")
+    parser.add_argument("--only-pdfium", action="store_true", help="只下载校验静态 PDFium，复用已构建的 qpdf")
     args = parser.parse_args()
     if WINDOWS and not shutil.which("rc.exe"):
         vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -33,10 +36,13 @@ def main():
             key, sep, value = line.partition("=")
             if sep and key:
                 os.environ[key] = value
-    prefix = ROOT / "target/native" / TARGET
+    prefix = Path(os.environ.get("MDSPDF_NATIVE_DIR", ROOT / "target/native" / TARGET)).resolve()
     cache = ROOT / "target/downloads"
     cache.mkdir(parents=True, exist_ok=True)
     lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
+    install_pdfium(ROOT, prefix, TARGET, lock["pdfium"])
+    if args.only_pdfium:
+        return
     for name in ("zlib", "jpeg", "qpdf"):
         dep = lock[name]
         archive = cache / dep["url"].rsplit("/", 1)[1]
@@ -74,6 +80,10 @@ def main():
             options += ["-DCMAKE_C_FLAGS=-fPIC", "-DCMAKE_CXX_FLAGS=-fPIC"]
         if name == "jpeg":
             options += ["-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON", "-DWITH_TURBOJPEG=OFF", "-DWITH_SIMD=OFF", "-DWITH_CRT_DLL=OFF"]
+            # PDFium 的 Chromium JPEG 遗漏了这两个内部数据表的前缀。
+            # 从本项目源码构建侧隔离，避免修改上游 COFF/NASM 归档。
+            defines = [f"-D{old}={new}" for old, new in dep["symbol_renames"].items()]
+            options += ["-DCMAKE_C_FLAGS=" + " ".join(([] if WINDOWS else ["-fPIC"]) + defines)]
         if name == "qpdf":
             options += [f"-D{option}" for option in dep["options"]]
             options += [

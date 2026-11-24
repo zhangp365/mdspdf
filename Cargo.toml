@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "ports/opendataloader-rs"]
 resolver = "2"
 
 [workspace.package]
