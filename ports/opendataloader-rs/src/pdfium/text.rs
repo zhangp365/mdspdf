@@ -334,7 +334,7 @@ fn query_char_style(
     // SAFETY: handle 在会话锁内有效。
     let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
     let rotation = if angle_rad.is_finite() && angle_rad >= 0.0 {
-        geometry.map_angle_deg(angle_rad.to_degrees())
+        geometry.map_angle_deg(-angle_rad.to_degrees())
     } else {
         geometry.map_angle_deg(0.0)
     };
