@@ -279,7 +279,7 @@ mdspdf / mdspdf.exe
 | 平台 | 固定构建策略 | CI 发布检查 |
 | --- | --- | --- |
 | Windows x64 | Rust 目标为 `x86_64-pc-windows-msvc`，使用 `-C target-feature=+crt-static`。发行构建的 qpdf、C++ 封装及全部原生依赖统一使用 `/MT`。使用 vcpkg 时固定为 `x64-windows-static`。CMake 目标使用 `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` | 检查编译参数和链接指令。检测 `/MD`、`/MDd` 或 CRT 冲突即失败，禁止屏蔽链接冲突。用 `dumpbin /DEPENDENTS` 核对直接依赖，在无额外 VC++ 运行库的干净 Windows 环境运行 |
-| Linux x86_64 | 使用 GNU 目标，最低 glibc **2.28**。Rust 最终链接和所有原生依赖使用同一个基线 sysroot。静态链接 `libstdc++` 和所需的 GCC 异常展开运行时，glibc 使用系统库 | 用 `readelf` 检查动态依赖和符号版本，拒绝高于 `GLIBC_2.28` 的需求或对 `libstdc++.so`、`libgcc_s.so` 的动态依赖。在 glibc 2.28 环境实际运行 PDF 操作，并验证该环境可安装的兼容 Pandoc |
+| Linux x86_64 | 使用 GNU 目标，最低 glibc **2.35**。Rust 最终链接和所有原生依赖使用同一个基线 sysroot。静态链接 `libstdc++` 和所需的 GCC 异常展开运行时，glibc 使用系统库 | 用 `readelf` 检查动态依赖和符号版本，拒绝高于 `GLIBC_2.35` 的需求或对 `libstdc++.so`、`libgcc_s.so` 的动态依赖。在 glibc 2.35 环境实际运行 PDF 操作，并验证该环境可安装的兼容 Pandoc |
 
 静态链接统一 Windows 运行时配置。跨 C ABI 的数据类型、所有权和异常处理仍按 2.1 节执行。Linux 基线以最终产物的符号表和真实运行结果判定。 [Rust 静态 CRT 设置](https://doc.rust-lang.org/reference/linkage.html#r-link.crt.crt-static) · [MSVC 运行时选项](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library) · [vcpkg Windows 三元组](https://learn.microsoft.com/en-us/vcpkg/users/platforms/windows) · [GCC 静态运行时链接选项](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)
 
@@ -329,7 +329,7 @@ mdspdf/
 
 - **单文件交付**。在两个目标的净环境中，只复制 `mdspdf`，断网完成默认 PDF → Markdown、合并、拆分、加解密和内嵌图片提取。环境中无需独立安装 qpdf、Pandoc 和开发工具。验证应用目录只读、路径含空格和中文、多实例并发，以及 Linux 临时目录挂载 `noexec` 的场景。
 - **Pandoc 依赖与转换**。在同一净环境中，缺少 Pandoc 时请求 PDF → DOCX，检查退出码 8、`dependency_missing`、安装指引和空产物清单。用旧版本验证 `dependency_incompatible`。按指引安装兼容版本后，确认新会话可发现 Pandoc，断网用本地图片和模板重试成功，再验证 Markdown、DOCX、HTML 间的受支持转换和 `doctor` 状态。
-- **CRT 和异常边界**。Windows 验证静态 CRT、净环境依赖及 qpdf 缓冲区的分配与释放。Windows 和 Linux 均在实际 C ABI 封装路径中注入可控的 C++ 异常，确认 Rust 收到错误、产物未提交，随后的 qpdf 调用仍可成功。Linux 再验证 glibc 2.28 和静态 C++ 运行时。
+- **CRT 和异常边界**。Windows 验证静态 CRT、净环境依赖及 qpdf 缓冲区的分配与释放。Windows 和 Linux 均在实际 C ABI 封装路径中注入可控的 C++ 异常，确认 Rust 收到错误、产物未提交，随后的 qpdf 调用仍可成功。Linux 再验证 glibc 2.35 和静态 C++ 运行时。
 - **进程超时与清理**。在两个目标上分别让内置工作进程和 Pandoc 超时，验证任务进程及测试子进程被终止，返回 6，临时产物被清理，已有目标文件内容保持完整。用 SIGINT 和 Ctrl+C 验证取消返回 130，其他并发任务可继续完成。
 - **路由和兼容**。逐项核对判定表和转换矩阵，覆盖显式子命令优先、两个格式参数强制转换、多 PDF 合并、混合输入、`--`、后缀冲突和未知格式。验证摘要和选页短写法。`DOCX → PDF` 返回 2 和 `unsupported_format`，建议数组为空，且无需探测 Pandoc。qpdf 检查入口与同版本 CLI 对照。Pandoc 高级入口与系统 Pandoc 对照标准流、退出码、相对资源、模板和图片，并验证缺失文件、过滤器及 PDF 输出参数的诊断。
 - **拆分**。12 页样本默认拆成 12 份。传入 `--every 5` 时，依次产出包含第 1–5 页、第 6–10 页和第 11–12 页的三个 PDF。`--every 0` 返回 2。

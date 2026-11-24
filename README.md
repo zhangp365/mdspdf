@@ -18,7 +18,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 cargo build --locked --release -p mdspdf-cli
 ```
 
-Windows 的脚本会初始化 Visual Studio 环境，全部原生库使用 `/MT`，Rust 使用静态 CRT。Linux 发行构建须在 glibc 2.28 环境完成，不能用较新宿主构建后声称兼容；容器验证入口为 `xtask/ci-linux.sh`，镜像固定在 CI 配置中。
+Windows 的脚本会初始化 Visual Studio 环境，全部原生库使用 `/MT`，Rust 使用静态 CRT。Linux 发行构建须在 glibc 2.35 环境完成，不能用较新宿主构建后声称兼容；容器验证入口为 `xtask/ci-linux.sh`，镜像固定在 CI 配置中。
 
 运行 PDF 操作无需安装 qpdf。Markdown 转 DOCX 需要系统 `PATH` 中的 Pandoc 3.10+；安装地址：[Pandoc 官方安装指南](https://pandoc.org/installing.html)。
 

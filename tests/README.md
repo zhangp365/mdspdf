@@ -53,7 +53,7 @@ Windows 采集命令
 python xtask/baseline.py target/pdf-baseline/inputs --binary target/release/mdspdf.exe --output target/pdf-baseline/windows-with-word
 ```
 
-Linux 采集命令。使用项目的 glibc 2.28 容器构建时，将二进制路径换成 `target/linux/release/mdspdf`。
+Linux 采集命令。使用项目的 glibc 2.35 容器构建时，将二进制路径换成 `target/linux/release/mdspdf`。
 
 ```text
 python xtask/baseline.py target/pdf-baseline/inputs --binary target/release/mdspdf --output target/pdf-baseline/linux-with-word
