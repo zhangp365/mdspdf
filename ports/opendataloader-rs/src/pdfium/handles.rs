@@ -2,29 +2,24 @@ use super::{PdfiumError, ffi};
 use std::{
     ffi::c_void,
     ptr::NonNull,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, Once},
 };
 
 static PDFIUM: Mutex<()> = Mutex::new(());
+static PDFIUM_INIT: Once = Once::new();
 
-// 锁覆盖初始化、全部句柄的生命周期与销毁；不会并行进入 PDFium。
 pub(super) struct LibrarySession {
     _guard: MutexGuard<'static, ()>,
 }
 
 impl LibrarySession {
-    pub fn new() -> Self {
+    pub fn acquire() -> Self {
         let guard = PDFIUM.lock().unwrap_or_else(|error| error.into_inner());
-        // SAFETY: 全局锁保证没有其他活动的 PDFium 会话。
-        unsafe { ffi::FPDF_InitLibrary() };
+        PDFIUM_INIT.call_once(|| {
+            // SAFETY: 全局互斥锁与 Once 保证进程生命周期内仅初始化 PDFium 一次。
+            unsafe { ffi::FPDF_InitLibrary() };
+        });
         Self { _guard: guard }
-    }
-}
-
-impl Drop for LibrarySession {
-    fn drop(&mut self) {
-        // SAFETY: 所有文档必须先于其借用的会话销毁。
-        unsafe { ffi::FPDF_DestroyLibrary() };
     }
 }
 

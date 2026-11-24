@@ -10,7 +10,7 @@ import sys
 import tarfile
 import urllib.request
 
-from pdfium_native import install_pdfium
+from pdfium_native import check_windows_msvc_version, install_pdfium
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
@@ -40,6 +40,8 @@ def main():
     cache = ROOT / "target/downloads"
     cache.mkdir(parents=True, exist_ok=True)
     lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
+    if WINDOWS:
+        check_windows_msvc_version(lock["pdfium"]["targets"][TARGET]["minimum_msvc"])
     install_pdfium(ROOT, prefix, TARGET, lock["pdfium"])
     if args.only_pdfium:
         return

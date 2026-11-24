@@ -4,7 +4,6 @@ use std::ffi::{c_int, c_ulong, c_void};
 // 支持的两个 x64 ABI 下，FPDF_CALLCONV 与 extern "C" 一致。
 unsafe extern "C" {
     pub fn FPDF_InitLibrary();
-    pub fn FPDF_DestroyLibrary();
     pub fn FPDF_LoadMemDocument64(
         data: *const c_void,
         length: usize,

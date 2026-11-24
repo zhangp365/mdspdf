@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from check_binary import check_windows_archive
-from pdfium_native import extract_static
+from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
 
 
 class NativeChecks(unittest.TestCase):
@@ -36,6 +36,36 @@ class NativeChecks(unittest.TestCase):
                     tar.addfile(member, io.BytesIO())
                 with self.assertRaises(RuntimeError):
                     extract_static(archive, root / 'unpack')
+
+    def test_validates_windows_msvc_version(self):
+        self.assertEqual(
+            check_windows_msvc_version('14.44', env={'VCToolsVersion': '14.44.35207'}),
+            (14, 44),
+        )
+        self.assertEqual(
+            check_windows_msvc_version(
+                '14.44',
+                env={
+                    'VCToolsVersion': '14.37.32822',
+                    'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS': r'-C link-arg=/LIBPATH:D:\tools\MSVC\14.44.35207\lib\x64',
+                },
+            ),
+            (14, 44),
+        )
+        self.assertEqual(
+            check_windows_msvc_version('14.44', env={}, cl_output='Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35211 for x64'),
+            (14, 44),
+        )
+        with self.assertRaises(RuntimeError):
+            check_windows_msvc_version('14.44', env={'VCToolsVersion': '14.37.32822'}, cl_output='')
+        with self.assertRaises(RuntimeError):
+            check_windows_msvc_version('14.44', env={}, cl_output='')
+
+    def test_validates_required_pdfium_symbols(self):
+        nm_ok = 'FPDF_InitLibrary T 0 0\nFPDFText_CountChars T 0 0\n'
+        check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFText_CountChars'), nm_output=nm_ok)
+        with self.assertRaises(RuntimeError):
+            check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFPage_TransformAnnots'), nm_output=nm_ok)
 
 
 if __name__ == '__main__':

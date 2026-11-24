@@ -32,7 +32,7 @@ impl std::error::Error for PdfiumError {}
 
 /// 静态链接探针：验证内存加载、文字与填充色，不实现版面分析或 OCR 判定。
 pub fn probe(input: &[u8]) -> Result<ProbeReport, PdfiumError> {
-    let library = LibrarySession::new();
+    let library = LibrarySession::acquire();
     let document = Document::load(&library, input)?;
     // SAFETY: 文档持有会话锁，所有调用都在句柄的有效生命周期内。
     let count = unsafe { ffi::FPDF_GetPageCount(document.handle.as_ptr()) };
