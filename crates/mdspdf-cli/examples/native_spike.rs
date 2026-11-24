@@ -2,7 +2,9 @@
 use anyhow::{Result, ensure};
 use engine_qpdf::QpdfEngine;
 use mdspdf_core::{PageNumber, PdfEngine, PdfSource};
-use std::path::Path;
+#[cfg(feature = "pdfium-spike")]
+use opendataloader_rs::{model::PdfPrimitiveSource, pdfium::PdfiumExtractor};
+use std::{io::Write, path::Path};
 
 fn main() -> Result<()> {
     let path = std::env::args_os()
@@ -24,9 +26,16 @@ fn main() -> Result<()> {
         report["first_fill_rgba"] = serde_json::json!(probe.first_fill_rgba);
         report["render_checksum"] = probe.render_checksum.into();
     }
-    // 保持无 PDFium 的基线也可通过 -D warnings。
     report["qpdf_memory_bytes"] = memory.as_ref().len().into();
     ensure!(QpdfEngine.page_count(&path)? == pages);
+    report["qpdf_images"] = extract_image_checksums(source)?.into();
+    verify_exception_alternation(&path, memory.as_ref(), pages)?;
+    report["exception_alternation_passed"] = true.into();
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(())
+}
+
+fn extract_image_checksums(source: PdfSource<'_>) -> Result<Vec<serde_json::Value>> {
     let directory = tempfile::tempdir()?;
     let images = QpdfEngine.extract_images(
         source,
@@ -39,7 +48,7 @@ fn main() -> Result<()> {
             .as_array()
             .is_some_and(Vec::is_empty)
     );
-    let decoded = images["images"]
+    images["images"]
         .as_array()
         .unwrap()
         .iter()
@@ -48,12 +57,48 @@ fn main() -> Result<()> {
             let checksum = bytes.iter().fold(0_u64, |sum, &byte| {
                 sum.wrapping_mul(31).wrapping_add(u64::from(byte))
             });
-            Ok(serde_json::json!({"bytes":bytes.len(), "checksum":checksum, "format":image["format"]}))
+            Ok(serde_json::json!({
+                "bytes": bytes.len(),
+                "checksum": checksum,
+                "format": image["format"]
+            }))
         })
-        .collect::<Result<Vec<_>>>()?;
-    report["qpdf_images"] = decoded.into();
-    let invalid = tempfile::NamedTempFile::new()?;
-    ensure!(QpdfEngine.page_count(invalid.path()).is_err());
-    println!("{}", serde_json::to_string(&report)?);
+        .collect()
+}
+
+fn verify_exception_alternation(valid_path: &Path, valid_bytes: &[u8], pages: u32) -> Result<()> {
+    let mut bad_xref = tempfile::NamedTempFile::new()?;
+    bad_xref.write_all(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 99 0 R >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n")?;
+    bad_xref.flush()?;
+
+    let corrupted_stream = b"%PDF-1.7\n\
+1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n\
+4 0 obj\n<< /Filter /FlateDecode /Length 24 >>\nstream\n\x78\x9cINVALID_ZLIB_PAYLOAD!!\nendstream\nendobj\n\
+xref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000202 00000 n \n\
+trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n295\n%%EOF\n";
+
+    let mut bad_stream_file = tempfile::NamedTempFile::new()?;
+    bad_stream_file.write_all(corrupted_stream)?;
+    bad_stream_file.flush()?;
+
+    for _ in 0..3 {
+        ensure!(QpdfEngine.page_count(bad_xref.path()).is_err());
+        ensure!(
+            QpdfEngine
+                .decrypt_to_memory(PdfSource::from(bad_stream_file.path()))
+                .is_err()
+        );
+        #[cfg(feature = "pdfium-spike")]
+        {
+            ensure!(PdfiumExtractor.extract_path(bad_xref.path(), None).is_err());
+            let _ = PdfiumExtractor.extract_bytes(corrupted_stream, None);
+            let extracted = PdfiumExtractor.extract_bytes(valid_bytes, None)?;
+            ensure!(extracted.page_count == pages);
+        }
+        let _ = valid_bytes;
+        ensure!(QpdfEngine.page_count(valid_path)? == pages);
+    }
     Ok(())
 }

@@ -94,6 +94,7 @@ def main():
         before = run_probe(baseline, path)
         after = run_probe(linked, path)
         assert before["qpdf_pages"] == after["qpdf_pages"] == 1, (before, after)
+        assert before["exception_alternation_passed"] and after["exception_alternation_passed"], (before, after)
         assert after["pdfium"] and expected in after["text"], after
         assert after["first_fill_rgba"] == [0, 0, 0, 255], after
         assert before["qpdf_images"] == after["qpdf_images"], (before, after)
