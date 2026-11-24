@@ -1,0 +1,11 @@
+{
+  "binary": "/mnt/d/rust/mdspdf/target/linux/debug/deps/opendataloader_rs-26c6ced1c39b1903",
+  "bytes": 22643112,
+  "dependencies": [
+    "libm.so.6",
+    "libc.so.6",
+    "ld-linux-x86-64.so.2"
+  ],
+  "glibc_max": "2.35",
+  "passed": true
+}

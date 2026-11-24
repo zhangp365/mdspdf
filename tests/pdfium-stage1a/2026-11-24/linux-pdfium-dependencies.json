@@ -1,0 +1,11 @@
+{
+  "binary": "/mnt/d/rust/mdspdf/target/pdfium-stage1a/linux/qpdf-pdfium",
+  "bytes": 10592376,
+  "dependencies": [
+    "libm.so.6",
+    "libc.so.6",
+    "ld-linux-x86-64.so.2"
+  ],
+  "glibc_max": "2.35",
+  "passed": true
+}

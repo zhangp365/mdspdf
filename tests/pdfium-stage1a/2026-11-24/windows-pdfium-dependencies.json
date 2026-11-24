@@ -1,0 +1,16 @@
+{
+  "binary": "D:\\rust\\mdspdf\\target\\pdfium-stage1a\\windows\\qpdf-pdfium.exe",
+  "bytes": 6519296,
+  "dependencies": [
+    "bcryptprimitives.dll",
+    "kernel32.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "ntdll.dll",
+    "GDI32.dll",
+    "USER32.dll",
+    "ADVAPI32.dll",
+    "KERNEL32.dll"
+  ],
+  "crt": "MT_StaticRelease",
+  "passed": true
+}

@@ -1,0 +1,99 @@
+{
+  "passed": true,
+  "pdfium_version": "149.0.7809.0",
+  "baseline": {
+    "binary": "/mnt/d/rust/mdspdf/target/pdfium-stage1a/linux/qpdf-baseline",
+    "bytes": 5663648,
+    "dependencies": [
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ],
+    "glibc_max": "2.34",
+    "passed": true
+  },
+  "linked": {
+    "binary": "/mnt/d/rust/mdspdf/target/pdfium-stage1a/linux/qpdf-pdfium",
+    "bytes": 10592376,
+    "dependencies": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ],
+    "glibc_max": "2.35",
+    "passed": true
+  },
+  "standalone": {
+    "binary": "/mnt/d/rust/mdspdf/target/linux/debug/deps/opendataloader_rs-26c6ced1c39b1903",
+    "bytes": 22643112,
+    "dependencies": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-x86-64.so.2"
+    ],
+    "glibc_max": "2.35",
+    "passed": true
+  },
+  "size_delta_bytes": 4928728,
+  "cases": [
+    {
+      "input": "probe.pdf",
+      "baseline": {
+        "pdfium": false,
+        "qpdf_images": [],
+        "qpdf_memory_bytes": 714,
+        "qpdf_pages": 1
+      },
+      "linked": {
+        "characters": 26,
+        "first_fill_rgba": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "pdfium": true,
+        "qpdf_images": [],
+        "qpdf_memory_bytes": 714,
+        "qpdf_pages": 1,
+        "render_checksum": 1441613503357564738,
+        "text": "mdspdf probe readable text"
+      }
+    },
+    {
+      "input": "JPEG 中文路径.pdf",
+      "baseline": {
+        "pdfium": false,
+        "qpdf_images": [
+          {
+            "bytes": 768,
+            "checksum": 4960817965011009536,
+            "format": "raw"
+          }
+        ],
+        "qpdf_memory_bytes": 1788,
+        "qpdf_pages": 1
+      },
+      "linked": {
+        "characters": 23,
+        "first_fill_rgba": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "pdfium": true,
+        "qpdf_images": [
+          {
+            "bytes": 768,
+            "checksum": 4960817965011009536,
+            "format": "raw"
+          }
+        ],
+        "qpdf_memory_bytes": 1788,
+        "qpdf_pages": 1,
+        "render_checksum": 2419159972114954022,
+        "text": "mdspdf JPEG static link"
+      }
+    }
+  ]
+}

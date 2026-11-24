@@ -1,0 +1,113 @@
+{
+  "passed": true,
+  "pdfium_version": "149.0.7809.0",
+  "baseline": {
+    "binary": "D:\\rust\\mdspdf\\target\\pdfium-stage1a\\windows\\qpdf-baseline.exe",
+    "bytes": 2030080,
+    "dependencies": [
+      "bcryptprimitives.dll",
+      "kernel32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "ntdll.dll",
+      "ADVAPI32.dll",
+      "KERNEL32.dll"
+    ],
+    "crt": "MT_StaticRelease",
+    "passed": true
+  },
+  "linked": {
+    "binary": "D:\\rust\\mdspdf\\target\\pdfium-stage1a\\windows\\qpdf-pdfium.exe",
+    "bytes": 6519296,
+    "dependencies": [
+      "bcryptprimitives.dll",
+      "kernel32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "ntdll.dll",
+      "GDI32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll",
+      "KERNEL32.dll"
+    ],
+    "crt": "MT_StaticRelease",
+    "passed": true
+  },
+  "standalone": {
+    "binary": "D:\\rust\\mdspdf\\target\\debug\\deps\\opendataloader_rs-16502bedd7f8e3e2.exe",
+    "bytes": 5705216,
+    "dependencies": [
+      "GDI32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll",
+      "api-ms-win-core-synch-l1-2-0.dll",
+      "bcryptprimitives.dll",
+      "KERNEL32.dll",
+      "ntdll.dll",
+      "USERENV.dll"
+    ],
+    "crt": "MT_StaticRelease",
+    "passed": true
+  },
+  "size_delta_bytes": 4489216,
+  "cases": [
+    {
+      "input": "probe.pdf",
+      "baseline": {
+        "pdfium": false,
+        "qpdf_images": [],
+        "qpdf_memory_bytes": 714,
+        "qpdf_pages": 1
+      },
+      "linked": {
+        "characters": 26,
+        "first_fill_rgba": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "pdfium": true,
+        "qpdf_images": [],
+        "qpdf_memory_bytes": 714,
+        "qpdf_pages": 1,
+        "render_checksum": 18281681947767599186,
+        "text": "mdspdf probe readable text"
+      }
+    },
+    {
+      "input": "JPEG 中文路径.pdf",
+      "baseline": {
+        "pdfium": false,
+        "qpdf_images": [
+          {
+            "bytes": 768,
+            "checksum": 4960817965011009536,
+            "format": "raw"
+          }
+        ],
+        "qpdf_memory_bytes": 1788,
+        "qpdf_pages": 1
+      },
+      "linked": {
+        "characters": 23,
+        "first_fill_rgba": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "pdfium": true,
+        "qpdf_images": [
+          {
+            "bytes": 768,
+            "checksum": 4960817965011009536,
+            "format": "raw"
+          }
+        ],
+        "qpdf_memory_bytes": 1788,
+        "qpdf_pages": 1,
+        "render_checksum": 13237325856633818979,
+        "text": "mdspdf JPEG static link"
+      }
+    }
+  ]
+}
