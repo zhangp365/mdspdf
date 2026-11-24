@@ -79,10 +79,16 @@ def main() -> None:
         help="存放参考 .md 文件的目录",
     )
     parser.add_argument("--output", type=Path, required=True, help="比对结果目录，须为新目录")
+    parser.add_argument("--candidate", type=Path, help="Stage 0：另一引擎的 baseline 兼容目录；按 PDF SHA 比对全部样本")
+    parser.add_argument("--pandoc", default="pandoc", help="Stage 0 内容/表格结构解析使用的 Pandoc")
     args = parser.parse_args()
 
     try:
-        complete = compare(args.baseline, args.references, args.output)
+        if args.candidate:
+            from layout_metrics import compare_engines
+            complete = compare_engines(args.baseline, args.candidate, args.references, args.output, MANIFEST, args.pandoc)
+        else:
+            complete = compare(args.baseline, args.references, args.output)
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"比对失败：{exc}\n")
     if not complete:

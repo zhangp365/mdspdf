@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-24",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "host_architecture": "AMD64",
+  "sample_count": 45,
+  "page_count": 61,
+  "sample_manifest_sha256": "12062c790c9fa8fdc9dccd572f4eabe59f25a1e36dfd577e0d89a1968143ea0f",
+  "upstream_lock": {
+    "schema_version": 1,
+    "opendataloader": {
+      "repository": "https://github.com/opendataloader-project/opendataloader-pdf",
+      "version": "2.5.24",
+      "tag": "v2.5.24",
+      "commit": "3f3e6144cebb563732a5aee4432e98563390ef8d",
+      "cli_url": "https://github.com/opendataloader-project/opendataloader-pdf/releases/download/v2.5.24/opendataloader-pdf-cli-2.5.24.zip",
+      "cli_zip_sha256": "00fdecbd113af7d4e991ec06e6131df180bdfdc3ccf9e585c45fbdca67ca67c3",
+      "cli_jar_sha256": "48563faacf29518a5042dd7de981ba0758273c24556f374144d5cf89b3ce76f3",
+      "mode": "local-rules",
+      "hybrid": "off",
+      "reading_order": "xycut",
+      "table_method": "default",
+      "threads": 1
+    },
+    "verapdf_wcag_algorithms": {
+      "repository": "https://github.com/veraPDF/veraPDF-wcag-algs",
+      "version": "1.31.49",
+      "tag": "v1.31.49",
+      "commit": "70903a420135c9cb86c0cd56dfa20825c7835fbc"
+    },
+    "stage0": {
+      "sample_manifest": "tests/pdf-baseline.json",
+      "report": "docs/pdfium-layout-预研对照.md",
+      "archive": "tests/pdfium-stage0/2026-11-24"
+    }
+  },
+  "binary_sha256": "4676af21255be7fbf4e1cf8dc3dd31d462e96d6af535d494bd029ab055329262",
+  "jar_sha256": "48563faacf29518a5042dd7de981ba0758273c24556f374144d5cf89b3ce76f3",
+  "java_version": "openjdk version \"11.0.16.1\" 2022-08-12 LTS\r\nOpenJDK Runtime Environment Microsoft-40648 (build 11.0.16.1+1-LTS)\r\nOpenJDK 64-Bit Server VM Microsoft-40648 (build 11.0.16.1+1-LTS, mixed mode)\r\n",
+  "python_version": "3.12.14",
+  "git_head": "00ffb925defe4f1972f567a2644b132317280aa5",
+  "timing_method": "One cold CLI process per PDF, serial; wall time includes process/JVM startup and output. Not an in-process algorithm benchmark.",
+  "inspector_ocr_pages_are_one_based": true,
+  "java_ocr_signal": "not provided; null is not a negative OCR decision",
+  "previous_eight_markdown_byte_equal": {
+    "38-word-zh-market-notice": true,
+    "39-word-zh-contract-clauses": true,
+    "40-word-bilingual-references": true,
+    "41-word-zh-tax-form": true,
+    "42-word-zh-engineering-diagram": true,
+    "43-word-en-budget-columns": true,
+    "44-word-en-technical-manual": true,
+    "45-word-ko-research-table": true
+  },
+  "results": {
+    "inspector": {
+      "completed": 45,
+      "failed": [],
+      "total_wall_ms": 7122
+    },
+    "java": {
+      "completed": 45,
+      "failed": [],
+      "total_wall_ms": 71104
+    }
+  },
+  "dependency_commit_resolution": "veraPDF v1.31.49 annotated tag peeled with git ls-remote; resolved after collection"
+}

@@ -1,6 +1,6 @@
 # PDFium 与版面引擎移植方案（替代 `pdf-inspector`）
 
-> 状态：**Stage 1A 静态联编已双平台验收通过**（2026-11-24，见 [PDFium-Stage1A验收.md](PDFium-Stage1A验收.md)），静态单二进制技术路线已锁定，**无需启用动态库降级预案**。本文档为 Stage 0 及 Stage 1B–6 全面移植的详细执行方案。
+> 状态：**Stage 0 效果基线已完成存档，Stage 1A 静态联编已双平台验收通过**（2026-11-24，分别见 [Stage 0 预研对照](pdfium-layout-预研对照.md) 与 [PDFium-Stage1A验收.md](PDFium-Stage1A验收.md)）。静态单二进制技术路线已锁定，**无需启用动态库降级预案**。本文档保留已完成阶段的证据，并列出 Stage 1B–6 的详细执行方案。
 
 ---
 
@@ -12,7 +12,7 @@
 |---|---|
 | 1. PDFium 链接形态 | **静态链接单二进制**（Stage 1A 已实测通过，直接 C FFI，不引入 `pdfium-render`） |
 | 2. 引擎切换方式 | **直接切换**（不保留双引擎过渡开关；完成移植后直接替换 `TextExtractor` 并删除 `crates/engine-inspector`） |
-| 3. 表格输出策略 | **简单表输出标准 GFM 管道表；含合并单元格（`rowspan > 1` / `colspan > 1`）或多段块的复杂表降级输出精简内联 HTML `<table>`**（兼容 Pandoc `--from=gfm` 转 DOCX 保留合并格） |
+| 3. 表格输出策略 | **简单表输出标准 GFM 管道表；含合并单元格（`rowspan > 1` / `colspan > 1`）或多段块的复杂表输出精简内联 HTML `<table>`**；Stage 0 已证实当前 Pandoc GFM 读取不会透传 HTML 表，Stage 5 必须先补 HTML 表到 Pandoc AST 或等价桥接，再验收 DOCX 合并格 |
 | 4. 目录与隔离方式 | **主仓独立自包含子目录 `ports/opendataloader-rs/` + `UPSTREAM.toml` 追踪上游 Commit**，对 `mdspdf-core` 零反向依赖 |
 | 5. Linux 基线约束 | **`GLIBC <= 2.35`**（Ubuntu 22.04 基线，静态 `libstdc++` / `libgcc` / `libgcc_eh`） |
 
@@ -106,15 +106,31 @@ flowchart LR
 
 ## 4. 全阶段详细实施计划
 
-### Stage 0：前置效果基线存档（0.5–1 天，建议在 Stage 2 写大量版面代码前完成）
+### Stage 0：前置效果基线存档（已完成，2026-11-24）
 
 - **目标**：用同一批样本建立「现有 `pdf-inspector 1.26.1` vs 上游 `opendataloader-pdf`（纯 Java 规则模式，关闭 `--hybrid`）」的黄金对照基线，量化确认规则版面算法的真实收益上限，并作为 Stage 2–6 移植的自动比对靶标。
 - **实施步骤**：
-  1. 用当前 `mdspdf baseline` 跑完 `tests/pdf-baseline.json` 30 份公开样本 + 你手头的痛点 PDF（中文双栏、复杂合并表、知网/办公导出 PDF），结果存档至 `target/pdf-baseline/inspector-1.26.1/`；
-  2. 下载固定版本 `opendataloader-pdf-cli.jar`（与 `UPSTREAM.toml` 锁定同一 Commit），以 `--format markdown`（**不开启 `--hybrid`**）跑同一批 PDF，存档至 `target/pdf-baseline/odl-java-ref/`；
+  1. 用当前 `mdspdf baseline` 跑完 `tests/pdf-baseline.json` 的 **45 份 / 61 页**样本（原始 30 份 + 后补 7 份参考稿样本 + 已评审的 8 份 Word 痛点样本），结果存档至 `target/pdf-baseline/inspector-1.26.1/`；
+  2. 使用与 `UPSTREAM.toml` 同一 Commit 的官方 `opendataloader-pdf 2.5.24` CLI，导出 `markdown,json`（**显式 `--hybrid off`**）跑同一批 PDF，存档至 `target/pdf-baseline/odl-java-ref/`；
   3. 用 `xtask/compare_markdown.py` 结合人工抽检，按“文字完整率、多栏顺序、表格保真、中文空格、耗时”产出 `docs/pdfium-layout-预研对照.md`；
   4. 同步把痛点 PDF 中可脱敏/合成复现的典型版式提炼为 `zh_regression` 场景清单。
 - **验收标准**：明确产出对照报告；若某些极端痛点（如纯图片扫描表、复杂公式）连上游纯规则版也无解，在报告中标明能力边界，避免后续过度调参。
+
+#### Stage 0 完成备注
+
+**八份 Word 的人工总体结论以用户评审为准：OpenDataLoader 的效果远好于 Inspector。** 前次技术检查中列出的残留问题作为后续回归目标。
+
+| 要求 | 完成情况与证据 |
+|---|---|
+| 全量同源采集 | 两套引擎均 **45/45 成功、页数匹配**；PDF、8 份参考 MD、8 份参考 DOCX 均验 SHA；Java 新采集的 8 份 MD 与用户看过的试转输入 **8/8 逐字节一致** |
+| 固定版本与复现 | 新建 `ports/opendataloader-rs/UPSTREAM.toml`，锁定 ODL `v2.5.24 / 3f3e6144…`、veraPDF 算法 `1.31.49 / 70903a42…` 及 JAR/ZIP 摘要；新增 `xtask/stage0_baseline.py`，扩展 `compare_markdown.py --candidate`，保留原参考稿比对接口 |
+| 长期存档 | [tests/pdfium-stage0/2026-11-24](../tests/pdfium-stage0/2026-11-24/README.md)：完整 ZIP 共 **1,162 个成员**，含 90 份 MD、全部原始 JSON/日志/515 张 Java 图片、16 份既有 Word，以及 diff、参数控制和探针；有 ZIP/逐文件/旁车 SHA 校验，清理 `target` 不会丢失基线 |
+| 五维对照与人工抽检 | 已产出 [pdfium-layout-预研对照.md](pdfium-layout-预研对照.md)：覆盖文字、顺序、表格、中文空格、耗时；附 45 份机器观测、8 份补充源页抽检与 4 份阅读顺序锚点。字符覆盖不代替结构评分 |
+| 回归场景与边界 | 报告已提炼 **ZH-01–ZH-14** 合成回归场景，分配至 Stage 1B–5；记录扫描页、公式、无框表、字体映射、脚注和代码的规则模式边界；未提供的知网/私有 PDF 未冒记为已覆盖 |
+
+主要实证：31 号中文跨页展开由“右页在前”恢复为正确主序；45 号由 9 张乱序碎表变成 2 张顺序正确的按页表，30 行 / 150 个数据单元格完全一致。Java 默认规则仍有 10 号课程目录错序、13/14 无框表识别不足等反例，均与收益一起冻结。
+
+**下游前提修正**：真实 Pandoc 3.14 探针表明，内联 HTML 合并表经 `--from=gfm --to=docx` 后得到 **0 张表、文字被丢弃**；同表用 HTML reader 可保留合并格。故表格输出策略已补记 Stage 5 桥接前置要求。Stage 0 仅完成基线和验证，不代表 Stage 2–5 的算法或下游修复已经实现。
 
 ---
 
@@ -140,7 +156,7 @@ flowchart LR
      - 精确复现并改进 `mdspdf` 的 `needs_ocr` 与 `has_encoding_issues` 判定（确保纯扫描页、覆盖全页图片的伪文本页被准确标记为 `needs_ocr = true`，而正常图文混排页不被误判）。
   5. **异常与稳定性测试**：
      - 补测损坏内容流、无效字体、空页、超大坐标、含中文路径与 `qpdf` 异常路径交替运行。
-- **验收标准**：对上游 `samples/pdf/` 全部样本及 `tests/pdf-baseline.json` 30 份样本均可稳定抽出 `RawDocument` 零崩溃；单页抽取中位数耗时 <5ms；5 份已知扫描样本 100% 识别 `needs_ocr`。
+- **验收标准**：对上游 `samples/pdf/` 全部样本及 `tests/pdf-baseline.json` 45 份样本均可稳定抽出 `RawDocument` 零崩溃；单页抽取中位数耗时 <5ms；5 份已知扫描样本 100% 识别 `needs_ocr`。
 
 ---
 
@@ -237,7 +253,7 @@ flowchart LR
   4. **关键下游联动修补**：
      - **修补 `crates/mdspdf-cli/src/app/docx.rs` 的 `is_chinese()`**：目前仅遍历 `Event::Text`/`Event::Code` 而跳过 `Event::Html`，补上对 `Event::Html` 剥离标签后的字符统计，确保全页中文合并表也能正确命中 `builtin:zh` 模板；
      - **加固 `crates/mdspdf-cli/src/worker/text.rs` 的 `html_text()`**：补充带 `rowspan`/`colspan` 属性表格的纯文本降级单测，验证 `extract-text` 与 PDF→TXT 制表符/换行输出干净；
-     - **验证 PDF → DOCX 合并格透传**：确认 Pandoc `--from=gfm --to=docx` 将内联 HTML `<table>` 正确转为 Word OOXML `<w:gridSpan>` 与 `<w:vMerge>`。
+     - **补齐并验证 PDF → DOCX 合并格桥接**：Stage 0 已证实当前 GFM reader 会丢弃 HTML 表；先实现 HTML 表到 Pandoc AST 或等价的转换，再断言 DOCX 中存在正确的 `<w:gridSpan>` / `<w:vMerge>` 和逐格文字，并覆盖 `<br>` 的单元格换行。
 - **验收标准**：`cargo clippy --locked --workspace --all-targets -- -D warnings` 与 `cargo test --locked --workspace --features mdspdf-cli/test-hooks` 全部通过；仓库内零 `pdf-inspector` / `engine-inspector` 残留。
 
 ---

@@ -1,0 +1,50 @@
+{
+  "mode": "local-rules-control-cluster-html",
+  "hybrid": false,
+  "command": [
+    "java",
+    "-Dfile.encoding=UTF-8",
+    "-Xmx2g",
+    "-jar",
+    "D:\\rust\\mdspdf\\target\\tools\\opendataloader-2.5.24\\opendataloader-pdf-cli-2.5.24.jar",
+    "--format",
+    "markdown,json",
+    "--hybrid",
+    "off",
+    "--table-method",
+    "cluster",
+    "--markdown-with-html",
+    "--output-dir",
+    "D:\\rust\\mdspdf\\target\\pdf-baseline\\stage0-controls",
+    "D:\\rust\\mdspdf\\target\\pdf-baseline\\inputs\\13-research-office-table.pdf",
+    "D:\\rust\\mdspdf\\target\\pdf-baseline\\inputs\\14-holdings-dense-table.pdf",
+    "D:\\rust\\mdspdf\\target\\pdf-baseline\\inputs\\32-erosion-statistics-table.pdf",
+    "D:\\rust\\mdspdf\\target\\pdf-baseline\\inputs\\41-word-zh-tax-form.pdf"
+  ],
+  "results": {
+    "13-research-office-table": {
+      "table_count": 0,
+      "table_rows": 0,
+      "table_cells": 0,
+      "html_table_blocks": 0
+    },
+    "14-holdings-dense-table": {
+      "table_count": 0,
+      "table_rows": 0,
+      "table_cells": 0,
+      "html_table_blocks": 0
+    },
+    "32-erosion-statistics-table": {
+      "table_count": 0,
+      "table_rows": 0,
+      "table_cells": 0,
+      "html_table_blocks": 1
+    },
+    "41-word-zh-tax-form": {
+      "table_count": 0,
+      "table_rows": 0,
+      "table_cells": 0,
+      "html_table_blocks": 5
+    }
+  }
+}

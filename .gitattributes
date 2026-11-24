@@ -1,2 +1,4 @@
 *.sh text eol=lf
 *.pdf binary
+# 冻结基线按原字节保存，避免跨平台换行转换破坏 SHA-256。
+tests/pdfium-stage0/** -text whitespace=cr-at-eol

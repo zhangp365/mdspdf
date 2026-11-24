@@ -1,0 +1,28 @@
+# Stage 0 固定的 Java 效果基线；实现文件映射在 Stage 2–5 移植时逐项补充。
+schema_version = 1
+
+[opendataloader]
+repository = "https://github.com/opendataloader-project/opendataloader-pdf"
+version = "2.5.24"
+tag = "v2.5.24"
+commit = "3f3e6144cebb563732a5aee4432e98563390ef8d"
+cli_url = "https://github.com/opendataloader-project/opendataloader-pdf/releases/download/v2.5.24/opendataloader-pdf-cli-2.5.24.zip"
+cli_zip_sha256 = "00fdecbd113af7d4e991ec06e6131df180bdfdc3ccf9e585c45fbdca67ca67c3"
+cli_jar_sha256 = "48563faacf29518a5042dd7de981ba0758273c24556f374144d5cf89b3ce76f3"
+mode = "local-rules"
+hybrid = "off"
+reading_order = "xycut"
+table_method = "default"
+threads = 1
+
+[verapdf_wcag_algorithms]
+repository = "https://github.com/veraPDF/veraPDF-wcag-algs"
+version = "1.31.49"
+tag = "v1.31.49"
+commit = "70903a420135c9cb86c0cd56dfa20825c7835fbc"
+# 来自固定 CLI 内 META-INF/maven/org.verapdf/wcag-algorithms/pom.properties。
+
+[stage0]
+sample_manifest = "tests/pdf-baseline.json"
+report = "docs/pdfium-layout-预研对照.md"
+archive = "tests/pdfium-stage0/2026-11-24"

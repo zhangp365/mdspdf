@@ -1,0 +1,14 @@
+{
+  "gfm-table": {
+    "tables": 0,
+    "gridSpan": 0,
+    "vMerge": 0,
+    "text": ""
+  },
+  "html-table": {
+    "tables": 1,
+    "gridSpan": 2,
+    "vMerge": 2,
+    "text": "MERGED_HEADERROWSPAN_CELLCELL_B1CELL_B2CELL_C"
+  }
+}

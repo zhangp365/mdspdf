@@ -1,0 +1,785 @@
+{
+  "sources": {
+    "omnidocbench": {
+      "repo": "opendatalab/OmniDocBench",
+      "revision": "f5f559bddf50e36f7f9899d842d0006f13ce8afc"
+    },
+    "olmocr-bench": {
+      "repo": "allenai/olmOCR-bench",
+      "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711"
+    },
+    "extractbench": {
+      "repo": "llamaindex/ExtractBench",
+      "revision": "f9b910906cd7e73cc9eb5379a8d5d935c67b92c4"
+    },
+    "omnidocbench-demo": {
+      "repo": "opendatalab/OmniDocBench",
+      "revision": "337cc26965893db3ef53ddc119a6d6bb5bde096f",
+      "host": "github"
+    },
+    "readoc": {
+      "repo": "icip-cas/READoc",
+      "revision": "afa047715184ac319046ce0230a6109cd270e6fc",
+      "host": "github"
+    },
+    "docx-bench": {
+      "archives": {
+        "pdf.zip": {
+          "url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1",
+          "size": 808900734
+        },
+        "docx.zip": {
+          "url": "https://zenodo.org/api/records/22828089/files/docx.zip/content",
+          "size": 139829682
+        }
+      }
+    },
+    "office2pdf": {
+      "repo": "developer0hye/office2pdf",
+      "revision": "e02eee43b7b96c2666c0d2233c8d77b74d77b144",
+      "host": "github"
+    }
+  },
+  "samples": [
+    {
+      "id": "01-literature-notes",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_1884.pdf",
+      "sha256": "a0fb54764b0a8c6e80d8380ed6d5be2957597c7fea37f02b90a6d057c4e7f0ec",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查中文密集列表、编号与顺序。"
+    },
+    {
+      "id": "02-poetry-commentary",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_2002.pdf",
+      "sha256": "f9fc4cbaf73a84348e6cdd438c0fac1ba2cb2232bcef5cc3ce12f6bd8c34b9ab",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查长段落、引文和小标题。"
+    },
+    {
+      "id": "03-literature-slide",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaopptmerge_yanbaoPPT_3125.pdf",
+      "sha256": "a833750e86565ac4ffdf309d3a763d5df1e73c3f965c219670717af759238c13",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查横版讲义中的段落、编号和标点。"
+    },
+    {
+      "id": "04-research-disclosures",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/eastmoney_d0313ed730f58180b1f005a3607c2a77dc3672410e8f7ee1de3b814668da9bcb.pdf_5.pdf",
+      "sha256": "6087eb4abe741bd24a5e4a6ec36efd9092efd04e133627efd81a7bc8dc557a8b",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查报告声明行文、标题及页眉页脚。"
+    },
+    {
+      "id": "05-physics-notes",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_1669.pdf",
+      "sha256": "6d08f7ff9a60f9eb02c4c16704ea2a1cc80d0933b32791f69657bce60c627fe4",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查定义、括号、下标和编号条目的顺序。"
+    },
+    {
+      "id": "06-bilingual-grammar",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_1840.pdf",
+      "sha256": "6262eb7494915b85e9ebb09b10fff4be72ea5759f3d844165b8e29cbbbf672dc",
+      "pages": 1,
+      "category": "正文",
+      "language": "中英混排",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查英文字词间空格和中英两种标点。"
+    },
+    {
+      "id": "07-gazette-two-columns",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-63690689.pdf_134.pdf",
+      "sha256": "4d5d95b1cc3d8e3a44cf1e2921811f3d86d4441762e8db107a79a1b7502c8e26",
+      "pages": 1,
+      "category": "多栏",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查双栏通读顺序以及同栏小标题归属。"
+    },
+    {
+      "id": "08-profile-two-columns",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_9be04f6bcbe2c6afc83f0751eb05e361872f9673ccd4bec49cf844c66f34bff0.pdf_19.pdf",
+      "sha256": "a1eb1759ef31bdd71020270d12a44884a10c6c5571b496fa844cf228726e35f8",
+      "pages": 1,
+      "category": "多栏",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查人物特写中左侧照片、图注与右侧双栏正文。"
+    },
+    {
+      "id": "09-industry-two-columns",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_07331c0c18a9d47c7318a99860c8ccf95726fefa629d6e446677b30938f2f14f.pdf_18.pdf",
+      "sha256": "ae069de92a2f0f4b8bfab5c40f894299cc7708a1486471cf99a5df32a4291c9e",
+      "pages": 1,
+      "category": "多栏",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查带侧图和柱状图的双栏行业分析。"
+    },
+    {
+      "id": "10-catalog-two-columns",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/0145bc47f7ca5f8c5ff1a10481207670bcd3_page_11_pg1.pdf",
+      "sha256": "f63d49cad83f3641a3e1b9a19f0972ed86216d358677832ed86d8f0627108aaf",
+      "pages": 1,
+      "category": "多栏",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查课程目录的双栏顺序和课程标题配对。"
+    },
+    {
+      "id": "11-paper-two-columns",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/031a888e402c82517f213222ae97147dd7dc_page_1_pg1.pdf",
+      "sha256": "3085bc03ed3c4b24cc9d1399323a9e780c13b83fa46ea571f0a1e781f67f23a9",
+      "pages": 1,
+      "category": "多栏",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查通栏标题至双栏正文的过渡以及公式位置。"
+    },
+    {
+      "id": "12-statute-two-columns",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/01566a951fd40f8c1a4b8190cc3d0f93c393_page_9_pg1.pdf",
+      "sha256": "af1bbbf749953ad8499ac313b4d8c50d3e4344889e0378ed7e237dbc74867880",
+      "pages": 1,
+      "category": "多栏",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查双栏法条及子条款的先后次序。"
+    },
+    {
+      "id": "13-research-office-table",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/eastmoney_8b3e01e3cd92a034f45945887a5170602774a8480effda5bd791451578a93b7d.pdf_5.pdf",
+      "sha256": "98f10dc3645983412aafd0b5063d7e800e76dc0f2d7aeae413031bf99f805d1e",
+      "pages": 1,
+      "category": "表格",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查分组行、列名及同行联系方式的归属。"
+    },
+    {
+      "id": "14-holdings-dense-table",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaopptmerge_46f23989f000d2a83058955c99cdcc1220d6649f16db4f5719d356aa5ced01bc.pdf_7.pdf",
+      "sha256": "e8988ecd3d5e9aee722f96e196da2f0749c48e833d866cf818553c1919c3bf31",
+      "pages": 1,
+      "category": "表格",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查密集行中的股票代码、数值及百分比列。"
+    },
+    {
+      "id": "15-engineering-grid-table",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_enbook-zlib-o.O-15322190.pdf_138.pdf",
+      "sha256": "1915338bdccad35b0ce810a099a0ff00054fa19060fde6282fdef0b804937e68",
+      "pages": 1,
+      "category": "表格",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查有边框表格的列映射、小数及图表区分。"
+    },
+    {
+      "id": "16-budget-continued-table",
+      "source": "extractbench",
+      "path": "docs/short/budget_appendix_legis.pdf",
+      "sha256": "436b2659c1002cb2e7aac4cc9cf3b421d251fedc99082eafd20072e38aba3afe",
+      "pages": 2,
+      "category": "表格",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2
+      ],
+      "review": "检查第 1 页右下预算表与第 2 页左上的 Continued 续表。"
+    },
+    {
+      "id": "17-customs-continuation",
+      "source": "extractbench",
+      "path": "docs/short/cbp_7501_continuation_0001.pdf",
+      "sha256": "eb4418971b4ccdbea1a78e456c304f91f65f5cc4d372ab215d7516f6f155a62a",
+      "pages": 3,
+      "category": "表格",
+      "language": "英文",
+      "focus_pages": [
+        2,
+        3
+      ],
+      "review": "检查两张报关续页的列对应、跨页条目次序。"
+    },
+    {
+      "id": "18-price-list-continuation",
+      "source": "extractbench",
+      "path": "docs/short/viega_price_list_propress_2026.pdf",
+      "sha256": "6bff386dd9a9ae8c42b609288b9e75f39486b5a983b3b061eab82d983e87df72",
+      "pages": 5,
+      "category": "表格",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "review": "检查五页价目表中的重复表头、品类切换和料号顺序。"
+    },
+    {
+      "id": "19-commerce-slide-charts",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_yanbaoPPT_5846.pdf",
+      "sha256": "e6db94f251b20fb7b1f9c1d61077a97c0030adfdeaf7c8067c4ac33739d8b13f",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查横版商业幻灯片中的柱状图、示意图及各自图注。"
+    },
+    {
+      "id": "20-sports-slide-charts",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_7c46e933c6b7fa7ceab9503da9546f676d1175f4499cd8b1f90a58b1c33f4498.pdf_65.pdf",
+      "sha256": "115c096d215e1af2681b530af9d09cd997917f4b52d5113a907b3e75f6d40e97",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查两组横向条形图与旁注的归属。"
+    },
+    {
+      "id": "21-investment-data-graphics",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_b5cf8249bdf8eebf7625f4b0e39ad38d684d7797ac7bf1617452cd0565ca28a2.pdf_29.pdf",
+      "sha256": "c90cafefd1f0973ad53ebeedd6b407dfb02f2b4dcfd48abe9fad326057b1ab26",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查堆叠柱状图、环形图和上下正文的关联。"
+    },
+    {
+      "id": "22-company-profile-graphics",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_bfe5f11c4ad2e94d966ef6801dc992816f42c9150e2be42b008c95f59713e901.pdf_137.pdf",
+      "sha256": "df5e9e0d6c0952594534277b4cdaf01cfed6163557d2a814df53800ed56c780d",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查人物照片、雷达图和多块说明文字的归属。"
+    },
+    {
+      "id": "23-bank-report-chart-table",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/eastmoney_62b4149b1612ce28d20f26cd5c5b2e18f80b26fca6e4452e090376a2fe72eae3.pdf_0.pdf",
+      "sha256": "489fbf2d1da7af8253b9e893d8125fd5b4c83b823c690bb668431f5d7bece5bf",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查研报首页中折线图、表格和正文的位置关系。",
+      "markdown": {
+        "source": "omnidocbench-demo",
+        "path": "demo_data/omnidocbench_demo/mds/eastmoney_62b4149b1612ce28d20f26cd5c5b2e18f80b26fca6e4452e090376a2fe72eae3.pdf_0.md",
+        "sha256": "71192305652833069b33b015dcd658367f33296e66f20bca8fcd1877087e8179"
+      }
+    },
+    {
+      "id": "24-bank-value-diagrams",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_8072f7ea9b3083ff5e8f9bfbba591771e61115039c96fda1c8ea391a7570f098.pdf_5.pdf",
+      "sha256": "22e8b384eac925c53934e42af5463ce1a7508f352daa02bfe0a875186ab0647e",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "检查框架示意图、柱状图、折线图及对应图注。"
+    },
+    {
+      "id": "25-image-handwritten-chinese",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/notes_1ba14cb325bc448f7201b20502ecf2b5_103.pdf",
+      "sha256": "0c81eeca4115d0378c7809d630f8327959c5b41cb0b3e9b430baa772fc4e8792",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "无文字层的彩色手写笔记，检查 OCR 提示。"
+    },
+    {
+      "id": "26-image-textbook-chinese",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_250.pdf",
+      "sha256": "a99de6ee10d0957b4336f876a20dfb7353fd9ef20bd1f1da5866f1aef41af72d",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "无文字层的教材图像页，检查 OCR 提示。"
+    },
+    {
+      "id": "27-scan-handwritten-letter",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans/1.pdf",
+      "sha256": "c4f7da14c6d0f97576d6346996ede92d7a190f7c6cf5cd191ab4388fbd8d55f5",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "无文字层的历史手写书信，检查 OCR 提示。"
+    },
+    {
+      "id": "28-scan-archival-spread",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans/64.pdf",
+      "sha256": "a3cb5e9cbfb234562b5a1376be5a170eb31c31d095833bab3ea23f88ec54db80",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "无文字层的双页合扫，检查 OCR 提示。"
+    },
+    {
+      "id": "29-scan-formula-book",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans_math/3_pg199.pdf",
+      "sha256": "2c545ca9776b99f81101a4d159defa22b694d63a3c495a8ec9075502b2cea891",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "无文字层的旧数学书，检查含公式时的 OCR 提示。"
+    },
+    {
+      "id": "30-scan-with-ocr-layer",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans_math/4_pg98.pdf",
+      "sha256": "63d42b7ffee6dbceeff157b42fa82e0a17da0b54718006fb1bada470a40ea333",
+      "pages": 1,
+      "category": "扫描和图像页",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "带 OCR 文字层的泛黄旧书，抽查现有文字层的可用性。"
+    },
+    {
+      "id": "31-art-history-spread",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60599898.pdf_30.pdf",
+      "sha256": "3fd8d5e071283d0a2249c8b0ba1f6a0ca0a44d206c149e8b64fa9e36d2e8fb4b",
+      "pages": 1,
+      "category": "多栏",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "与参考稿核对书籍跨页展开的阅读顺序、正文和脚注。",
+      "markdown": {
+        "source": "omnidocbench-demo",
+        "path": "demo_data/omnidocbench_demo/mds/docstructbench_dianzishu_zhongwenzaixian-o.O-60599898.pdf_30.md",
+        "sha256": "1d8c58a0520337fec530503d860fd32e20e76923d29f0b785f3c29de9cc5085c"
+      }
+    },
+    {
+      "id": "32-erosion-statistics-table",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61520814.pdf_185.pdf",
+      "sha256": "b8b2757a0c12948c3a3c54b4b6742d4bd40fd47d50d2b0625d25d51780e9d49f",
+      "pages": 1,
+      "category": "表格",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "与参考稿核对合并表头及小数、百分比和面积单位。",
+      "markdown": {
+        "source": "omnidocbench-demo",
+        "path": "demo_data/omnidocbench_demo/mds/docstructbench_dianzishu_zhongwenzaixian-o.O-61520814.pdf_185.md",
+        "sha256": "86b61b9e8f92a490452347cd3ac88c2564fd584cf91a1c295a54ff4de13ffe8e"
+      }
+    },
+    {
+      "id": "33-plant-trial-report",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61522235.pdf_170.pdf",
+      "sha256": "ad2b0dae67b575f6b1494d9e525234121a1be5f4b3cbd6ed2e9ae50604b6182f",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "与参考稿核对双栏、照片图注以及试验数据表。",
+      "markdown": {
+        "source": "omnidocbench-demo",
+        "path": "demo_data/omnidocbench_demo/mds/docstructbench_dianzishu_zhongwenzaixian-o.O-61522235.pdf_170.md",
+        "sha256": "262798671e770533f0677c0ec6595dd8fd493b641e6c81dcd82c35e5a2283527"
+      }
+    },
+    {
+      "id": "34-poetry-analysis-slide",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaopptmerge_yanbaoPPT_145.pdf",
+      "sha256": "c217c2fab8bd11c5a67ce3fd8cc478b068601e127777c2030d36e92227c249d8",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "与参考稿核对横版幻灯片中的标题、引文、标点和正文。",
+      "markdown": {
+        "source": "omnidocbench-demo",
+        "path": "demo_data/omnidocbench_demo/mds/yanbaopptmerge_yanbaoPPT_145.md",
+        "sha256": "2929661fab9b2a7a633da564e295e412f56f9bf8e41dbbf3f5f0f7bd6ea6b015"
+      }
+    },
+    {
+      "id": "35-mongodb-readme",
+      "source": "readoc",
+      "path": "data/github/pdf/108110.pdf",
+      "sha256": "7e7f067aec908a6b616ad4eb4d261f515752db3ae456e59ee48f08daecc394f7",
+      "pages": 3,
+      "category": "正文",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2,
+        3
+      ],
+      "review": "与 README 源稿核对标题层级、项目符号、命令示例和分页后的顺序。",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/github/markdown/108110.md",
+        "sha256": "9e093a00983c083866b432edaa6dc23f8f8176ff5afdae992ff16ca9581cc318"
+      }
+    },
+    {
+      "id": "36-dune3d-readme",
+      "source": "readoc",
+      "path": "data/github/pdf/708492632.pdf",
+      "sha256": "d9039c47b9e8f6f9b99616a17a6437c11f42570e7064351d9d9c2824c8604fe3",
+      "pages": 3,
+      "category": "图文",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2,
+        3
+      ],
+      "review": "与 README 源稿核对标题、列表、图文及多页内容。",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/github/markdown/708492632.md",
+        "sha256": "e0d8c88e29f6862212605232e7bba0875eb03eeb96751e28ad98248fcde66c93"
+      }
+    },
+    {
+      "id": "37-ira-codes-paper",
+      "source": "readoc",
+      "path": "data/arxiv/pdf/0709.4466.pdf",
+      "sha256": "c774be909632fbe69fce319fdf94c696eace17da2ee3498a77d03a0f594ba32e",
+      "pages": 4,
+      "category": "多栏",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "review": "与论文参考稿核对双栏正文、公式和参考文献顺序。",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/arxiv/markdown/0709.4466.md",
+        "sha256": "2b07671585e82c94485fe896ac818cb05b5cea8fc1ba2dad529523709dfe6d3e"
+      }
+    },
+    {
+      "id": "38-word-zh-market-notice",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/04-0064.pdf",
+      "sha256": "f5058960a29fe8961fb7ec73ab4177fb62cb8df0f070de9dcc504078a45341c5",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对公告标题、连续段落、日期和段落首行缩进。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/04-0064.docx",
+        "sha256": "afc613ba03ccc64597f6d40eea1f1f0158afefbc71e6d5a454f4c80be4a3fab8",
+        "deflate_range": [
+          123095530,
+          123101817
+        ]
+      },
+      "deflate_range": [
+        285291510,
+        285526732
+      ]
+    },
+    {
+      "id": "39-word-zh-contract-clauses",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/07-0025.pdf",
+      "sha256": "a07b965085be7b0c18bbad4a1dfa8550da22e05ecfa1db351a747ebe45b11185",
+      "pages": 1,
+      "category": "正文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对合同主条款与子条款编号、段落顺序和日期留空。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/07-0025.docx",
+        "sha256": "0fa6a535c68103b5b267d838d8f6b51e45c02fad88605d2a6692abd137f63ef6",
+        "deflate_range": [
+          69018399,
+          69025957
+        ]
+      },
+      "deflate_range": [
+        146723820,
+        146893572
+      ]
+    },
+    {
+      "id": "40-word-bilingual-references",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/02-0044.pdf",
+      "sha256": "e0c53a8f6fb6c4575581377edb3a3b1c94617b51c07ce6f866a99f50c4b33475",
+      "pages": 1,
+      "category": "正文",
+      "language": "繁体中文与英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对繁体中文和英文参考文献分段、标点及条目顺序。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/02-0044.docx",
+        "sha256": "74f8342827ce062736524704a7d2a5243dff1bfdefdf1ebe7f740524e21107c6",
+        "deflate_range": [
+          47570689,
+          47579500
+        ]
+      },
+      "deflate_range": [
+        191939945,
+        192221379
+      ]
+    },
+    {
+      "id": "41-word-zh-tax-form",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/06-0014.pdf",
+      "sha256": "d0fbcd801fcd000d36a6f134602dddce0f3785552cee677ecf5fbde9313ad7d9",
+      "pages": 1,
+      "category": "表格",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对填表须知、表格合并单元格、数值字段与标签对应。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/06-0014.docx",
+        "sha256": "dd6d5bc13963204931afd0329943bd816654c1236461fa8aefa1950e6070ab20",
+        "deflate_range": [
+          72348760,
+          72367522
+        ]
+      },
+      "deflate_range": [
+        689697267,
+        689868210
+      ]
+    },
+    {
+      "id": "42-word-zh-engineering-diagram",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/10-0117.pdf",
+      "sha256": "4d81e70410401c987d671655d00eb14888cee8350e6adde43c28c5eedae274dc",
+      "pages": 1,
+      "category": "图文",
+      "language": "中文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对编号标题和技术说明，检查示意图与相邻正文的对应。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/10-0117.docx",
+        "sha256": "a3002d78127a52c1cf697db05771d752115982b81be2867849181a6c32eab654",
+        "deflate_range": [
+          30118062,
+          30155094
+        ]
+      },
+      "deflate_range": [
+        287692261,
+        287989087
+      ]
+    },
+    {
+      "id": "43-word-en-budget-columns",
+      "source": "docx-bench",
+      "archive": "pdf.zip",
+      "path": "pdf/05-0037.pdf",
+      "sha256": "759863badbcdf9cadf354805c6e13fb6408ec7076636c1a98c9eaeadc696ea01",
+      "pages": 1,
+      "category": "多栏",
+      "language": "英文",
+      "focus_pages": [
+        1
+      ],
+      "review": "核对预算报告双栏阅读顺序、栏内小标题和脚注。",
+      "docx": {
+        "source": "docx-bench",
+        "archive": "docx.zip",
+        "path": "docx/05-0037.docx",
+        "sha256": "05b5eaf3deaaef07b99dc2db127a15ce49306ab1fc62cd6c8504b9dd979456c9",
+        "deflate_range": [
+          84084228,
+          84106307
+        ]
+      },
+      "deflate_range": [
+        662432705,
+        662530407
+      ]
+    },
+    {
+      "id": "44-word-en-technical-manual",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/05_technical_manual_en.pdf",
+      "sha256": "4d3d40276d9ec443f97369cddd349804a759caf194fce9570e5ad405ed7ad95a",
+      "pages": 2,
+      "category": "正文",
+      "language": "英文",
+      "focus_pages": [
+        1,
+        2
+      ],
+      "review": "核对两页手册中的可编辑命令、代码块、分页和退出码表。",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/05_technical_manual_en.docx",
+        "sha256": "9c5044b323c7178a1b3767093669cab9bb65043d8e5d9bbf213f451114035cc7"
+      }
+    },
+    {
+      "id": "45-word-ko-research-table",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/10_research_report_ko.pdf",
+      "sha256": "ad7dd68d5c32970d04ce34082945dd0e6a437a5987448d0f0e380068418b83d6",
+      "pages": 2,
+      "category": "表格",
+      "language": "韩文",
+      "focus_pages": [
+        1,
+        2
+      ],
+      "review": "核对两页研究报告中的跨页表格、重复表头、百分比与来源注。",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/10_research_report_ko.docx",
+        "sha256": "ada71e75bd94548fc04a34c775c073c30d462256c3f5abd2cd7e7bccae5949d4"
+      }
+    }
+  ]
+}
