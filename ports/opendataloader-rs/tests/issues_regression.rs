@@ -368,6 +368,7 @@ fn issue676_uri_links_bind_exact_substring_via_pdfium() {
         .iter()
         .filter_map(|n| match n {
             LayoutNode::Paragraph(p) => Some(p),
+            LayoutNode::Heading(h) => Some(&h.paragraph),
             _ => None,
         })
         .flat_map(|p| p.lines.iter())

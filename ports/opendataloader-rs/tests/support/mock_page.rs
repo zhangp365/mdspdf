@@ -106,6 +106,7 @@ pub fn make_heading_node(
         id: None,
         page: PageIndex::from_zero_based(0),
         level: HeadingLevel::new(level).unwrap(),
+        semantic_level: None,
         paragraph: Paragraph::from_line(line),
     })
 }

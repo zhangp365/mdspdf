@@ -27,6 +27,8 @@ fn sorted_texts(nodes: Vec<LayoutNode>) -> Vec<String> {
             LayoutNode::TextLine(line) => Some(line.text()),
             LayoutNode::Paragraph(p) => Some(p.text()),
             LayoutNode::Heading(h) => Some(h.paragraph.text()),
+            LayoutNode::List(list) => Some(list.text()),
+            LayoutNode::Caption(c) => Some(c.paragraph.text()),
             LayoutNode::HeaderFooter(hf) => Some(match hf.kind {
                 HeaderFooterKind::Header => "HEADER".to_string(),
                 HeaderFooterKind::Footer => "FOOTER".to_string(),
@@ -765,10 +767,10 @@ fn parallel_analyze_document_preserves_page_order_and_determinism() {
                 600.0,
                 800.0,
                 vec![
-                    make_raw_span(&format!("Page{i}-Left1"), 50.0, 700.0, 250.0, 712.0, 12.0, 700.0),
-                    make_raw_span(&format!("Page{i}-Left2"), 50.0, 680.0, 250.0, 692.0, 12.0, 680.0),
-                    make_raw_span(&format!("Page{i}-Right1"), 320.0, 700.0, 520.0, 712.0, 12.0, 700.0),
-                    make_raw_span(&format!("Page{i}-Right2"), 320.0, 680.0, 520.0, 692.0, 12.0, 680.0),
+                    make_raw_span(&format!("Page{i}-Left1"), 50.0, 480.0, 250.0, 492.0, 12.0, 480.0),
+                    make_raw_span(&format!("Page{i}-Left2"), 50.0, 460.0, 250.0, 472.0, 12.0, 460.0),
+                    make_raw_span(&format!("Page{i}-Right1"), 320.0, 480.0, 520.0, 492.0, 12.0, 480.0),
+                    make_raw_span(&format!("Page{i}-Right2"), 320.0, 460.0, 520.0, 472.0, 12.0, 460.0),
                 ],
             )
         })

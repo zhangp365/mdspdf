@@ -282,6 +282,20 @@ impl BBox {
             0.0
         }
     }
+
+    pub fn contains_with_margin(self, other: Self, margin_x: f32, margin_y: f32) -> bool {
+        other.left.0 >= self.left.0 - margin_x
+            && other.right.0 <= self.right.0 + margin_x
+            && other.bottom.0 >= self.bottom.0 - margin_y
+            && other.top.0 <= self.top.0 + margin_y
+    }
+
+    pub fn is_close_to(self, other: Self, eps: f32) -> bool {
+        (self.left.0 - other.left.0).abs() <= eps
+            && (self.bottom.0 - other.bottom.0).abs() <= eps
+            && (self.right.0 - other.right.0).abs() <= eps
+            && (self.top.0 - other.top.0).abs() <= eps
+    }
 }
 
 pub trait Bounded {
@@ -619,6 +633,52 @@ pub enum HeaderFooterKind {
     Footer,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NumberingStyle {
+    Unordered,
+    Arabic,
+    RomanUpper,
+    RomanLower,
+    Roman,
+    AlphaUpper,
+    AlphaLower,
+    Alpha,
+    Korean,
+    CircledArabic,
+    Chinese,
+    Ordered,
+    Description,
+    #[default]
+    Unknown,
+}
+
+impl NumberingStyle {
+    pub const fn is_unordered(self) -> bool {
+        matches!(self, Self::Unordered)
+    }
+
+    pub const fn is_ordered(self) -> bool {
+        !matches!(self, Self::Unordered | Self::Description | Self::Unknown)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SemanticLevel {
+    DocTitle,
+    Subtitle,
+    Depth(usize),
+}
+
+impl SemanticLevel {
+    pub fn as_label(self) -> String {
+        match self {
+            Self::DocTitle => "Doctitle".to_string(),
+            Self::Subtitle => "Subtitle".to_string(),
+            Self::Depth(depth) => depth.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyledSpan {
     pub text: String,
@@ -922,6 +982,60 @@ impl TextLine {
         )
         .unwrap_or(Rgba::BLACK)
     }
+
+    pub fn symbol_start_x(&self, char_idx: usize) -> Option<f32> {
+        let mut offset = 0usize;
+        for span in &self.spans {
+            let len = span.char_len();
+            if char_idx < offset + len {
+                return span.symbol_start_x(char_idx - offset);
+            }
+            offset += len;
+        }
+        None
+    }
+
+    pub fn symbol_end_x(&self, char_idx: usize) -> Option<f32> {
+        let mut offset = 0usize;
+        for span in &self.spans {
+            let len = span.char_len();
+            if char_idx < offset + len {
+                return span.symbol_end_x(char_idx - offset);
+            }
+            offset += len;
+        }
+        None
+    }
+
+    pub fn is_monospace(&self) -> bool {
+        let mut mono = 0usize;
+        let mut total = 0usize;
+        for span in &self.spans {
+            if !span.is_whitespace_only() {
+                let len = span.char_len().max(1);
+                total += len;
+                if span.is_monospace {
+                    mono += len;
+                }
+            }
+        }
+        total > 0 && mono * 2 >= total
+    }
+
+    pub fn is_italic(&self) -> bool {
+        let mut italic = 0usize;
+        let mut total = 0usize;
+        for span in &self.spans {
+            if !span.is_whitespace_only() {
+                let len = span.char_len().max(1);
+                total += len;
+                if span.is_italic {
+                    italic += len;
+                }
+            }
+        }
+        total > 0 && italic * 2 >= total
+    }
 }
 
 impl Bounded for TextLine {
@@ -940,6 +1054,7 @@ pub struct Paragraph {
     pub has_start_line: bool,
     pub has_end_line: bool,
     pub is_hidden: bool,
+    pub level: Option<SemanticLevel>,
 }
 
 impl Paragraph {
@@ -956,6 +1071,7 @@ impl Paragraph {
             has_start_line: false,
             has_end_line: false,
             is_hidden,
+            level: None,
         }
     }
 
@@ -1061,6 +1177,67 @@ impl Paragraph {
         }
         sizes
     }
+
+    pub fn first_non_space_line(&self) -> Option<&TextLine> {
+        self.lines.iter().find(|line| !line.is_whitespace_only())
+    }
+
+    pub fn nth_non_space_line(&self, index: usize) -> Option<&TextLine> {
+        self.lines
+            .iter()
+            .filter(|line| !line.is_whitespace_only())
+            .nth(index)
+    }
+
+    pub fn is_space_only(&self) -> bool {
+        self.lines.is_empty() || self.lines.iter().all(TextLine::is_whitespace_only)
+    }
+
+    pub fn is_monospace(&self) -> bool {
+        let mut mono = 0usize;
+        let mut total = 0usize;
+        for line in &self.lines {
+            for span in &line.spans {
+                if !span.is_whitespace_only() {
+                    let len = span.char_len().max(1);
+                    total += len;
+                    if span.is_monospace {
+                        mono += len;
+                    }
+                }
+            }
+        }
+        total > 0 && mono * 2 >= total
+    }
+
+    pub fn is_italic(&self) -> bool {
+        let mut italic = 0usize;
+        let mut total = 0usize;
+        for line in &self.lines {
+            for span in &line.spans {
+                if !span.is_whitespace_only() {
+                    let len = span.char_len().max(1);
+                    total += len;
+                    if span.is_italic {
+                        italic += len;
+                    }
+                }
+            }
+        }
+        total > 0 && italic * 2 >= total
+    }
+
+    pub fn first_baseline(&self) -> Pt {
+        self.first_line().map_or(Pt::ZERO, |line| line.baseline)
+    }
+
+    pub fn last_baseline(&self) -> Pt {
+        self.last_line().map_or(Pt::ZERO, |line| line.baseline)
+    }
+
+    pub fn last_page(&self) -> PageIndex {
+        self.last_line().map_or(self.page, |line| line.page)
+    }
 }
 
 impl Bounded for Paragraph {
@@ -1074,10 +1251,228 @@ pub struct Heading {
     pub id: Option<NodeId>,
     pub page: PageIndex,
     pub level: HeadingLevel,
+    pub semantic_level: Option<SemanticLevel>,
     pub paragraph: Paragraph,
 }
 
+impl Heading {
+    pub fn from_paragraph(paragraph: Paragraph, level: HeadingLevel) -> Self {
+        let id = paragraph.id;
+        let page = paragraph.page;
+        Self {
+            id,
+            page,
+            level,
+            semantic_level: None,
+            paragraph,
+        }
+    }
+}
+
 impl Bounded for Heading {
+    fn bbox(&self) -> BBox {
+        self.paragraph.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListItem {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub lines: Vec<TextLine>,
+    pub label_length: usize,
+    pub contents: Vec<LayoutNode>,
+}
+
+impl ListItem {
+    pub fn from_line(line: TextLine) -> Self {
+        let page = line.page;
+        let bbox = line.bbox;
+        Self {
+            id: None,
+            page,
+            bbox,
+            lines: vec![line],
+            label_length: 0,
+            contents: Vec::new(),
+        }
+    }
+
+    pub fn from_lines(lines: Vec<TextLine>) -> Option<Self> {
+        let mut iter = lines.into_iter();
+        let first = iter.next()?;
+        let mut item = Self::from_line(first);
+        for line in iter {
+            item.push_line(line);
+        }
+        Some(item)
+    }
+
+    pub fn push_line(&mut self, line: TextLine) {
+        self.bbox = self.bbox.union(line.bbox);
+        self.lines.push(line);
+    }
+
+    pub fn push_lines(&mut self, lines: impl IntoIterator<Item = TextLine>) {
+        for line in lines {
+            self.push_line(line);
+        }
+    }
+
+    pub fn first_line(&self) -> Option<&TextLine> {
+        self.lines.first()
+    }
+
+    pub fn last_line(&self) -> Option<&TextLine> {
+        self.lines.last()
+    }
+
+    pub fn text(&self) -> String {
+        crate::layout::text_utils::join_lines_text(&self.lines)
+    }
+
+    pub fn label_text(&self) -> String {
+        self.text().chars().take(self.label_length).collect()
+    }
+
+    pub fn body_text(&self) -> String {
+        self.text().chars().skip(self.label_length).collect()
+    }
+
+    pub fn font_size(&self) -> FontSize {
+        self.as_paragraph()
+            .map_or(FontSize::new(0.0), |p| p.font_size())
+    }
+
+    pub fn as_paragraph(&self) -> Option<Paragraph> {
+        Paragraph::from_lines(self.lines.clone())
+    }
+}
+
+impl Bounded for ListItem {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListBlock {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub numbering_style: NumberingStyle,
+    pub common_prefix: Option<String>,
+    pub items: Vec<ListItem>,
+    pub level: Option<SemanticLevel>,
+    pub previous_list_id: Option<NodeId>,
+    pub next_list_id: Option<NodeId>,
+}
+
+impl ListBlock {
+    pub fn new(page: PageIndex, numbering_style: NumberingStyle) -> Self {
+        Self {
+            id: None,
+            page,
+            bbox: BBox::default(),
+            numbering_style,
+            common_prefix: None,
+            items: Vec::new(),
+            level: None,
+            previous_list_id: None,
+            next_list_id: None,
+        }
+    }
+
+    pub fn push_item(&mut self, item: ListItem) {
+        if self.items.is_empty() {
+            self.page = item.page;
+            self.bbox = item.bbox;
+        } else {
+            self.bbox = self.bbox.union(item.bbox);
+        }
+        self.items.push(item);
+    }
+
+    pub fn insert_item(&mut self, index: usize, item: ListItem) {
+        if self.items.is_empty() {
+            self.page = item.page;
+            self.bbox = item.bbox;
+        } else {
+            self.bbox = self.bbox.union(item.bbox);
+        }
+        self.items.insert(index, item);
+    }
+
+    pub fn extend_from(&mut self, other: Self) {
+        self.next_list_id = other.next_list_id;
+        for item in other.items {
+            self.push_item(item);
+        }
+    }
+
+    pub fn first_item(&self) -> Option<&ListItem> {
+        self.items.first()
+    }
+
+    pub fn last_item(&self) -> Option<&ListItem> {
+        self.items.last()
+    }
+
+    pub fn last_item_mut(&mut self) -> Option<&mut ListItem> {
+        self.items.last_mut()
+    }
+
+    pub fn font_size(&self) -> Option<FontSize> {
+        self.first_item().map(ListItem::font_size)
+    }
+
+    pub fn text(&self) -> String {
+        let mut parts = Vec::new();
+        for item in &self.items {
+            let own = item.text();
+            if !own.is_empty() {
+                parts.push(own);
+            }
+            for child in &item.contents {
+                let child_text = child.text();
+                if !child_text.is_empty() {
+                    parts.push(child_text);
+                }
+            }
+        }
+        parts.join("\n")
+    }
+}
+
+impl Bounded for ListBlock {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Caption {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub paragraph: Paragraph,
+    pub linked_content_id: Option<NodeId>,
+}
+
+impl Caption {
+    pub fn from_paragraph(paragraph: Paragraph, linked_content_id: Option<NodeId>) -> Self {
+        let id = paragraph.id;
+        let page = paragraph.page;
+        Self {
+            id,
+            page,
+            paragraph,
+            linked_content_id,
+        }
+    }
+}
+
+impl Bounded for Caption {
     fn bbox(&self) -> BBox {
         self.paragraph.bbox
     }
@@ -1130,17 +1525,67 @@ pub enum LayoutNode {
     TextLine(TextLine),
     Paragraph(Paragraph),
     Heading(Heading),
+    List(ListBlock),
+    Caption(Caption),
     HeaderFooter(HeaderFooter),
     LineArt(LineArtNode),
     Image(ImageNode),
 }
 
 impl LayoutNode {
+    pub fn id(&self) -> Option<NodeId> {
+        match self {
+            Self::TextLine(_) => None,
+            Self::Paragraph(para) => para.id,
+            Self::Heading(heading) => heading.id,
+            Self::List(list) => list.id,
+            Self::Caption(caption) => caption.id,
+            Self::HeaderFooter(hf) => hf.id,
+            Self::LineArt(art) => art.id,
+            Self::Image(img) => img.id,
+        }
+    }
+
+    pub fn set_id(&mut self, id: NodeId) {
+        match self {
+            Self::TextLine(_) => {}
+            Self::Paragraph(para) => para.id = Some(id),
+            Self::Heading(heading) => {
+                heading.id = Some(id);
+                heading.paragraph.id = Some(id);
+            }
+            Self::List(list) => list.id = Some(id),
+            Self::Caption(caption) => {
+                caption.id = Some(id);
+                caption.paragraph.id = Some(id);
+            }
+            Self::HeaderFooter(hf) => hf.id = Some(id),
+            Self::LineArt(art) => art.id = Some(id),
+            Self::Image(img) => img.id = Some(id),
+        }
+    }
+
+    pub fn level(&self) -> Option<SemanticLevel> {
+        match self {
+            Self::Paragraph(para) => para.level,
+            Self::Heading(heading) => heading.semantic_level,
+            Self::List(list) => list.level,
+            Self::Caption(caption) => caption.paragraph.level,
+            _ => None,
+        }
+    }
+
+    pub fn is_header_or_footer(&self) -> bool {
+        matches!(self, Self::HeaderFooter(_))
+    }
+
     pub fn page(&self) -> PageIndex {
         match self {
             Self::TextLine(line) => line.page,
             Self::Paragraph(para) => para.page,
             Self::Heading(heading) => heading.page,
+            Self::List(list) => list.page,
+            Self::Caption(caption) => caption.page,
             Self::HeaderFooter(hf) => hf.page,
             Self::LineArt(art) => art.page,
             Self::Image(img) => img.page,
@@ -1152,6 +1597,8 @@ impl LayoutNode {
             Self::TextLine(line) => Some(line.font_size),
             Self::Paragraph(para) => Some(para.font_size()),
             Self::Heading(heading) => Some(heading.paragraph.font_size()),
+            Self::List(list) => list.font_size(),
+            Self::Caption(caption) => Some(caption.paragraph.font_size()),
             Self::HeaderFooter(_) | Self::LineArt(_) | Self::Image(_) => None,
         }
     }
@@ -1161,6 +1608,8 @@ impl LayoutNode {
             Self::TextLine(line) => line.text(),
             Self::Paragraph(para) => para.text(),
             Self::Heading(heading) => heading.paragraph.text(),
+            Self::List(list) => list.text(),
+            Self::Caption(caption) => caption.paragraph.text(),
             Self::HeaderFooter(hf) => hf
                 .contents
                 .iter()
@@ -1179,6 +1628,8 @@ impl Bounded for LayoutNode {
             Self::TextLine(line) => line.bbox,
             Self::Paragraph(para) => para.bbox,
             Self::Heading(heading) => heading.paragraph.bbox,
+            Self::List(list) => list.bbox,
+            Self::Caption(caption) => caption.paragraph.bbox,
             Self::HeaderFooter(hf) => hf.bbox,
             Self::LineArt(art) => art.bbox,
             Self::Image(img) => img.image.bbox,
@@ -1191,6 +1642,7 @@ pub struct LayoutPage {
     pub index: PageIndex,
     pub media_box: BBox,
     pub nodes: Vec<LayoutNode>,
+    pub headers_footers: Vec<HeaderFooter>,
     pub stats: PageStats,
 }
 

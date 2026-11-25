@@ -1,8 +1,11 @@
 mod support;
 
 use opendataloader_rs::{
-    layout::{analyze_document, collect_page_text, line, paragraph},
-    model::{LayoutConfig, LayoutNode, PageIndex, Paragraph},
+    layout::{analyze_document, caption, collect_page_text, line, paragraph},
+    model::{
+        BBox, FontFlags, ImageBox, LayoutConfig, LayoutNode, NumberingStyle, PageIndex, Paragraph,
+        SemanticLevel,
+    },
 };
 use support::mock_page::{
     make_bold_span, make_raw_document, make_raw_page, make_raw_span, make_styled_span,
@@ -135,6 +138,159 @@ fn zh06_and_zh10_numeric_decimals_minus_and_leading_years_preserved() {
 
     let bold_heading_line = make_bold_span("第二章 实施细则", 50.0, 720.0, 160.0, 732.0, 12.0, 720.0);
     assert_eq!(bold_heading_line.font_weight, 700.0);
+}
+
+#[test]
+fn zh03_chinese_headers_footers_stripped_and_two_column_order_preserved() {
+    let build_page = |p: u32, left_body: &str, right_body: &str| {
+        make_raw_page(
+            p,
+            595.0,
+            842.0,
+            vec![
+                make_raw_span("中国农业科学", 240.0, 795.0, 355.0, 805.0, 9.0, 795.0),
+                make_raw_span(left_body, 50.0, 680.0, 280.0, 691.0, 10.5, 680.0),
+                make_raw_span("左栏延续讨论对照样本表现。", 50.0, 664.0, 280.0, 675.0, 10.5, 664.0),
+                make_raw_span(right_body, 315.0, 680.0, 545.0, 691.0, 10.5, 680.0),
+                make_raw_span("右栏延续给出方差分析表。", 315.0, 664.0, 545.0, 675.0, 10.5, 664.0),
+                make_raw_span(&format!("第 {} 页 共 2 页", p + 1), 255.0, 42.0, 340.0, 51.0, 9.0, 42.0),
+            ],
+        )
+    };
+    let doc_raw = make_raw_document(vec![
+        build_page(0, "第一页左栏正文说明试验区域。", "第一页右栏正文描述采样策略。"),
+        build_page(1, "第二页左栏正文分析测定结果。", "第二页右栏正文总结应用前景。"),
+    ]);
+    let body_only = analyze_document(&doc_raw, &LayoutConfig::default());
+    for page in &body_only.pages {
+        assert_eq!(page.headers_footers.len(), 2);
+        let text = collect_page_text(&page.nodes);
+        assert!(!text.contains("中国农业科学"));
+        assert!(!text.contains("共 2 页"));
+    }
+    let text0 = collect_page_text(&body_only.pages[0].nodes);
+    assert!(text0.find("左栏延续").unwrap() < text0.find("第一页右栏正文").unwrap());
+
+    let with_hf = analyze_document(
+        &doc_raw,
+        &LayoutConfig {
+            include_header_footer: true,
+            ..LayoutConfig::default()
+        },
+    );
+    assert!(with_hf.pages[0].nodes.iter().any(LayoutNode::is_header_or_footer));
+}
+
+#[test]
+fn zh04_chinese_multilevel_headings_and_nested_lists() {
+    let bold = |text: &str, x: f32, y: f32, size: f32| {
+        let mut span = make_raw_span(text, x, y, x + 220.0, y + size, size, y);
+        span.is_bold = true;
+        span.font_weight = Some(700);
+        span
+    };
+    let body = |text: &str, x: f32, y: f32| make_raw_span(text, x, y, x + 260.0, y + 10.5, 10.5, y);
+    let page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            bold("第一章 绪论", 72.0, 760.0, 16.0),
+            body("本章概述研究背景、核心问题与整体结构安排。", 72.0, 735.0),
+            bold("一、研究背景", 72.0, 705.0, 13.0),
+            body("近年来多栏中文版面解析需求持续增长。", 72.0, 682.0),
+            bold("（一）实验设计", 72.0, 652.0, 10.5),
+            body("实验选取多种来源样本进行系统对比评估。", 72.0, 630.0),
+            body("一、数据采集阶段的主要任务如下：", 72.0, 595.0),
+            body("（一）收集公开年度报告样本", 90.0, 578.0),
+            body("（二）整理双栏学术期刊样本", 90.0, 562.0),
+            body("二、结果评测阶段的核心指标如下：", 72.0, 540.0),
+            body("1、段落合并准确率统计", 90.0, 524.0),
+            body("2、多级列表还原完整度", 90.0, 508.0),
+        ],
+    );
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let headings: Vec<(u8, String)> = doc.pages[0]
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Heading(h) => Some((h.level.value(), h.paragraph.text())),
+            _ => None,
+        })
+        .collect();
+    assert!(headings.iter().any(|(lvl, t)| *lvl == 1 && t.contains("第一章 绪论")), "{headings:?}");
+    assert!(headings.iter().any(|(lvl, t)| *lvl == 2 && t.contains("一、研究背景")), "{headings:?}");
+    assert!(headings.iter().any(|(lvl, t)| *lvl == 3 && t.contains("（一）实验设计")), "{headings:?}");
+
+    let outer_list = doc.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::List(l) if l.text().contains("数据采集阶段") => Some(l),
+            _ => None,
+        })
+        .expect("missing outer Chinese list");
+    assert_eq!(outer_list.numbering_style, NumberingStyle::Chinese);
+    assert_eq!(outer_list.level, Some(SemanticLevel::Depth(1)));
+    assert_eq!(outer_list.items.len(), 2);
+    assert!(outer_list.items[0].contents.iter().any(|n| {
+        matches!(n, LayoutNode::List(inner) if inner.items.len() == 2 && inner.level == Some(SemanticLevel::Depth(2)))
+    }));
+    assert!(doc.pages[0].nodes.iter().any(|n| {
+        matches!(
+            n,
+            LayoutNode::List(l)
+                if l.numbering_style == NumberingStyle::Arabic
+                    && l.items.len() == 2
+                    && l.level == Some(SemanticLevel::Depth(3))
+        )
+    }));
+}
+
+#[test]
+fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
+    let mut code1 = make_raw_span("let total = compute(values);", 72.0, 700.0, 220.0, 710.0, 10.0, 700.0);
+    code1.font_name = "CourierNew".to_string();
+    code1.font_flags = FontFlags::from_raw(FontFlags::FIXED_PITCH);
+    let mut code2 = make_raw_span("println!(\"ok\");", 72.0, 686.0, 200.0, 696.0, 10.0, 686.0);
+    code2.font_name = "CourierNew".to_string();
+    code2.font_flags = FontFlags::from_raw(FontFlags::FIXED_PITCH);
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_raw_span("图中的曲线表明该参数保持稳定趋势。", 72.0, 760.0, 320.0, 771.0, 11.0, 760.0),
+            code1,
+            code2,
+            make_raw_span("图 1 实验流程示意图", 140.0, 420.0, 260.0, 431.0, 10.5, 420.0),
+        ],
+    );
+    page.images.push(ImageBox {
+        bbox: BBox::new(100.0, 440.0, 300.0, 560.0),
+        pixel_width: 400,
+        pixel_height: 240,
+        area_ratio: 0.05,
+        has_transparency: false,
+    });
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let nodes = &doc.pages[0].nodes;
+    let img_id = nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Image(img) => img.id,
+            _ => None,
+        })
+        .expect("missing image id");
+    assert!(nodes.iter().any(|n| matches!(n, LayoutNode::Paragraph(p) if p.is_monospace())));
+    assert!(nodes.iter().any(|n| matches!(
+        n,
+        LayoutNode::Caption(c) if c.paragraph.text().contains("图 1") && c.linked_content_id == Some(img_id)
+    )));
+    assert!(!nodes.iter().any(|n| matches!(n, LayoutNode::Caption(c) if c.paragraph.text().contains("图中的曲线"))));
+    let table_cap = Paragraph::from_line(make_text_line(0, "表 2 关键指标对比", 140.0, 568.0, 260.0, 579.0, 10.5, 568.0));
+    let table_prob = caption::table_caption_probability(&table_cap, PageIndex::from_zero_based(0), BBox::new(100.0, 440.0, 300.0, 560.0));
+    assert!(table_prob >= caption::CAPTION_PROBABILITY);
 }
 
 #[cfg(feature = "pdfium")]

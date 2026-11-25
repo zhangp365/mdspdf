@@ -1,5 +1,6 @@
 use crate::model::{
-    BBox, LayoutNode, Rgba, StyledSpan, TextAlignment, TextFormat, TextLine, is_pdf_whitespace,
+    BBox, LayoutNode, Paragraph, Rgba, StyledSpan, TextAlignment, TextFormat, TextLine,
+    is_pdf_whitespace,
 };
 
 pub const EPSILON: f32 = 1e-4;
@@ -754,8 +755,303 @@ pub fn is_upper_case_string(text: &str) -> bool {
 pub fn node_is_text_like(node: &LayoutNode) -> bool {
     matches!(
         node,
-        LayoutNode::TextLine(_) | LayoutNode::Paragraph(_) | LayoutNode::Heading(_)
+        LayoutNode::TextLine(_)
+            | LayoutNode::Paragraph(_)
+            | LayoutNode::Heading(_)
+            | LayoutNode::Caption(_)
     )
+}
+
+pub fn char_to_byte(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
+}
+
+pub fn char_slice(text: &str, start: usize, end: usize) -> &str {
+    let b0 = char_to_byte(text, start);
+    let b1 = char_to_byte(text, end.max(start));
+    &text[b0..b1]
+}
+
+pub fn char_slice_from(text: &str, start: usize) -> &str {
+    &text[char_to_byte(text, start)..]
+}
+
+pub fn common_start_char_len(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(ca, cb)| ca == cb)
+        .count()
+}
+
+pub fn common_end_char_len(a: &str, b: &str) -> usize {
+    a.chars()
+        .rev()
+        .zip(b.chars().rev())
+        .take_while(|(ca, cb)| ca == cb)
+        .count()
+}
+
+pub fn first_whitespace_char_index(text: &str) -> Option<usize> {
+    text.chars().position(is_pdf_whitespace)
+}
+
+pub fn is_bulleted_line_art_paragraph(para: &Paragraph) -> bool {
+    para.first_line()
+        .is_some_and(|line| line.connected_bullet.is_some())
+}
+
+pub fn is_bulleted_paragraph(para: &Paragraph) -> bool {
+    let Some(first) = para.first_line() else {
+        return false;
+    };
+    is_labeled_line(first)
+}
+
+pub fn bullet_label(para: &Paragraph) -> Option<String> {
+    let first = para.first_line()?;
+    let text = first.text();
+    text.chars().next().map(|ch| ch.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BulletLabelKind {
+    KoreanChapter,
+    KoreanArticle,
+    KoreanSection,
+    KoreanLawArticle,
+    KoreanJamo,
+    KoreanSyllable,
+    KoreanParenSyllable,
+    ParenDigits,
+    ArabicDot,
+    ArabicParen,
+    ArabicDunhao,
+    ChineseNumeralDunhao,
+    ChineseParenNumeral,
+    CircledOrSpecial,
+    RomanUpperDot,
+}
+
+pub fn bullet_label_kind(para: &Paragraph) -> Option<BulletLabelKind> {
+    let first = para.first_line()?;
+    let text = first.text();
+    classify_bullet_label_kind(&text)
+}
+
+fn classify_bullet_label_kind(text: &str) -> Option<BulletLabelKind> {
+    if let Some(rest) = text.strip_prefix('제') {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            let tail = &rest[digits..];
+            if tail.starts_with('장') {
+                return Some(BulletLabelKind::KoreanChapter);
+            }
+            if tail.starts_with('조') {
+                return Some(BulletLabelKind::KoreanArticle);
+            }
+            if tail.starts_with('절') {
+                return Some(BulletLabelKind::KoreanSection);
+            }
+        }
+    }
+    if let Some(rest) = text.strip_prefix("법.제") {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with('조') {
+            return Some(BulletLabelKind::KoreanLawArticle);
+        }
+    }
+    if is_parenthesized_digits(text) {
+        return Some(BulletLabelKind::ParenDigits);
+    }
+    if let Some(kind) = classify_arabic_or_chinese_label(text) {
+        return Some(kind);
+    }
+    classify_korean_or_symbol_label(text)
+}
+
+fn classify_arabic_or_chinese_label(text: &str) -> Option<BulletLabelKind> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && digits <= 3 {
+        let rest = &text[digits..];
+        if rest.starts_with(". ") || rest.starts_with(".\t") {
+            return Some(BulletLabelKind::ArabicDot);
+        }
+        if rest.starts_with(") ") || rest.starts_with(")\t") {
+            return Some(BulletLabelKind::ArabicParen);
+        }
+        if rest.starts_with('、') {
+            return Some(BulletLabelKind::ArabicDunhao);
+        }
+    }
+    if let Some(rest) = text.strip_prefix('（').or_else(|| text.strip_prefix('(')) {
+        let cn_bytes: usize = rest
+            .chars()
+            .take_while(|&c| CHINESE_NUMERAL_CHARS.contains(c))
+            .map(char::len_utf8)
+            .sum();
+        if cn_bytes > 0 && (rest[cn_bytes..].starts_with('）') || rest[cn_bytes..].starts_with(')'))
+        {
+            return Some(BulletLabelKind::ChineseParenNumeral);
+        }
+    }
+    let cn_bytes: usize = text
+        .chars()
+        .take_while(|&c| CHINESE_NUMERAL_CHARS.contains(c))
+        .map(char::len_utf8)
+        .sum();
+    if cn_bytes > 0 && text[cn_bytes..].starts_with('、') {
+        return Some(BulletLabelKind::ChineseNumeralDunhao);
+    }
+    None
+}
+
+fn classify_korean_or_symbol_label(text: &str) -> Option<BulletLabelKind> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    let second = chars.next();
+    if matches!(
+        first,
+        'ㄱ' | 'ㄴ' | 'ㄷ' | 'ㄹ' | 'ㅁ' | 'ㅂ' | 'ㅅ' | 'ㅇ' | 'ㅈ' | 'ㅊ' | 'ㅋ' | 'ㅌ' | 'ㅍ' | 'ㅎ'
+    ) && matches!(second, Some('.' | ')' | ']' | '>'))
+    {
+        return Some(BulletLabelKind::KoreanJamo);
+    }
+    if is_korean_syllable_marker(first)
+        && (matches!(second, Some(')' | ']' | '>'))
+            || (second == Some('.') && chars.next().is_some())
+            || (second == Some('-') && chars.next().is_some_and(|c| c.is_ascii_digit())))
+    {
+        return Some(BulletLabelKind::KoreanSyllable);
+    }
+    if matches!(first, '(' | '<' | '[' | '{')
+        && second.is_some_and(is_korean_syllable_marker)
+        && matches!(chars.next(), Some(')' | '>' | ']' | '}'))
+    {
+        return Some(BulletLabelKind::KoreanParenSyllable);
+    }
+    let code = first as u32;
+    if (0x2160..=0x216B).contains(&code)
+        || (0x2170..=0x217B).contains(&code)
+        || (0x2460..=0x24E9).contains(&code)
+        || (0x24F5..=0x24FE).contains(&code)
+        || (0x2776..=0x2793).contains(&code)
+        || (0x326E..=0x327B).contains(&code)
+        || (0xF081..=0xF08A).contains(&code)
+        || (0xF08C..=0xF095).contains(&code)
+    {
+        return Some(BulletLabelKind::CircledOrSpecial);
+    }
+    if text.starts_with("I.") {
+        return Some(BulletLabelKind::RomanUpperDot);
+    }
+    None
+}
+
+pub fn is_heading_numbering_prefix(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix('第') {
+        let num_bytes: usize = rest
+            .chars()
+            .take_while(|&c| c.is_ascii_digit() || CHINESE_NUMERAL_CHARS.contains(c))
+            .map(char::len_utf8)
+            .sum();
+        if num_bytes > 0 {
+            let tail = &rest[num_bytes..];
+            if tail.starts_with(['章', '节', '篇', '部', '条', '讲', '编']) {
+                return true;
+            }
+        }
+    }
+    if is_chinese_list_label(trimmed) {
+        return true;
+    }
+    if has_multilevel_numeric_prefix(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for kw in ["chapter ", "section ", "appendix ", "part "] {
+        if let Some(rest) = lower.strip_prefix(kw)
+            && rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_multilevel_numeric_prefix(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut idx = 0;
+    let mut segments = 0usize;
+    while idx < bytes.len() {
+        let start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx == start || idx - start > 3 {
+            return false;
+        }
+        segments += 1;
+        if idx < bytes.len() && bytes[idx] == b'.' {
+            idx += 1;
+            if idx == bytes.len() || bytes[idx].is_ascii_whitespace() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    segments >= 2 && idx < bytes.len() && bytes[idx].is_ascii_whitespace()
+}
+
+pub fn escape_markdown_list_item_prefix(text: &str, is_unordered: bool) -> String {
+    if !is_unordered {
+        return text.to_string();
+    }
+    let trimmed_start = text.trim_start();
+    let leading_len = text.len() - trimmed_start.len();
+    let prefix = &text[..leading_len];
+    if let Some(escaped) = escape_commonmark_block_marker(trimmed_start) {
+        format!("{prefix}{escaped}")
+    } else {
+        text.to_string()
+    }
+}
+
+fn escape_commonmark_block_marker(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let hashes = text.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &text[hashes..];
+        if rest.is_empty() || rest.starts_with([' ', '\t']) {
+            return Some(format!("\\{text}"));
+        }
+    }
+    let first = text.as_bytes()[0];
+    if matches!(first, b'-' | b'+' | b'*') {
+        let rest = &text[1..];
+        if rest.is_empty() || rest.starts_with([' ', '\t']) {
+            return Some(format!("\\{text}"));
+        }
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) && digits < text.len() {
+        let delim = text.as_bytes()[digits];
+        if matches!(delim, b'.' | b')') {
+            let rest = &text[digits + 1..];
+            if rest.is_empty() || rest.starts_with([' ', '\t']) {
+                return Some(format!("{}\\{}", &text[..digits], &text[digits..]));
+            }
+        }
+    }
+    None
 }
 
 pub fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {

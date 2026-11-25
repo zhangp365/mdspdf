@@ -24,7 +24,7 @@ impl PdfBuilder {
             ("F4", "Courier"),
         ] {
             let id = builder.add_raw_object(format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>"
+                "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>"
             ));
             builder.base_fonts.push((key.to_string(), id));
         }
@@ -222,6 +222,16 @@ impl PageSpec {
         self
     }
 
+    pub fn text_runs(mut self, x: f32, y: f32, size: f32, runs: &[(&str, &str)]) -> Self {
+        let _ = write!(self.content, "BT {x} {y} Td ");
+        for &(font, text) in runs {
+            let escaped = escape_pdf_literal(text);
+            let _ = write!(self.content, "/{font} {size} Tf ({escaped}) Tj ");
+        }
+        self.content.push_str("ET\n");
+        self
+    }
+
     pub fn word_spaced_text(
         mut self,
         font: &str,
@@ -345,6 +355,7 @@ fn escape_pdf_literal(text: &str) -> String {
             '\\' => escaped.push_str("\\\\"),
             '(' => escaped.push_str("\\("),
             ')' => escaped.push_str("\\)"),
+            '\u{2022}' => escaped.push_str("\\225"),
             _ => escaped.push(ch),
         }
     }

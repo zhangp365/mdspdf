@@ -1,0 +1,738 @@
+use super::caption;
+use super::text_utils::{
+    BulletLabelKind, are_close, are_close_eps, bullet_label, bullet_label_kind,
+    is_bulleted_line_art_paragraph, is_bulleted_paragraph, is_heading_numbering_prefix,
+    is_upper_case_string,
+};
+use crate::model::{
+    BBox, Heading, HeadingLevel, LayoutNode, ListBlock, NodeId, NumberingStyle, Paragraph,
+    SemanticLevel,
+};
+use std::collections::{BTreeMap, HashMap};
+
+pub const HEADING_PROBABILITY: f32 = 0.75;
+const BULLETED_HEADING_PROBABILITY: f32 = 0.1;
+const NUMBERED_HEADING_BONUS: f32 = 0.25;
+const HEADING_SIZE_FACTOR: f32 = 1.5;
+const HEADING_PROBABILITY_PARAMS: [f32; 10] = [0.3, 0.0291, 0.15, 0.27, 0.1, 0.25, 0.2, 0.5, 0.05, 0.1];
+const SAME_FONT_PARAMS: [f32; 7] = [0.55, 0.15, 0.55, 0.4, 0.5, 0.15, 0.1];
+const DIFF_FONT_PARAMS: [f32; 7] = [0.46, 0.1, 0.4, 0.23, 0.35, 0.1, 0.1];
+const FAR_FROM_NEIGHBOR_BOOST: f32 = 0.2;
+const WEIGHT_EPS: f32 = 0.05;
+const DIFF_FONT_EPS: f32 = 0.08;
+const LEVEL_X_GAP_MULTIPLIER: f32 = 0.3;
+
+#[derive(Clone, Debug)]
+pub struct ModeWeightStatistics {
+    score_min: f64,
+    score_max: f64,
+    mode_min: f64,
+    mode_max: f64,
+    counts: HashMap<u64, u64>,
+    sorted: Vec<(f64, u64)>,
+    higher_scores: Vec<f64>,
+    initialized: bool,
+}
+
+impl ModeWeightStatistics {
+    pub fn new(score_min: f64, score_max: f64, mode_min: f64, mode_max: f64) -> Self {
+        Self {
+            score_min,
+            score_max,
+            mode_min,
+            mode_max,
+            counts: HashMap::new(),
+            sorted: Vec::new(),
+            higher_scores: Vec::new(),
+            initialized: false,
+        }
+    }
+
+    pub fn add_score(&mut self, score: f64) {
+        let key = normalize_f64(score).to_bits();
+        *self.counts.entry(key).or_insert(0) += 1;
+        self.initialized = false;
+    }
+
+    pub fn sort_by_frequency(&mut self) {
+        self.sorted = self
+            .counts
+            .iter()
+            .map(|(&bits, &count)| (f64::from_bits(bits), count))
+            .collect();
+        self.sorted.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| a.0.total_cmp(&b.0))
+        });
+    }
+
+    pub fn mode(&self) -> f64 {
+        for &(value, _) in &self.sorted {
+            if value >= self.mode_min && value <= self.mode_max {
+                return value;
+            }
+        }
+        0.0
+    }
+
+    pub fn boost(&mut self, score: f64) -> f64 {
+        if !self.initialized {
+            self.sort_by_frequency();
+            let mode = self.mode();
+            self.higher_scores = self
+                .sorted
+                .iter()
+                .map(|&(value, _)| value)
+                .filter(|&s| s > mode && s >= self.score_min && s <= self.score_max)
+                .collect();
+            self.higher_scores.sort_by(f64::total_cmp);
+            self.initialized = true;
+        }
+        let n = self.higher_scores.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let normalized = normalize_f64(score);
+        for (i, &val) in self.higher_scores.iter().enumerate() {
+            if val.to_bits() == normalized.to_bits() {
+                return (i + 1) as f64 / n as f64;
+            }
+        }
+        0.0
+    }
+}
+
+fn normalize_f64(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextNodeStatisticsConfig {
+    pub font_size_dominant_min: f64,
+    pub font_size_dominant_max: f64,
+    pub font_size_heading_min: f64,
+    pub font_size_heading_max: f64,
+    pub font_size_rarity_boost: f64,
+    pub font_weight_dominant_min: f64,
+    pub font_weight_dominant_max: f64,
+    pub font_weight_heading_min: f64,
+    pub font_weight_heading_max: f64,
+    pub font_weight_rarity_boost: f64,
+}
+
+impl Default for TextNodeStatisticsConfig {
+    fn default() -> Self {
+        Self {
+            font_size_dominant_min: 10.0,
+            font_size_dominant_max: 13.0,
+            font_size_heading_min: 10.0,
+            font_size_heading_max: 32.0,
+            font_size_rarity_boost: 0.5,
+            font_weight_dominant_min: 395.0,
+            font_weight_dominant_max: 405.0,
+            font_weight_heading_min: 400.0,
+            font_weight_heading_max: 900.0,
+            font_weight_rarity_boost: 0.3,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextNodeStatistics {
+    font_size_stats: ModeWeightStatistics,
+    font_weight_stats: ModeWeightStatistics,
+    config: TextNodeStatisticsConfig,
+}
+
+impl Default for TextNodeStatistics {
+    fn default() -> Self {
+        Self::new(TextNodeStatisticsConfig::default())
+    }
+}
+
+impl TextNodeStatistics {
+    pub fn new(config: TextNodeStatisticsConfig) -> Self {
+        let font_size_stats = ModeWeightStatistics::new(
+            config.font_size_heading_min,
+            config.font_size_heading_max,
+            config.font_size_dominant_min,
+            config.font_size_dominant_max,
+        );
+        let font_weight_stats = ModeWeightStatistics::new(
+            config.font_weight_heading_min,
+            config.font_weight_heading_max,
+            config.font_weight_dominant_min,
+            config.font_weight_dominant_max,
+        );
+        Self {
+            font_size_stats,
+            font_weight_stats,
+            config,
+        }
+    }
+
+    pub fn add_metrics(&mut self, font_size: f64, font_weight: f64) {
+        self.font_size_stats.add_score(font_size);
+        self.font_weight_stats.add_score(font_weight);
+    }
+
+    pub fn add_paragraph(&mut self, para: &Paragraph) {
+        self.add_metrics(f64::from(para.font_size().0), f64::from(para.font_weight()));
+    }
+
+    pub fn font_size_rarity_boost(&mut self, font_size: f64) -> f64 {
+        self.font_size_stats.boost(font_size) * self.config.font_size_rarity_boost
+    }
+
+    pub fn font_weight_rarity_boost(&mut self, font_weight: f64) -> f64 {
+        self.font_weight_stats.boost(font_weight) * self.config.font_weight_rarity_boost
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CandidateSource {
+    Paragraph(usize),
+    Heading(usize),
+    ListFirstItem(usize),
+}
+
+struct HeadingCandidate {
+    source: CandidateSource,
+    paragraph: Paragraph,
+    is_heading: bool,
+}
+
+pub fn process_headings(contents: &mut Vec<LayoutNode>, is_table_cell: bool) {
+    let mut stats = TextNodeStatistics::default();
+    let mut candidates = collect_candidates(contents, &mut stats);
+    if is_table_cell && candidates.len() < 2 {
+        return;
+    }
+    let mut promote_paragraphs = Vec::new();
+    let mut disassemble_lists = Vec::new();
+    for idx in 0..candidates.len() {
+        if candidates[idx].is_heading {
+            continue;
+        }
+        let prev = idx.checked_sub(1).map(|i| (&candidates[i].paragraph, candidates[i].is_heading));
+        let next = (idx + 1 < candidates.len()).then(|| &candidates[idx + 1].paragraph);
+        let para = &candidates[idx].paragraph;
+        if is_caption_like_paragraph(para) {
+            continue;
+        }
+        let mut prob = heading_probability(para, prev, next);
+        prob += stats.font_size_rarity_boost(f64::from(para.font_size().0)) as f32;
+        prob += stats.font_weight_rarity_boost(f64::from(para.font_weight())) as f32;
+        if is_bulleted_paragraph(para) {
+            prob += BULLETED_HEADING_PROBABILITY;
+        }
+        if should_add_numbered_heading_bonus(para) {
+            prob += NUMBERED_HEADING_BONUS;
+        }
+        if prob > HEADING_PROBABILITY {
+            candidates[idx].is_heading = true;
+            match candidates[idx].source {
+                CandidateSource::Paragraph(content_idx) => promote_paragraphs.push(content_idx),
+                CandidateSource::ListFirstItem(content_idx) => disassemble_lists.push(content_idx),
+                CandidateSource::Heading(_) => {}
+            }
+        }
+    }
+    apply_heading_promotions(contents, &promote_paragraphs, &disassemble_lists);
+}
+
+fn collect_candidates(
+    contents: &[LayoutNode],
+    stats: &mut TextNodeStatistics,
+) -> Vec<HeadingCandidate> {
+    let mut candidates = Vec::new();
+    for (idx, node) in contents.iter().enumerate() {
+        match node {
+            LayoutNode::Paragraph(para) if !para.is_space_only() => {
+                stats.add_paragraph(para);
+                candidates.push(HeadingCandidate {
+                    source: CandidateSource::Paragraph(idx),
+                    paragraph: para.clone(),
+                    is_heading: false,
+                });
+            }
+            LayoutNode::Heading(heading) if !heading.paragraph.is_space_only() => {
+                stats.add_paragraph(&heading.paragraph);
+                candidates.push(HeadingCandidate {
+                    source: CandidateSource::Heading(idx),
+                    paragraph: heading.paragraph.clone(),
+                    is_heading: true,
+                });
+            }
+            LayoutNode::List(list) => {
+                if let Some(first) = list.first_item().and_then(|item| item.as_paragraph()) {
+                    stats.add_paragraph(&first);
+                    candidates.push(HeadingCandidate {
+                        source: CandidateSource::ListFirstItem(idx),
+                        paragraph: first,
+                        is_heading: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    candidates
+}
+
+fn is_caption_like_paragraph(para: &Paragraph) -> bool {
+    caption::caption_content_probability(para, false) > 0.0
+        || caption::caption_content_probability(para, true) > 0.0
+}
+
+fn should_add_numbered_heading_bonus(para: &Paragraph) -> bool {
+    if para.lines.len() > 2 {
+        return false;
+    }
+    let text = para.text();
+    let trimmed = text.trim();
+    if trimmed.chars().count() > 45 || trimmed.ends_with(['。', '.', '；', ';']) {
+        return false;
+    }
+    is_heading_numbering_prefix(trimmed)
+}
+
+fn apply_heading_promotions(
+    contents: &mut Vec<LayoutNode>,
+    promote_paragraphs: &[usize],
+    disassemble_lists: &[usize],
+) {
+    let mut promote_mask = vec![false; contents.len()];
+    for &idx in promote_paragraphs {
+        promote_mask[idx] = true;
+    }
+    let mut disassemble_mask = vec![false; contents.len()];
+    for &idx in disassemble_lists {
+        if let LayoutNode::List(list) = &contents[idx]
+            && !is_not_headings(list)
+        {
+            disassemble_mask[idx] = true;
+        }
+    }
+    let old = std::mem::take(contents);
+    for (idx, node) in old.into_iter().enumerate() {
+        if promote_mask[idx]
+            && let LayoutNode::Paragraph(para) = node
+        {
+            contents.push(LayoutNode::Heading(Heading::from_paragraph(
+                para,
+                HeadingLevel::new(1).unwrap(),
+            )));
+            continue;
+        }
+        if disassemble_mask[idx]
+            && let LayoutNode::List(list) = node
+        {
+            disassemble_list_into_headings(list, contents);
+            continue;
+        }
+        contents.push(node);
+    }
+}
+
+fn is_not_headings(list: &ListBlock) -> bool {
+    if list.items.is_empty() {
+        return true;
+    }
+    for item in &list.items[..list.items.len() - 1] {
+        if item.contents.is_empty() {
+            return true;
+        }
+        if item
+            .contents
+            .iter()
+            .all(|child| matches!(child, LayoutNode::LineArt(_)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn disassemble_list_into_headings(list: ListBlock, out: &mut Vec<LayoutNode>) {
+    for item in list.items {
+        if let Some(para) = item.as_paragraph() {
+            out.push(LayoutNode::Heading(Heading::from_paragraph(
+                para,
+                HeadingLevel::new(1).unwrap(),
+            )));
+        }
+        out.extend(item.contents);
+    }
+}
+
+pub fn heading_probability(
+    node: &Paragraph,
+    prev: Option<(&Paragraph, bool)>,
+    next: Option<&Paragraph>,
+) -> f32 {
+    let prob = match prev {
+        Some((_, true)) => {
+            if next.is_none() {
+                return 0.0;
+            }
+            neighbor_heading_probability(node, next, true)
+        }
+        Some((prev_para, false)) => neighbor_heading_probability(node, Some(prev_para), false)
+            .min(neighbor_heading_probability(node, next, true)),
+        None => neighbor_heading_probability(node, None, false)
+            .min(neighbor_heading_probability(node, next, true)),
+    };
+    let lines_factor = lines_number_heading_probability(node);
+    (prob * lines_factor).clamp(0.0, 1.0)
+}
+
+fn neighbor_heading_probability(
+    node: &Paragraph,
+    neighbor: Option<&Paragraph>,
+    is_next: bool,
+) -> f32 {
+    let Some(other) = neighbor else {
+        return 1.0;
+    };
+    if is_next && node.bbox.top.0 < other.bbox.top.0 {
+        return 0.0;
+    }
+    let same_font = !node.font_name().is_empty() && node.font_name() == other.font_name();
+    let (params, font_eps) = if same_font {
+        (&SAME_FONT_PARAMS, WEIGHT_EPS)
+    } else {
+        (&DIFF_FONT_PARAMS, DIFF_FONT_EPS)
+    };
+    let mut prob = compare_font_metrics(node, other, params, WEIGHT_EPS, font_eps);
+    if node.fill_color() != other.fill_color() {
+        prob += HEADING_PROBABILITY_PARAMS[4];
+    }
+    let node_upper = is_upper_case_string(&node.text());
+    let other_upper = is_upper_case_string(&other.text());
+    if node_upper && !other_upper {
+        prob += HEADING_PROBABILITY_PARAMS[5];
+    } else if !node_upper && other_upper {
+        prob -= HEADING_PROBABILITY_PARAMS[6];
+    }
+    if node.bbox.vertical_gap(other.bbox) >= node.bbox.height().0 * 0.5 {
+        prob += FAR_FROM_NEIGHBOR_BOOST;
+    }
+    prob
+}
+
+fn compare_font_metrics(
+    node: &Paragraph,
+    other: &Paragraph,
+    params: &[f32; 7],
+    weight_eps: f32,
+    font_eps: f32,
+) -> f32 {
+    let mut prob = 0.0;
+    let w1 = node.font_weight();
+    let w2 = other.font_weight();
+    if w1 > w2 + weight_eps {
+        prob += params[0];
+    } else if w2 > w1 + weight_eps {
+        prob -= params[1];
+    }
+    let s1 = node.font_size().0;
+    let s2 = other.font_size().0;
+    let m1 = node.max_font_size().0;
+    let m2 = other.max_font_size().0;
+    if s1 > m2 + font_eps {
+        prob += params[2];
+    } else if s2 > m1 + font_eps {
+        prob -= params[3];
+    } else if s1 > s2 + font_eps {
+        prob += params[4];
+    } else if s2 > s1 + font_eps {
+        prob -= params[5];
+    }
+    if s1 > HEADING_SIZE_FACTOR * s2 + font_eps {
+        prob += params[6];
+    }
+    prob
+}
+
+fn lines_number_heading_probability(node: &Paragraph) -> f32 {
+    let extra = node.lines.len().saturating_sub(1) as f32;
+    (1.0 - HEADING_PROBABILITY_PARAMS[1] * extra * extra).max(0.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct HeadingStyleKey {
+    neg_max_font_size: i64,
+    neg_font_weight: i64,
+}
+
+impl HeadingStyleKey {
+    fn from_heading(heading: &Heading) -> Self {
+        let max_size = (f64::from(heading.paragraph.max_font_size().0) * 100.0).round() as i64;
+        let weight = (f64::from(heading.paragraph.font_weight()) * 100.0).round() as i64;
+        Self {
+            neg_max_font_size: -max_size,
+            neg_font_weight: -weight,
+        }
+    }
+}
+
+pub fn detect_headings_levels(pages: &mut [Vec<LayoutNode>]) {
+    let mut style_ranks: BTreeMap<HeadingStyleKey, u8> = BTreeMap::new();
+    for page in pages.iter() {
+        collect_heading_styles(page, &mut style_ranks);
+    }
+    let mut rank = 1u8;
+    for value in style_ranks.values_mut() {
+        *value = rank.min(6);
+        rank = rank.saturating_add(1);
+    }
+    for page in pages.iter_mut() {
+        apply_heading_levels(page, &style_ranks);
+    }
+}
+
+pub fn detect_headings_levels_slice(headings: &mut [Heading]) {
+    let mut style_ranks: BTreeMap<HeadingStyleKey, u8> = BTreeMap::new();
+    for heading in headings.iter() {
+        style_ranks.entry(HeadingStyleKey::from_heading(heading)).or_insert(1);
+    }
+    let mut rank = 1u8;
+    for value in style_ranks.values_mut() {
+        *value = rank.min(6);
+        rank = rank.saturating_add(1);
+    }
+    for heading in headings.iter_mut() {
+        let level = style_ranks[&HeadingStyleKey::from_heading(heading)];
+        heading.level = HeadingLevel::new(level).unwrap();
+    }
+}
+
+fn collect_heading_styles(nodes: &[LayoutNode], ranks: &mut BTreeMap<HeadingStyleKey, u8>) {
+    for node in nodes {
+        match node {
+            LayoutNode::Heading(heading) => {
+                ranks.entry(HeadingStyleKey::from_heading(heading)).or_insert(1);
+            }
+            LayoutNode::List(list) => {
+                for item in &list.items {
+                    collect_heading_styles(&item.contents, ranks);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_heading_levels(nodes: &mut [LayoutNode], ranks: &BTreeMap<HeadingStyleKey, u8>) {
+    for node in nodes {
+        match node {
+            LayoutNode::Heading(heading) => {
+                if let Some(&level) = ranks.get(&HeadingStyleKey::from_heading(heading)) {
+                    heading.level = HeadingLevel::new(level).unwrap();
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    apply_heading_levels(&mut item.contents, ranks);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LevelInfo {
+    List {
+        left: f32,
+        right: f32,
+        max_font_size: f32,
+        numbering_style: NumberingStyle,
+        common_prefix: Option<String>,
+    },
+    TextBullet {
+        left: f32,
+        right: f32,
+        max_font_size: f32,
+        label: Option<String>,
+        label_kind: Option<BulletLabelKind>,
+    },
+    LineArtBullet {
+        max_font_size: f32,
+        bullet: BBox,
+    },
+}
+
+impl LevelInfo {
+    fn from_list(list: &ListBlock) -> Option<Self> {
+        let first_item = list.first_item()?;
+        let first_line = first_item.first_line()?;
+        Some(Self::List {
+            left: first_line.bbox.left.0,
+            right: list.bbox.right.0,
+            max_font_size: first_item.font_size().0,
+            numbering_style: list.numbering_style,
+            common_prefix: list.common_prefix.clone(),
+        })
+    }
+
+    fn from_paragraph(para: &Paragraph) -> Option<Self> {
+        if !is_bulleted_paragraph(para) {
+            return None;
+        }
+        let first_line = para.first_line()?;
+        if is_bulleted_line_art_paragraph(para) {
+            return Some(Self::LineArtBullet {
+                max_font_size: para.max_font_size().0,
+                bullet: first_line.connected_bullet?,
+            });
+        }
+        Some(Self::TextBullet {
+            left: first_line.bbox.left.0,
+            right: para.bbox.right.0,
+            max_font_size: para.max_font_size().0,
+            label: bullet_label(para),
+            label_kind: bullet_label_kind(para),
+        })
+    }
+
+    fn bounds(&self) -> (f32, f32, f32) {
+        match self {
+            Self::List { left, right, max_font_size, .. }
+            | Self::TextBullet { left, right, max_font_size, .. } => {
+                (*left, *right, *max_font_size * LEVEL_X_GAP_MULTIPLIER)
+            }
+            Self::LineArtBullet { max_font_size, .. } => {
+                (0.0, 0.0, *max_font_size * LEVEL_X_GAP_MULTIPLIER)
+            }
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        let check_bbox = match (self, other) {
+            (
+                Self::List { numbering_style: s1, common_prefix: p1, .. },
+                Self::List { numbering_style: s2, common_prefix: p2, .. },
+            ) => s1 == s2 && p1 == p2,
+            (
+                Self::TextBullet { label: l1, label_kind: k1, .. },
+                Self::TextBullet { label: l2, label_kind: k2, .. },
+            ) => {
+                if k1.is_some() && k1 == k2 {
+                    if *k1 == Some(BulletLabelKind::KoreanChapter) {
+                        return true;
+                    }
+                    true
+                } else {
+                    l1.is_some() && l1 == l2
+                }
+            }
+            (Self::LineArtBullet { bullet: b1, .. }, Self::LineArtBullet { bullet: b2, .. }) => {
+                are_close(b1.width().0, b2.width().0) && are_close(b1.height().0, b2.height().0)
+            }
+            _ => false,
+        };
+        if !check_bbox {
+            return false;
+        }
+        let (l1, r1, g1) = self.bounds();
+        let (l2, r2, g2) = other.bounds();
+        if r1 < l2 || r2 < l1 {
+            return true;
+        }
+        let gap = g1.max(g2);
+        are_close_eps(l1, l2, gap) || are_close_eps(r1, r2, gap)
+    }
+}
+
+pub fn detect_levels(pages: &mut [Vec<LayoutNode>]) {
+    let mut doc_title_set = false;
+    let mut stack = Vec::new();
+    let mut list_levels: HashMap<NodeId, usize> = HashMap::new();
+    for page in pages.iter_mut() {
+        assign_levels_in_slice(page, &mut stack, &mut doc_title_set, &mut list_levels);
+    }
+}
+
+fn assign_levels_in_slice(
+    nodes: &mut [LayoutNode],
+    stack: &mut Vec<LevelInfo>,
+    doc_title_set: &mut bool,
+    list_levels: &mut HashMap<NodeId, usize>,
+) {
+    let base_depth = stack.len();
+    for node in nodes.iter_mut() {
+        if let LayoutNode::Heading(heading) = node {
+            if heading.level.value() == 1 && !*doc_title_set {
+                heading.semantic_level = Some(SemanticLevel::DocTitle);
+                *doc_title_set = true;
+            } else {
+                heading.semantic_level = Some(SemanticLevel::Subtitle);
+            }
+            continue;
+        }
+        let (preset_index, level_info) = match node {
+            LayoutNode::List(list) => {
+                let prev = list
+                    .previous_list_id
+                    .and_then(|id| list_levels.get(&id).copied())
+                    .and_then(|depth| depth.checked_sub(1));
+                let info = if prev.is_none() {
+                    LevelInfo::from_list(list)
+                } else {
+                    None
+                };
+                (prev, info)
+            }
+            LayoutNode::Paragraph(para) => (None, LevelInfo::from_paragraph(para)),
+            _ => (None, None),
+        };
+        let Some(depth) = resolve_level_depth(stack, base_depth, preset_index, level_info) else {
+            continue;
+        };
+        match node {
+            LayoutNode::List(list) => {
+                list.level = Some(SemanticLevel::Depth(depth));
+                if let Some(id) = list.id {
+                    list_levels.insert(id, depth);
+                }
+                for item in &mut list.items {
+                    assign_levels_in_slice(&mut item.contents, stack, doc_title_set, list_levels);
+                }
+            }
+            LayoutNode::Paragraph(para) => {
+                para.level = Some(SemanticLevel::Depth(depth));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve_level_depth(
+    stack: &mut Vec<LevelInfo>,
+    base_depth: usize,
+    preset_index: Option<usize>,
+    level_info: Option<LevelInfo>,
+) -> Option<usize> {
+    if preset_index.is_none() && level_info.is_none() {
+        return None;
+    }
+    let found = preset_index.or_else(|| {
+        let info = level_info.as_ref()?;
+        stack.iter().position(|existing| existing.matches(info))
+    });
+    match found {
+        None => {
+            stack.push(level_info?);
+            Some(stack.len())
+        }
+        Some(idx) => {
+            let keep = (idx + 1).max(base_depth);
+            if stack.len() > keep {
+                stack.truncate(keep);
+            }
+            Some(idx + 1)
+        }
+    }
+}

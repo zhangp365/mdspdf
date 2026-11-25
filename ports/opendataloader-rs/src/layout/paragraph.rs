@@ -265,6 +265,9 @@ fn are_left_aligned_blocks(
         _ => false,
     };
     if (check_style && !same_style)
+        || (!check_style
+            && prev.lines_len() == 1
+            && is_heading_above(prev.last_line(), next.first_line()))
         || !blocks_have_same_text_size(prev, next)
         || is_labeled_line(next.first_line())
     {
