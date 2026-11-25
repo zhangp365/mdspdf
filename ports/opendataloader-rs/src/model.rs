@@ -257,6 +257,41 @@ impl BBox {
         let (cx, cy) = other.center();
         self.contains_point(cx, cy)
     }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.right.0 >= other.left.0
+            && other.right.0 >= self.left.0
+            && self.top.0 >= other.bottom.0
+            && other.top.0 >= self.bottom.0
+    }
+
+    pub fn horizontal_overlap(self, other: Self) -> f32 {
+        (self.right.0.min(other.right.0) - self.left.0.max(other.left.0)).max(0.0)
+    }
+
+    pub fn are_horizontally_overlapping(self, other: Self) -> bool {
+        self.left.0 < other.right.0 && other.left.0 < self.right.0
+    }
+
+    pub fn vertical_gap(self, other: Self) -> f32 {
+        if self.bottom.0 > other.top.0 {
+            self.bottom.0 - other.top.0
+        } else if other.bottom.0 > self.top.0 {
+            other.bottom.0 - self.top.0
+        } else {
+            0.0
+        }
+    }
+}
+
+pub trait Bounded {
+    fn bbox(&self) -> BBox;
+}
+
+impl Bounded for BBox {
+    fn bbox(&self) -> BBox {
+        *self
+    }
 }
 
 fn sanitize_pair(a: f32, b: f32) -> (f32, f32) {
@@ -351,6 +386,43 @@ pub struct TextSpan {
     pub has_unicode_map_error: bool,
     pub is_generated: bool,
     pub char_count: usize,
+    pub symbol_ends: Vec<f32>,
+    pub followed_by_space: bool,
+}
+
+impl TextSpan {
+    pub fn effective_font_weight(&self) -> f32 {
+        match self.font_weight {
+            Some(weight) if weight > 0 => weight as f32,
+            _ if self.is_bold => 700.0,
+            _ => 400.0,
+        }
+    }
+
+    pub fn is_monospace(&self) -> bool {
+        if self.font_flags.is_fixed_pitch() {
+            return true;
+        }
+        let lower = self.font_name.to_ascii_lowercase();
+        [
+            "courier",
+            "mono",
+            "consolas",
+            "menlo",
+            "inconsolata",
+            "fira",
+            "sourcecode",
+            "jetbrains",
+        ]
+        .iter()
+        .any(|token| lower.contains(token))
+    }
+}
+
+impl Bounded for TextSpan {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -438,6 +510,7 @@ pub struct RawPage {
     pub texts: Vec<TextSpan>,
     pub lines: Vec<VectorLine>,
     pub rects: Vec<FilledRect>,
+    pub line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
     pub links: Vec<LinkAnnot>,
     pub stats: PageStats,
@@ -522,6 +595,683 @@ pub trait PdfPrimitiveSource {
         bytes: &[u8],
         pages: Option<&[PageIndex]>,
     ) -> Result<RawDocument, ExtractError>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextFormat {
+    #[default]
+    Normal,
+    Superscript,
+    Subscript,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextAlignment {
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeaderFooterKind {
+    Header,
+    Footer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledSpan {
+    pub text: String,
+    pub bbox: BBox,
+    pub baseline: Pt,
+    pub font_name: String,
+    pub font_size: FontSize,
+    pub font_weight: f32,
+    pub is_bold: bool,
+    pub is_italic: bool,
+    pub is_monospace: bool,
+    pub rotation: RotationDeg,
+    pub fill_color: Rgba,
+    pub format: TextFormat,
+    pub is_strikethrough: bool,
+    pub is_underlined: bool,
+    pub is_hidden: bool,
+    pub uri: Option<String>,
+    pub symbol_ends: Vec<f32>,
+    pub preceded_by_space: bool,
+    pub followed_by_space: bool,
+}
+
+impl StyledSpan {
+    pub fn from_raw(span: &TextSpan) -> Self {
+        let bbox = if !span.loose_bbox.is_empty() && span.rotation.0.to_radians().cos().abs() >= 0.7
+        {
+            BBox::new(
+                span.bbox.left.0,
+                span.loose_bbox.bottom.0.min(span.bbox.bottom.0),
+                span.bbox.right.0,
+                span.loose_bbox.top.0.max(span.bbox.top.0),
+            )
+        } else {
+            span.bbox
+        };
+        Self {
+            text: span.text.clone(),
+            bbox,
+            baseline: span.origin.1,
+            font_name: span.font_name.clone(),
+            font_size: span.font_size,
+            font_weight: span.effective_font_weight(),
+            is_bold: span.is_bold,
+            is_italic: span.is_italic,
+            is_monospace: span.is_monospace(),
+            rotation: span.rotation,
+            fill_color: span.fill_color,
+            format: TextFormat::Normal,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: false,
+            uri: None,
+            symbol_ends: span.symbol_ends.clone(),
+            preceded_by_space: false,
+            followed_by_space: span.followed_by_space,
+        }
+    }
+
+    pub fn space(left: f32, right: f32, template: &Self) -> Self {
+        let bbox = BBox::new(left, template.bbox.bottom.0, right, template.bbox.top.0);
+        Self {
+            text: " ".to_string(),
+            bbox,
+            baseline: template.baseline,
+            font_name: template.font_name.clone(),
+            font_size: template.font_size,
+            font_weight: template.font_weight,
+            is_bold: template.is_bold,
+            is_italic: template.is_italic,
+            is_monospace: template.is_monospace,
+            rotation: template.rotation,
+            fill_color: template.fill_color,
+            format: template.format,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: template.is_hidden,
+            uri: None,
+            symbol_ends: vec![bbox.left.0, bbox.right.0],
+            preceded_by_space: false,
+            followed_by_space: false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn is_whitespace_only(&self) -> bool {
+        self.text.chars().all(is_pdf_whitespace)
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    pub fn symbol_start_x(&self, char_idx: usize) -> Option<f32> {
+        let count = self.char_len();
+        if char_idx >= count {
+            return None;
+        }
+        if self.symbol_ends.len() == count + 1 {
+            return Some(self.symbol_ends[char_idx]);
+        }
+        let step = self.bbox.width().0 / count as f32;
+        Some(self.bbox.left.0 + step * char_idx as f32)
+    }
+
+    pub fn symbol_end_x(&self, char_idx: usize) -> Option<f32> {
+        let count = self.char_len();
+        if char_idx >= count {
+            return None;
+        }
+        if self.symbol_ends.len() == count + 1 {
+            return Some(self.symbol_ends[char_idx + 1]);
+        }
+        let step = self.bbox.width().0 / count as f32;
+        Some(self.bbox.left.0 + step * (char_idx + 1) as f32)
+    }
+
+    pub fn symbol_width(&self, char_idx: usize) -> Option<f32> {
+        let start = self.symbol_start_x(char_idx)?;
+        let end = self.symbol_end_x(char_idx)?;
+        Some((end - start).max(0.0))
+    }
+
+    pub fn slice_chars(&self, start: usize, end: usize) -> Option<Self> {
+        let count = self.char_len();
+        let start = start.min(count);
+        let end = end.min(count);
+        if start >= end {
+            return None;
+        }
+        let byte_start = char_to_byte_index(&self.text, start);
+        let byte_end = char_to_byte_index(&self.text, end);
+        let left = self.symbol_start_x(start).unwrap_or(self.bbox.left.0);
+        let right = self.symbol_end_x(end - 1).unwrap_or(self.bbox.right.0);
+        let symbol_ends = if self.symbol_ends.len() == count + 1 {
+            self.symbol_ends[start..=end].to_vec()
+        } else {
+            Vec::new()
+        };
+        Some(Self {
+            text: self.text[byte_start..byte_end].to_string(),
+            bbox: BBox::new(left, self.bbox.bottom.0, right, self.bbox.top.0),
+            baseline: self.baseline,
+            font_name: self.font_name.clone(),
+            font_size: self.font_size,
+            font_weight: self.font_weight,
+            is_bold: self.is_bold,
+            is_italic: self.is_italic,
+            is_monospace: self.is_monospace,
+            rotation: self.rotation,
+            fill_color: self.fill_color,
+            format: self.format,
+            is_strikethrough: self.is_strikethrough,
+            is_underlined: self.is_underlined,
+            is_hidden: self.is_hidden,
+            uri: self.uri.clone(),
+            symbol_ends,
+            preceded_by_space: start == 0 && self.preceded_by_space,
+            followed_by_space: end == count && self.followed_by_space,
+        })
+    }
+}
+
+impl Bounded for StyledSpan {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub baseline: Pt,
+    pub font_size: FontSize,
+    pub rotation: RotationDeg,
+    pub spans: Vec<StyledSpan>,
+    pub is_hidden: bool,
+    pub is_list_line: bool,
+    pub connected_bullet: Option<BBox>,
+}
+
+impl TextLine {
+    pub fn from_span(page: PageIndex, span: StyledSpan) -> Self {
+        let bbox = span.bbox;
+        let baseline = span.baseline;
+        let font_size = span.font_size;
+        let rotation = span.rotation;
+        let is_hidden = span.is_hidden;
+        Self {
+            page,
+            bbox,
+            baseline,
+            font_size,
+            rotation,
+            spans: vec![span],
+            is_hidden,
+            is_list_line: false,
+            connected_bullet: None,
+        }
+    }
+
+    pub fn from_spans(page: PageIndex, spans: Vec<StyledSpan>) -> Option<Self> {
+        let mut iter = spans.into_iter();
+        let first = iter.next()?;
+        let mut line = Self::from_span(page, first);
+        for span in iter {
+            line.push_span(span);
+        }
+        Some(line)
+    }
+
+    pub fn push_span(&mut self, span: StyledSpan) {
+        let prev_space_only = self.is_whitespace_only();
+        let next_space_only = span.is_whitespace_only();
+        if self.spans.is_empty() {
+            self.bbox = span.bbox;
+            self.baseline = span.baseline;
+            self.font_size = span.font_size;
+            self.rotation = span.rotation;
+            self.is_hidden = span.is_hidden;
+        } else {
+            self.bbox = self.bbox.union(span.bbox);
+            if !next_space_only {
+                if prev_space_only {
+                    self.font_size = span.font_size;
+                    self.baseline = span.baseline;
+                } else if span.font_size.0 > self.font_size.0 {
+                    self.font_size = span.font_size;
+                }
+            }
+            self.is_hidden &= span.is_hidden;
+        }
+        self.spans.push(span);
+    }
+
+    pub fn text(&self) -> String {
+        let cap: usize = self.spans.iter().map(|s| s.text.len()).sum();
+        let mut out = String::with_capacity(cap);
+        for span in &self.spans {
+            out.push_str(&span.text);
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty() || self.spans.iter().all(StyledSpan::is_empty)
+    }
+
+    pub fn is_whitespace_only(&self) -> bool {
+        self.spans.iter().all(StyledSpan::is_whitespace_only)
+    }
+
+    pub fn first_span(&self) -> Option<&StyledSpan> {
+        self.spans.first()
+    }
+
+    pub fn last_span(&self) -> Option<&StyledSpan> {
+        self.spans.last()
+    }
+
+    pub fn last_normal_span(&self) -> Option<&StyledSpan> {
+        if self.spans.len() < 2 {
+            return None;
+        }
+        self.spans[..self.spans.len() - 1]
+            .iter()
+            .rev()
+            .find(|span| span.format == TextFormat::Normal)
+    }
+
+    pub fn dominant_font_weight(&self) -> f32 {
+        dominant_f32(
+            self.spans
+                .iter()
+                .filter(|s| !s.is_whitespace_only())
+                .map(|s| (s.font_weight, s.char_len().max(1))),
+        )
+        .unwrap_or(400.0)
+    }
+
+    pub fn dominant_font_name(&self) -> &str {
+        dominant_str(
+            self.spans
+                .iter()
+                .filter(|s| !s.is_whitespace_only())
+                .map(|s| (s.font_name.as_str(), s.char_len().max(1))),
+        )
+        .unwrap_or("")
+    }
+
+    pub fn dominant_fill_color(&self) -> Rgba {
+        dominant_rgba(
+            self.spans
+                .iter()
+                .filter(|s| !s.is_whitespace_only())
+                .map(|s| (s.fill_color, s.char_len().max(1))),
+        )
+        .unwrap_or(Rgba::BLACK)
+    }
+}
+
+impl Bounded for TextLine {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paragraph {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub lines: Vec<TextLine>,
+    pub alignment: Option<TextAlignment>,
+    pub has_start_line: bool,
+    pub has_end_line: bool,
+    pub is_hidden: bool,
+}
+
+impl Paragraph {
+    pub fn from_line(line: TextLine) -> Self {
+        let page = line.page;
+        let bbox = line.bbox;
+        let is_hidden = line.is_hidden;
+        Self {
+            id: None,
+            page,
+            bbox,
+            lines: vec![line],
+            alignment: None,
+            has_start_line: false,
+            has_end_line: false,
+            is_hidden,
+        }
+    }
+
+    pub fn from_lines(lines: Vec<TextLine>) -> Option<Self> {
+        let mut iter = lines.into_iter();
+        let first = iter.next()?;
+        let mut paragraph = Self::from_line(first);
+        for line in iter {
+            paragraph.push_line(line);
+        }
+        Some(paragraph)
+    }
+
+    pub fn push_line(&mut self, line: TextLine) {
+        self.bbox = self.bbox.union(line.bbox);
+        self.is_hidden &= line.is_hidden;
+        self.lines.push(line);
+    }
+
+    pub fn push_lines(&mut self, lines: impl IntoIterator<Item = TextLine>) {
+        for line in lines {
+            self.push_line(line);
+        }
+    }
+
+    pub fn first_line(&self) -> Option<&TextLine> {
+        self.lines.first()
+    }
+
+    pub fn last_line(&self) -> Option<&TextLine> {
+        self.lines.last()
+    }
+
+    pub fn text(&self) -> String {
+        crate::layout::text_utils::join_lines_text(&self.lines)
+    }
+
+    pub fn font_size(&self) -> FontSize {
+        let value = dominant_f32(
+            self.lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| !span.is_whitespace_only())
+                .map(|span| (span.font_size.0, span.char_len().max(1))),
+        )
+        .unwrap_or_else(|| self.first_line().map_or(0.0, |l| l.font_size.0));
+        FontSize::new(value)
+    }
+
+    pub fn max_font_size(&self) -> FontSize {
+        let value = self
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .filter(|span| !span.is_whitespace_only())
+            .map(|span| span.font_size.0)
+            .fold(0.0_f32, f32::max);
+        FontSize::new(value)
+    }
+
+    pub fn font_weight(&self) -> f32 {
+        dominant_f32(
+            self.lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| !span.is_whitespace_only())
+                .map(|span| (span.font_weight, span.char_len().max(1))),
+        )
+        .unwrap_or(400.0)
+    }
+
+    pub fn font_name(&self) -> &str {
+        dominant_str(
+            self.lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| !span.is_whitespace_only())
+                .map(|span| (span.font_name.as_str(), span.char_len().max(1))),
+        )
+        .unwrap_or("")
+    }
+
+    pub fn fill_color(&self) -> Rgba {
+        dominant_rgba(
+            self.lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| !span.is_whitespace_only())
+                .map(|span| (span.fill_color, span.char_len().max(1))),
+        )
+        .unwrap_or(Rgba::BLACK)
+    }
+
+    pub fn distinct_font_sizes(&self) -> Vec<f32> {
+        let mut sizes = Vec::new();
+        for line in &self.lines {
+            for span in &line.spans {
+                let sz = span.font_size.0;
+                if !sizes.iter().any(|&existing: &f32| (existing - sz).abs() <= 1e-4) {
+                    sizes.push(sz);
+                }
+            }
+        }
+        sizes
+    }
+}
+
+impl Bounded for Paragraph {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heading {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub level: HeadingLevel,
+    pub paragraph: Paragraph,
+}
+
+impl Bounded for Heading {
+    fn bbox(&self) -> BBox {
+        self.paragraph.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderFooter {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub kind: HeaderFooterKind,
+    pub bbox: BBox,
+    pub contents: Vec<LayoutNode>,
+}
+
+impl Bounded for HeaderFooter {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineArtNode {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub rules: Vec<VectorLine>,
+}
+
+impl Bounded for LineArtNode {
+    fn bbox(&self) -> BBox {
+        self.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageNode {
+    pub id: Option<NodeId>,
+    pub page: PageIndex,
+    pub image: ImageBox,
+}
+
+impl Bounded for ImageNode {
+    fn bbox(&self) -> BBox {
+        self.image.bbox
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LayoutNode {
+    TextLine(TextLine),
+    Paragraph(Paragraph),
+    Heading(Heading),
+    HeaderFooter(HeaderFooter),
+    LineArt(LineArtNode),
+    Image(ImageNode),
+}
+
+impl LayoutNode {
+    pub fn page(&self) -> PageIndex {
+        match self {
+            Self::TextLine(line) => line.page,
+            Self::Paragraph(para) => para.page,
+            Self::Heading(heading) => heading.page,
+            Self::HeaderFooter(hf) => hf.page,
+            Self::LineArt(art) => art.page,
+            Self::Image(img) => img.page,
+        }
+    }
+
+    pub fn font_size(&self) -> Option<FontSize> {
+        match self {
+            Self::TextLine(line) => Some(line.font_size),
+            Self::Paragraph(para) => Some(para.font_size()),
+            Self::Heading(heading) => Some(heading.paragraph.font_size()),
+            Self::HeaderFooter(_) | Self::LineArt(_) | Self::Image(_) => None,
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Self::TextLine(line) => line.text(),
+            Self::Paragraph(para) => para.text(),
+            Self::Heading(heading) => heading.paragraph.text(),
+            Self::HeaderFooter(hf) => hf
+                .contents
+                .iter()
+                .map(Self::text)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::LineArt(_) | Self::Image(_) => String::new(),
+        }
+    }
+}
+
+impl Bounded for LayoutNode {
+    fn bbox(&self) -> BBox {
+        match self {
+            Self::TextLine(line) => line.bbox,
+            Self::Paragraph(para) => para.bbox,
+            Self::Heading(heading) => heading.paragraph.bbox,
+            Self::HeaderFooter(hf) => hf.bbox,
+            Self::LineArt(art) => art.bbox,
+            Self::Image(img) => img.image.bbox,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutPage {
+    pub index: PageIndex,
+    pub media_box: BBox,
+    pub nodes: Vec<LayoutNode>,
+    pub stats: PageStats,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutDocument {
+    pub page_count: u32,
+    pub pages: Vec<LayoutPage>,
+    pub has_encoding_issues: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutConfig {
+    pub filter_tiny_text: bool,
+    pub filter_out_of_page: bool,
+    pub filter_hidden_text: bool,
+    pub filter_backgrounds: bool,
+    pub detect_strikethrough: bool,
+    pub include_links: bool,
+    pub include_header_footer: bool,
+    pub reading_order_xycut: bool,
+    pub space_ratio: f32,
+    pub replacement_char: String,
+    pub threads: usize,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            filter_tiny_text: true,
+            filter_out_of_page: true,
+            filter_hidden_text: true,
+            filter_backgrounds: true,
+            detect_strikethrough: true,
+            include_links: true,
+            include_header_footer: false,
+            reading_order_xycut: true,
+            space_ratio: 0.17,
+            replacement_char: "\u{FFFD}".to_string(),
+            threads: 0,
+        }
+    }
+}
+
+pub fn is_pdf_whitespace(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{00A0}' | '\u{2007}' | '\u{202F}')
+}
+
+fn char_to_byte_index(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn dominant_by<T, F>(items: impl Iterator<Item = (T, usize)>, same: F) -> Option<T>
+where
+    F: Fn(&T, &T) -> bool,
+{
+    let mut buckets: Vec<(T, usize)> = Vec::new();
+    for (val, weight) in items {
+        if let Some(entry) = buckets.iter_mut().find(|(k, _)| same(k, &val)) {
+            entry.1 += weight;
+        } else {
+            buckets.push((val, weight));
+        }
+    }
+    buckets
+        .into_iter()
+        .max_by_key(|(_, weight)| *weight)
+        .map(|(val, _)| val)
+}
+
+fn dominant_f32(items: impl Iterator<Item = (f32, usize)>) -> Option<f32> {
+    dominant_by(items, |a, b| (*a - *b).abs() <= 1e-3)
+}
+
+fn dominant_str<'a>(items: impl Iterator<Item = (&'a str, usize)>) -> Option<&'a str> {
+    dominant_by(items, |a, b| a == b)
+}
+
+fn dominant_rgba(items: impl Iterator<Item = (Rgba, usize)>) -> Option<Rgba> {
+    dominant_by(items, |a, b| a == b)
 }
 
 #[cfg(test)]

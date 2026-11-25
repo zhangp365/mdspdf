@@ -1,0 +1,589 @@
+use super::text_utils::{
+    are_close, are_close_eps, are_same_style, caption_are_overlapping, get_alignment,
+    is_labeled_line, merge_leading_probability_block_line, merge_leading_probability_blocks,
+    merge_leading_probability_line_block, merge_leading_probability_lines,
+};
+use crate::model::{LayoutNode, Paragraph, TextAlignment, TextLine, is_pdf_whitespace};
+use std::collections::HashMap;
+
+pub const DIFFERENT_LINES_PROBABILITY: f32 = 0.75;
+
+const EMPTY_LINE_RATIO: f32 = 1.5;
+const LEADING_CLASS_WIDTH: f32 = 0.05;
+const MIN_USUAL_LEADING_COUNT: usize = 3;
+const MIN_LEADING: f32 = 0.8;
+const MAX_LEADING: f32 = 3.0;
+const SAME_X_RATIO: f32 = 0.3;
+const MAX_SINGLE_LEADING: f32 = 1.6;
+const SPACE_WIDTH_RATIO: f32 = 0.25;
+
+#[derive(Clone, Debug)]
+struct IndexedBlock {
+    first_index: usize,
+    paragraph: Paragraph,
+}
+
+impl IndexedBlock {
+    fn from_line(index: usize, line: TextLine) -> Self {
+        Self {
+            first_index: index,
+            paragraph: Paragraph::from_line(line),
+        }
+    }
+
+    fn lines_len(&self) -> usize {
+        self.paragraph.lines.len()
+    }
+
+    fn first_line(&self) -> &TextLine {
+        self.paragraph.first_line().unwrap()
+    }
+
+    fn last_line(&self) -> &TextLine {
+        self.paragraph.last_line().unwrap()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PageLines {
+    lines: Vec<TextLine>,
+    usual_leadings: HashMap<i64, f32>,
+}
+
+impl PageLines {
+    pub fn from_nodes(nodes: &[LayoutNode]) -> Self {
+        let lines: Vec<TextLine> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                LayoutNode::TextLine(line) => Some(line.clone()),
+                _ => None,
+            })
+            .collect();
+        let usual_leadings = compute_usual_leadings(&lines);
+        Self {
+            lines,
+            usual_leadings,
+        }
+    }
+
+    pub fn is_empty_line_between(&self, above: &TextLine, below: &TextLine) -> bool {
+        let Some(&usual) = self.usual_leadings.get(&font_size_class(above.font_size.0)) else {
+            return false;
+        };
+        if !are_at_same_x(above, below) {
+            return false;
+        }
+        let distance = above.baseline.0 - below.baseline.0;
+        distance > EMPTY_LINE_RATIO * usual * above.font_size.0
+            && !self.is_full_line(above, below)
+    }
+
+    fn is_full_line(&self, above: &TextLine, below: &TextLine) -> bool {
+        self.right_end_for(above) - above.bbox.right.0
+            < first_word_width(below) + SPACE_WIDTH_RATIO * above.font_size.0
+    }
+
+    fn right_end_for(&self, line: &TextLine) -> f32 {
+        let class = font_size_class(line.font_size.0);
+        let mut right_end = line.bbox.right.0;
+        for other in &self.lines {
+            if font_size_class(other.font_size.0) == class && are_at_same_x(line, other) {
+                right_end = right_end.max(other.bbox.right.0);
+            }
+        }
+        right_end
+    }
+}
+
+pub fn process_paragraphs(nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
+    process_with_page_lines(nodes, None)
+}
+
+pub fn process_page_paragraphs(nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
+    let page_lines = PageLines::from_nodes(&nodes);
+    process_with_page_lines(nodes, Some(&page_lines))
+}
+
+pub fn process_with_page_lines(
+    nodes: Vec<LayoutNode>,
+    page_lines: Option<&PageLines>,
+) -> Vec<LayoutNode> {
+    let mut blocks: Vec<IndexedBlock> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| match node {
+            LayoutNode::TextLine(line) => Some(IndexedBlock::from_line(idx, line.clone())),
+            _ => None,
+        })
+        .collect();
+    if blocks.is_empty() {
+        return nodes;
+    }
+    blocks = detect_justify_paragraphs(blocks, page_lines);
+    blocks = detect_justify_first_and_last(blocks, page_lines);
+    blocks = detect_left_paragraphs(blocks, true, page_lines);
+    blocks = detect_left_paragraphs(blocks, false, page_lines);
+    blocks = detect_left_first_lines(blocks, page_lines);
+    blocks = detect_center_paragraphs(blocks, page_lines);
+    blocks = detect_right_paragraphs(blocks, page_lines);
+    blocks = detect_two_lines_paragraphs(blocks, page_lines);
+    blocks = process_other_lines(blocks, page_lines);
+    rebuild_nodes_with_paragraphs(nodes, blocks)
+}
+
+fn rebuild_nodes_with_paragraphs(
+    nodes: Vec<LayoutNode>,
+    blocks: Vec<IndexedBlock>,
+) -> Vec<LayoutNode> {
+    let mut result = Vec::with_capacity(nodes.len());
+    let mut iter = blocks.into_iter().peekable();
+    for (idx, node) in nodes.into_iter().enumerate() {
+        if !matches!(node, LayoutNode::TextLine(_)) {
+            result.push(node);
+        } else if iter.peek().is_some_and(|block| block.first_index == idx) {
+            result.push(LayoutNode::Paragraph(iter.next().unwrap().paragraph));
+        }
+    }
+    result
+}
+
+fn fold_blocks<F>(blocks: Vec<IndexedBlock>, mut try_merge: F) -> Vec<IndexedBlock>
+where
+    F: FnMut(&mut IndexedBlock, &IndexedBlock) -> bool,
+{
+    let mut out: Vec<IndexedBlock> = Vec::with_capacity(blocks.len());
+    for next in blocks {
+        if let Some(prev) = out.last_mut()
+            && try_merge(prev, &next)
+        {
+            continue;
+        }
+        out.push(next);
+    }
+    out
+}
+
+fn detect_justify_paragraphs(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        let alignment = get_alignment(prev.last_line(), next.first_line());
+        let prob = different_lines_probability(prev, next, false, false, page_lines);
+        if alignment == Some(TextAlignment::Justify)
+            && prob > DIFFERENT_LINES_PROBABILITY
+            && blocks_have_same_text_size(prev, next)
+        {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Justify);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn detect_justify_first_and_last(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        let alignment = get_alignment(prev.last_line(), next.first_line());
+        let prob = different_lines_probability(prev, next, false, false, page_lines);
+        if is_first_line_of_justify(prev, next, alignment, prob) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Justify);
+            prev.paragraph.has_start_line = true;
+            prev.paragraph.has_end_line = next.paragraph.has_end_line;
+            true
+        } else if is_last_line_of_justify(prev, next, alignment, prob) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.has_end_line = true;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn is_first_line_of_justify(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    alignment: Option<TextAlignment>,
+    prob: f32,
+) -> bool {
+    prev.lines_len() == 1
+        && alignment == Some(TextAlignment::Right)
+        && blocks_have_same_text_size(prev, next)
+        && next.paragraph.alignment == Some(TextAlignment::Justify)
+        && !next.paragraph.has_start_line
+        && prob >= DIFFERENT_LINES_PROBABILITY
+}
+
+fn is_last_line_of_justify(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    alignment: Option<TextAlignment>,
+    prob: f32,
+) -> bool {
+    next.lines_len() == 1
+        && alignment == Some(TextAlignment::Left)
+        && blocks_have_same_text_size(prev, next)
+        && prev.paragraph.alignment == Some(TextAlignment::Justify)
+        && !prev.paragraph.has_end_line
+        && prob >= DIFFERENT_LINES_PROBABILITY
+}
+
+fn detect_left_paragraphs(
+    blocks: Vec<IndexedBlock>,
+    check_style: bool,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if are_left_aligned_blocks(prev, next, check_style, page_lines) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Left);
+            prev.paragraph.has_end_line = false;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn are_left_aligned_blocks(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    check_style: bool,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    if get_alignment(prev.last_line(), next.first_line()) != Some(TextAlignment::Left) {
+        return false;
+    }
+    let same_style = match (prev.last_line().first_span(), next.first_line().first_span()) {
+        (Some(a), Some(b)) => are_same_style(a, b),
+        _ => false,
+    };
+    if (check_style && !same_style)
+        || !blocks_have_same_text_size(prev, next)
+        || is_labeled_line(next.first_line())
+    {
+        return false;
+    }
+    let Some(close_lines) = left_alignment_compatibility(prev, next, same_style) else {
+        return false;
+    };
+    different_lines_probability(prev, next, true, close_lines, page_lines)
+        >= DIFFERENT_LINES_PROBABILITY
+}
+
+fn left_alignment_compatibility(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    same_style: bool,
+) -> Option<bool> {
+    let mut should_be_close = false;
+    for block in [prev, next] {
+        if block.lines_len() != 1 {
+            if block.paragraph.alignment == Some(TextAlignment::Justify) {
+                if !same_style {
+                    return None;
+                }
+                should_be_close = true;
+            } else if block.paragraph.alignment != Some(TextAlignment::Left) {
+                return None;
+            }
+        }
+    }
+    Some(should_be_close)
+}
+
+fn detect_left_first_lines(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if is_first_line_of_left_paragraph(prev, next, page_lines) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Left);
+            prev.paragraph.has_start_line = true;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn is_first_line_of_left_paragraph(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    prev.lines_len() == 1
+        && different_lines_probability(prev, next, false, false, page_lines)
+            >= DIFFERENT_LINES_PROBABILITY
+        && blocks_have_same_text_size(prev, next)
+        && !is_labeled_line(next.first_line())
+        && !next.paragraph.has_start_line
+        && next.paragraph.alignment == Some(TextAlignment::Left)
+        && caption_are_overlapping(prev.last_line(), next.first_line().bbox)
+        && !is_heading_above(prev.last_line(), next.first_line())
+}
+
+fn is_heading_above(line: &TextLine, other: &TextLine) -> bool {
+    if line.bbox.left.0 > other.bbox.left.0 && !are_at_same_x(line, other) {
+        return false;
+    }
+    let lightest = line
+        .spans
+        .iter()
+        .filter(|s| !s.is_empty() && !s.is_whitespace_only())
+        .map(|s| s.font_weight)
+        .fold(f32::INFINITY, f32::min);
+    let heaviest = other
+        .spans
+        .iter()
+        .filter(|s| !s.is_empty() && !s.is_whitespace_only())
+        .map(|s| s.font_weight)
+        .fold(f32::NEG_INFINITY, f32::max);
+    lightest.is_finite()
+        && heaviest.is_finite()
+        && lightest > heaviest
+        && !are_close_eps(lightest, heaviest, 0.1)
+}
+
+fn detect_center_paragraphs(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if get_alignment(prev.last_line(), next.first_line()) == Some(TextAlignment::Center)
+            && different_lines_probability(prev, next, true, false, page_lines)
+                >= DIFFERENT_LINES_PROBABILITY
+            && blocks_have_same_text_size(prev, next)
+        {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Center);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn detect_right_paragraphs(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if are_right_aligned_blocks(prev, next, page_lines) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Right);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn are_right_aligned_blocks(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    get_alignment(prev.last_line(), next.first_line()) == Some(TextAlignment::Right)
+        && different_lines_probability(prev, next, false, false, page_lines)
+            >= DIFFERENT_LINES_PROBABILITY
+        && (prev.lines_len() == 1 || prev.paragraph.alignment == Some(TextAlignment::Right))
+        && blocks_have_same_text_size(prev, next)
+        && (next.lines_len() == 1 || next.paragraph.alignment == Some(TextAlignment::Right))
+}
+
+fn detect_two_lines_paragraphs(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if is_two_lines_paragraph(prev, next, page_lines) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            prev.paragraph.alignment = Some(TextAlignment::Left);
+            prev.paragraph.has_start_line = true;
+            prev.paragraph.has_end_line = true;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn is_two_lines_paragraph(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    prev.lines_len() == 1
+        && next.lines_len() == 1
+        && different_lines_probability(prev, next, false, false, page_lines)
+            >= DIFFERENT_LINES_PROBABILITY
+        && blocks_have_same_text_size(prev, next)
+        && !is_labeled_line(next.first_line())
+        && prev.last_line().bbox.left.0 >= next.first_line().bbox.left.0
+        && prev.last_line().bbox.right.0 >= next.first_line().bbox.right.0
+}
+
+fn process_other_lines(
+    blocks: Vec<IndexedBlock>,
+    page_lines: Option<&PageLines>,
+) -> Vec<IndexedBlock> {
+    fold_blocks(blocks, |prev, next| {
+        if is_one_paragraph(prev, next, page_lines) {
+            prev.paragraph.push_lines(next.paragraph.lines.clone());
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn is_one_paragraph(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    are_close_style(prev, next)
+        && different_lines_probability(prev, next, false, false, page_lines)
+            >= DIFFERENT_LINES_PROBABILITY
+        && blocks_have_same_text_size(prev, next)
+        && !is_labeled_line(next.first_line())
+        && caption_are_overlapping(prev.last_line(), next.first_line().bbox)
+        && (prev.lines_len() == 1 || prev.paragraph.alignment.is_none())
+        && (next.lines_len() == 1 || next.paragraph.alignment.is_none())
+}
+
+fn different_lines_probability(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    support_multi: bool,
+    should_be_close: bool,
+    page_lines: Option<&PageLines>,
+) -> f32 {
+    if prev.paragraph.is_hidden != next.paragraph.is_hidden {
+        return 0.0;
+    }
+    if page_lines.is_some_and(|pl| pl.is_empty_line_between(prev.last_line(), next.first_line())) {
+        return 0.0;
+    }
+    match (prev.lines_len(), next.lines_len()) {
+        (1, 1) => merge_leading_probability_lines(prev.last_line(), next.first_line()),
+        (1, _) => merge_leading_probability_line_block(
+            prev.last_line(),
+            &next.paragraph.lines,
+            should_be_close,
+        ),
+        (_, 1) => merge_leading_probability_block_line(
+            &prev.paragraph.lines,
+            next.first_line(),
+            should_be_close,
+        ),
+        _ if support_multi => {
+            merge_leading_probability_blocks(&prev.paragraph.lines, &next.paragraph.lines)
+        }
+        _ => 0.0,
+    }
+}
+
+fn are_close_style(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
+    let (Some(a), Some(b)) = (prev.first_line().first_span(), next.first_line().first_span()) else {
+        return false;
+    };
+    are_close_eps(prev.paragraph.font_size().0, next.paragraph.font_size().0, 0.1)
+        && are_close_eps(a.font_weight, b.font_weight, 0.1)
+}
+
+fn blocks_have_same_text_size(first: &IndexedBlock, second: &IndexedBlock) -> bool {
+    let sizes_a = first.paragraph.distinct_font_sizes();
+    let sizes_b = second.paragraph.distinct_font_sizes();
+    sizes_a
+        .iter()
+        .any(|&a| sizes_b.iter().any(|&b| are_close(a, b)))
+}
+
+fn compute_usual_leadings(lines: &[TextLine]) -> HashMap<i64, f32> {
+    let mut counts: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
+    for pair in lines.windows(2) {
+        let (above, below) = (&pair[0], &pair[1]);
+        let font_size = above.font_size.0;
+        let distance = above.baseline.0 - below.baseline.0;
+        if font_size > 0.0
+            && are_close_eps(font_size, below.font_size.0, 0.1)
+            && distance > MIN_LEADING * font_size
+            && distance < MAX_LEADING * font_size
+            && above.bbox.are_horizontally_overlapping(below.bbox)
+        {
+            let size_bucket = font_size_class(font_size);
+            let leading_bucket = (distance / font_size / LEADING_CLASS_WIDTH).round() as i64;
+            *counts
+                .entry(size_bucket)
+                .or_default()
+                .entry(leading_bucket)
+                .or_insert(0) += 1;
+        }
+    }
+    let mut leadings = HashMap::new();
+    for (size_bucket, map) in counts {
+        let usual = most_common_leading(&map, MAX_SINGLE_LEADING)
+            .or_else(|| most_common_leading(&map, MAX_LEADING));
+        if let Some(bucket) = usual {
+            leadings.insert(size_bucket, bucket as f32 * LEADING_CLASS_WIDTH);
+        }
+    }
+    leadings
+}
+
+fn most_common_leading(counts: &HashMap<i64, usize>, max_leading: f32) -> Option<i64> {
+    let mut best: Option<(i64, usize)> = None;
+    for (&bucket, &count) in counts {
+        if count < MIN_USUAL_LEADING_COUNT || (bucket as f32 * LEADING_CLASS_WIDTH) > max_leading {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_bucket, best_count)) => {
+                count > best_count || (count == best_count && bucket < best_bucket)
+            }
+        };
+        if better {
+            best = Some((bucket, count));
+        }
+    }
+    best.map(|(bucket, _)| bucket)
+}
+
+fn font_size_class(font_size: f32) -> i64 {
+    (font_size * 2.0).round() as i64
+}
+
+fn are_at_same_x(line: &TextLine, other: &TextLine) -> bool {
+    (line.bbox.left.0 - other.bbox.left.0).abs() <= SAME_X_RATIO * line.font_size.0
+}
+
+fn first_word_width(line: &TextLine) -> f32 {
+    for span in &line.spans {
+        let chars: Vec<char> = span.text.chars().collect();
+        let start = chars.iter().take_while(|&&c| is_pdf_whitespace(c)).count();
+        if start == chars.len() {
+            continue;
+        }
+        let mut end = start;
+        while end < chars.len() && !is_pdf_whitespace(chars[end]) {
+            end += 1;
+        }
+        if let (Some(left), Some(right)) = (span.symbol_start_x(start), span.symbol_end_x(end - 1))
+            && right >= left
+        {
+            return right - left;
+        }
+        return span.bbox.width().0 * (end - start) as f32 / chars.len() as f32;
+    }
+    0.0
+}

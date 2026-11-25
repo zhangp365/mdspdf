@@ -52,9 +52,10 @@ impl SpanCollector {
     }
 
     fn flush(&mut self) {
-        if let Some(open) = self.current.take()
+        if let Some(mut open) = self.current.take()
             && !open.span.text.is_empty()
         {
+            open.span.followed_by_space = open.pending_spaces > 0;
             self.spans.push(open.span);
         }
     }
@@ -93,10 +94,17 @@ impl SpanCollector {
             return;
         }
         let open = self.current.as_mut().unwrap();
+        let is_horizontal = open.span.rotation.0.to_radians().cos().abs() >= 0.7;
         if open.pending_spaces == 1 {
             open.span.text.push(' ');
+            if is_horizontal && !open.span.symbol_ends.is_empty() {
+                open.span.symbol_ends.push(sample.bbox.left.0);
+            }
         }
         open.span.text.push(sample.ch);
+        if is_horizontal && !open.span.symbol_ends.is_empty() {
+            open.span.symbol_ends.push(sample.bbox.right.0);
+        }
         open.span.bbox = open.span.bbox.union(sample.bbox);
         open.span.loose_bbox = open.span.loose_bbox.union(sample.loose_bbox);
         open.span.char_count += 1;
@@ -440,6 +448,16 @@ fn read_render_mode(text_obj: *mut c_void) -> TextRenderMode {
 fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
     let mut text = String::with_capacity(16);
     text.push(sample.ch);
+    let is_horizontal = style.rotation.0.to_radians().cos().abs() >= 0.7;
+    let mut symbol_ends = if is_horizontal {
+        Vec::with_capacity(17)
+    } else {
+        Vec::new()
+    };
+    if is_horizontal {
+        symbol_ends.push(sample.bbox.left.0);
+        symbol_ends.push(sample.bbox.right.0);
+    }
     let span = TextSpan {
         text,
         bbox: sample.bbox,
@@ -458,6 +476,8 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         has_unicode_map_error: sample.has_unicode_map_error,
         is_generated: sample.is_generated,
         char_count: 1,
+        symbol_ends,
+        followed_by_space: false,
     };
     OpenSpan {
         span,

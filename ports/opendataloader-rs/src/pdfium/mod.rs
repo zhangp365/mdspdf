@@ -144,6 +144,7 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
         texts,
         lines: extracted_objects.lines,
         rects: extracted_objects.rects,
+        line_arts: extracted_objects.line_arts,
         images: extracted_objects.images,
         links: page_links,
         stats,

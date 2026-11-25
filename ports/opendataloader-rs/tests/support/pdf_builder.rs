@@ -222,6 +222,23 @@ impl PageSpec {
         self
     }
 
+    pub fn word_spaced_text(
+        mut self,
+        font: &str,
+        size: f32,
+        x: f32,
+        y: f32,
+        word_spacing: f32,
+        text: &str,
+    ) -> Self {
+        let escaped = escape_pdf_literal(text);
+        let _ = writeln!(
+            self.content,
+            "BT /{font} {size} Tf {word_spacing} Tw {x} {y} Td ({escaped}) Tj 0 Tw ET"
+        );
+        self
+    }
+
     pub fn colored_text(
         mut self,
         font: &str,

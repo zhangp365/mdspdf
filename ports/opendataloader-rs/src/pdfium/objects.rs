@@ -9,12 +9,14 @@ use std::ffi::{c_int, c_uint, c_ulong, c_void};
 const MAX_FORM_DEPTH: usize = 16;
 const MIN_LINE_LENGTH: f32 = 1.0;
 const MAX_FILLED_LINE_THICKNESS: f32 = 5.0;
+const MAX_BULLET_ART_PT: f32 = 12.0;
 const AXIS_TOLERANCE: f32 = 0.5;
 const AXIS_SLOPE_RATIO: f32 = 0.02;
 
 pub(super) struct ExtractedObjects {
     pub lines: Vec<VectorLine>,
     pub rects: Vec<FilledRect>,
+    pub line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
 }
 
@@ -22,6 +24,7 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
     let mut out = ExtractedObjects {
         lines: Vec::new(),
         rects: Vec::new(),
+        line_arts: Vec::new(),
         images: Vec::new(),
     };
     let page_handle = page.handle.as_ptr();
@@ -306,10 +309,7 @@ fn flush_subpath(
     style: PathDrawStyle,
     out: &mut ExtractedObjects,
 ) {
-    if !style.filled || has_curve || subpath.len() < 3 {
-        return;
-    }
-    if !closed && subpath.len() < 4 {
+    if subpath.len() < 3 || (!closed && subpath.len() < 4) {
         return;
     }
     let raw_bbox = bbox_from_points(subpath);
@@ -319,6 +319,16 @@ fn flush_subpath(
     }
     let width = bbox.width().0;
     let height = bbox.height().0;
+    let is_small_bullet_art = width >= MIN_LINE_LENGTH
+        && height >= MIN_LINE_LENGTH
+        && width <= MAX_BULLET_ART_PT
+        && height <= MAX_BULLET_ART_PT;
+    if !style.filled || has_curve {
+        if is_small_bullet_art && (style.filled || style.stroked) {
+            out.line_arts.push(bbox);
+        }
+        return;
+    }
     if height <= MAX_FILLED_LINE_THICKNESS && width >= MIN_LINE_LENGTH && width >= height * 2.0 {
         let mid_y = (bbox.bottom.0 + bbox.top.0) * 0.5;
         out.lines.push(VectorLine {
@@ -349,6 +359,11 @@ fn flush_subpath(
             bbox,
             fill_color: style.fill_color,
         });
+        if is_small_bullet_art {
+            out.line_arts.push(bbox);
+        }
+    } else if is_small_bullet_art {
+        out.line_arts.push(bbox);
     }
 }
 
