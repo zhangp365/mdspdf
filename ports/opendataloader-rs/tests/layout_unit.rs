@@ -33,6 +33,7 @@ fn sorted_texts(nodes: Vec<LayoutNode>) -> Vec<String> {
                 HeaderFooterKind::Header => "HEADER".to_string(),
                 HeaderFooterKind::Footer => "FOOTER".to_string(),
             }),
+            LayoutNode::Table(t) => Some(t.text()),
             LayoutNode::LineArt(_) | LayoutNode::Image(_) => None,
         })
         .collect()

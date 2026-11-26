@@ -1,0 +1,388 @@
+pub mod grid;
+
+use crate::model::{BBox, CellId, LayoutNode, Table, TableCell};
+
+pub const TABLE_BORDER_EPSILON: f32 = 0.6;
+pub const MIN_CELL_CONTENT_INTERSECTION_PERCENT: f32 = 0.6;
+pub const TABLE_OVERLAP_THRESHOLD: f32 = 0.01;
+
+#[derive(Clone, Debug, Default)]
+pub struct TableBordersCollection {
+    entries: Vec<TableBorderEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableBorderEntry {
+    pub table: Table,
+    pub double_rule_ys: Vec<f32>,
+}
+
+impl TableBordersCollection {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn from_grids(grids: Vec<grid::DetectedGrid>) -> Self {
+        let mut col = Self::new();
+        for g in grids {
+            col.push_entry(TableBorderEntry {
+                table: g.table,
+                double_rule_ys: g.double_rule_ys,
+            });
+        }
+        col
+    }
+
+    pub fn push_table(&mut self, table: Table) {
+        self.push_entry(TableBorderEntry {
+            table,
+            double_rule_ys: Vec::new(),
+        });
+    }
+
+    pub fn push_non_overlapping(&mut self, table: Table, double_rule_ys: Vec<f32>) -> bool {
+        let overlaps_existing = self.entries.iter().any(|existing| {
+            existing.table.bbox.intersection_percent(table.bbox) > TABLE_OVERLAP_THRESHOLD
+                || table.bbox.intersection_percent(existing.table.bbox) > TABLE_OVERLAP_THRESHOLD
+        });
+        if overlaps_existing {
+            return false;
+        }
+        self.push_entry(TableBorderEntry {
+            table,
+            double_rule_ys,
+        });
+        true
+    }
+
+    pub fn push_entry(&mut self, entry: TableBorderEntry) {
+        self.entries.push(entry);
+        self.sort_entries();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn entries(&self) -> &[TableBorderEntry] {
+        &self.entries
+    }
+
+    pub fn entries_mut(&mut self) -> &mut [TableBorderEntry] {
+        &mut self.entries
+    }
+
+    pub fn find_table_index(&self, bbox: BBox) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            bbox.intersection_percent(entry.table.bbox) > MIN_CELL_CONTENT_INTERSECTION_PERCENT
+        })
+    }
+
+    pub fn remove(&mut self, index: usize) -> TableBorderEntry {
+        self.entries.remove(index)
+    }
+
+    fn sort_entries(&mut self) {
+        self.entries.sort_by(|a, b| {
+            b.table
+                .bbox
+                .top
+                .0
+                .total_cmp(&a.table.bbox.top.0)
+                .then_with(|| a.table.bbox.left.0.total_cmp(&b.table.bbox.left.0))
+                .then_with(|| b.table.bbox.area().total_cmp(&a.table.bbox.area()))
+        });
+    }
+}
+
+pub fn find_table_cells_for_bbox(table: &Table, bbox: BBox) -> Vec<CellId> {
+    let Some((x_left, x_right, y_top, y_bottom)) = locate_grid_span(table, bbox) else {
+        return Vec::new();
+    };
+    let row_idx = best_row_for_bbox(table, y_top, y_bottom, bbox);
+    let mut cell_ids = Vec::new();
+    for x_idx in x_left..x_right {
+        if let Some(id) = table.cell_id_at(row_idx, x_idx)
+            && !cell_ids.contains(&id)
+        {
+            cell_ids.push(id);
+        }
+    }
+    cell_ids
+}
+
+pub fn find_single_table_cell_for_bbox(table: &Table, bbox: BBox) -> Option<CellId> {
+    let (x_left, x_right, y_top, y_bottom) = locate_grid_span(table, bbox)?;
+    for x_idx in x_left..x_right {
+        for y_idx in y_top..y_bottom {
+            if let Some(id) = table.cell_id_at(y_idx, x_idx)
+                && let Some(cell) = table.cells.get(id.index())
+                && bbox.intersection_percent(cell.bbox) > MIN_CELL_CONTENT_INTERSECTION_PERCENT
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn locate_grid_span(table: &Table, bbox: BBox) -> Option<(usize, usize, usize, usize)> {
+    let x_len = table.x_coords.len();
+    let y_len = table.y_coords.len();
+    if x_len < 2 || y_len < 2 {
+        return None;
+    }
+    let mut x_left = closest_left_x(table, bbox.left.0);
+    let mut x_right = closest_right_x(table, bbox.right.0);
+    let mut y_top = closest_top_y(table, bbox.top.0);
+    let mut y_bottom = closest_bottom_y(table, bbox.bottom.0);
+    if x_left == (x_len - 1) as isize
+        || y_top == (y_len - 1) as isize
+        || x_right == 0
+        || y_bottom == 0
+    {
+        return None;
+    }
+    if x_left < 0 {
+        x_left = 0;
+    }
+    if y_top < 0 {
+        y_top = 0;
+    }
+    if x_right >= x_len as isize {
+        x_right = (x_len - 1) as isize;
+    }
+    if y_bottom >= y_len as isize {
+        y_bottom = (y_len - 1) as isize;
+    }
+    while x_left >= x_right {
+        x_left = (x_left - 1).max(0);
+        x_right = (x_right + 1).min((x_len - 1) as isize);
+        if x_left == 0 && x_right == (x_len - 1) as isize {
+            break;
+        }
+    }
+    while y_top >= y_bottom {
+        y_top = (y_top - 1).max(0);
+        y_bottom = (y_bottom + 1).min((y_len - 1) as isize);
+        if y_top == 0 && y_bottom == (y_len - 1) as isize {
+            break;
+        }
+    }
+    Some((
+        x_left as usize,
+        x_right as usize,
+        y_top as usize,
+        y_bottom as usize,
+    ))
+}
+
+fn closest_left_x(table: &Table, x: f32) -> isize {
+    for i in (0..table.x_coords.len()).rev() {
+        let left = table.x_coords[i] - 0.5 * table.x_widths[i];
+        if x >= left - TABLE_BORDER_EPSILON {
+            return i as isize;
+        }
+    }
+    -1
+}
+
+fn closest_right_x(table: &Table, x: f32) -> isize {
+    for i in 0..table.x_coords.len() {
+        let right = table.x_coords[i] + 0.5 * table.x_widths[i];
+        if x <= right + TABLE_BORDER_EPSILON {
+            return i as isize;
+        }
+    }
+    table.x_coords.len() as isize
+}
+
+fn closest_top_y(table: &Table, y: f32) -> isize {
+    for i in (0..table.y_coords.len()).rev() {
+        let top = table.y_coords[i] + 0.5 * table.y_widths[i];
+        if y <= top + TABLE_BORDER_EPSILON {
+            return i as isize;
+        }
+    }
+    -1
+}
+
+fn closest_bottom_y(table: &Table, y: f32) -> isize {
+    for i in 0..table.y_coords.len() {
+        let bottom = table.y_coords[i] - 0.5 * table.y_widths[i];
+        if y >= bottom - TABLE_BORDER_EPSILON {
+            return i as isize;
+        }
+    }
+    table.y_coords.len() as isize
+}
+
+fn best_row_for_bbox(table: &Table, y_top: usize, y_bottom: usize, bbox: BBox) -> usize {
+    if y_top + 1 >= y_bottom {
+        return y_top.min(table.rows.len().saturating_sub(1));
+    }
+    let mut best_row = y_top;
+    let mut best_pct = f32::NEG_INFINITY;
+    for r in y_top..y_bottom.min(table.rows.len()) {
+        let pct = bbox.vertical_intersection_percent(table.rows[r].bbox);
+        if pct > best_pct {
+            best_pct = pct;
+            best_row = r;
+        }
+    }
+    best_row
+}
+
+pub fn render_gfm_table(table: &Table) -> String {
+    if table.rows.is_empty() || table.col_count == 0 {
+        return String::new();
+    }
+    let mut lines = Vec::with_capacity(table.rows.len() + 1);
+    for (r, row) in table.rows.iter().enumerate() {
+        let mut line = String::from("|");
+        for c in 0..table.col_count {
+            let cell_text = row
+                .cell_ids
+                .get(c)
+                .and_then(|id| table.cells.get(id.index()))
+                .filter(|cell| cell.row == r && cell.col == c)
+                .map(format_gfm_cell)
+                .unwrap_or_else(|| " ".to_string());
+            line.push_str(&cell_text);
+            line.push('|');
+        }
+        lines.push(line);
+        if r == 0 {
+            let mut sep = String::from("|");
+            for _ in 0..table.col_count {
+                sep.push_str("---|");
+            }
+            lines.push(sep);
+        }
+    }
+    lines.join("\n")
+}
+
+pub fn render_html_table(table: &Table) -> String {
+    if table.rows.is_empty() || table.col_count == 0 {
+        return String::new();
+    }
+    let header_end = leading_header_row_count(table);
+    let mut out = String::from("<table>\n");
+    if header_end > 0 {
+        out.push_str("<thead>\n");
+        for r in 0..header_end {
+            push_html_row(&mut out, table, r);
+        }
+        out.push_str("</thead>\n");
+    }
+    if header_end < table.rows.len() {
+        out.push_str("<tbody>\n");
+        for r in header_end..table.rows.len() {
+            push_html_row(&mut out, table, r);
+        }
+        out.push_str("</tbody>\n");
+    }
+    out.push_str("</table>");
+    out
+}
+
+fn leading_header_row_count(table: &Table) -> usize {
+    let mut count = 0;
+    for r in 0..table.rows.len() {
+        if table.rows[r].is_header_row || table.is_header_row_by_cells(r) {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count
+}
+
+fn push_html_row(out: &mut String, table: &Table, r: usize) {
+    out.push_str("<tr>");
+    let row = &table.rows[r];
+    for c in 0..table.col_count {
+        let Some(cell) = row
+            .cell_ids
+            .get(c)
+            .and_then(|id| table.cells.get(id.index()))
+            .filter(|cell| cell.row == r && cell.col == c)
+        else {
+            continue;
+        };
+        let tag = if cell.is_header() { "th" } else { "td" };
+        out.push('<');
+        out.push_str(tag);
+        if cell.row_span > 1 {
+            out.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
+        }
+        if cell.col_span > 1 {
+            out.push_str(&format!(" colspan=\"{}\"", cell.col_span));
+        }
+        out.push('>');
+        out.push_str(&format_html_cell(cell));
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+    out.push_str("</tr>\n");
+}
+
+fn format_gfm_cell(cell: &TableCell) -> String {
+    let parts = collect_cell_text_blocks(cell);
+    if parts.is_empty() {
+        return " ".to_string();
+    }
+    parts
+        .into_iter()
+        .map(|s| s.replace('|', "\\|").replace('\n', "<br>"))
+        .collect::<Vec<_>>()
+        .join("<br>")
+}
+
+fn format_html_cell(cell: &TableCell) -> String {
+    let parts = collect_cell_text_blocks(cell);
+    if parts.is_empty() {
+        return String::new();
+    }
+    parts
+        .into_iter()
+        .map(|s| escape_html(&s).replace('\n', "<br>"))
+        .collect::<Vec<_>>()
+        .join("<br>")
+}
+
+fn collect_cell_text_blocks(cell: &TableCell) -> Vec<String> {
+    let mut parts = Vec::new();
+    for node in &cell.contents {
+        let text = match node {
+            LayoutNode::Table(nested) => nested.text(),
+            other => other.text(),
+        };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    parts
+}
+
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}

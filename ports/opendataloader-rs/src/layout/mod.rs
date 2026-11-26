@@ -7,6 +7,7 @@ pub mod list;
 pub mod list_labels;
 pub mod paragraph;
 pub mod reading_order;
+pub mod table;
 pub mod text_utils;
 
 use crate::model::{
