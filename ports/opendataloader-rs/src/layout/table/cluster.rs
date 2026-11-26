@@ -1,8 +1,8 @@
-use super::{TABLE_OVERLAP_THRESHOLD, TableBordersCollection};
+use super::{TABLE_OVERLAP_THRESHOLD, TableBordersCollection, chart_guard};
 use crate::layout::{caption, list_labels};
 use crate::model::{
-    BBox, CellId, LineOrientation, PageIndex, StyledSpan, Table, TableCell, TableCellKind,
-    TableRow, VectorLine, is_pdf_whitespace,
+    BBox, CellId, FilledRect, LineOrientation, PageIndex, StyledSpan, Table, TableCell,
+    TableCellKind, TableRow, VectorLine, is_pdf_whitespace,
 };
 
 const MIN_RULE_WIDTH: f32 = 80.0;
@@ -104,6 +104,20 @@ pub fn detect_horizontal_rule_tables(
     used_lines: &[bool],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
+    detect_horizontal_rule_tables_with_rects(
+        page, page_box, spans, lines, &[], used_lines, existing,
+    )
+}
+
+pub fn detect_horizontal_rule_tables_with_rects(
+    page: PageIndex,
+    page_box: BBox,
+    spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    used_lines: &[bool],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
     let rules = collect_candidate_horizontal_rules(lines, used_lines, existing);
     if rules.len() < 2 || spans.is_empty() {
         return Vec::new();
@@ -120,9 +134,14 @@ pub fn detect_horizontal_rule_tables(
         let segments = partition_rule_group(&group, &split_spans);
         for seg in segments {
             let sub_rules = collect_sub_rules(&rules, &seg);
-            if let Some(table) =
-                build_ruled_table_from_segment(page, page_width, &seg, &sub_rules, &split_spans)
-                && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
+            if let Some(table) = build_ruled_table_from_segment(
+                page,
+                page_width,
+                &seg,
+                &sub_rules,
+                &split_spans,
+                rects,
+            ) && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
             {
                 detected.push(table);
             }
@@ -135,6 +154,16 @@ pub fn detect_cluster_tables(
     page: PageIndex,
     page_box: BBox,
     spans: &[StyledSpan],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    detect_cluster_tables_with_rects(page, page_box, spans, &[], existing)
+}
+
+pub fn detect_cluster_tables_with_rects(
+    page: PageIndex,
+    page_box: BBox,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
     let split_spans = expand_spans_by_wide_gaps(spans, existing);
@@ -150,7 +179,8 @@ pub fn detect_cluster_tables(
     let mut detected = Vec::new();
 
     for block in blocks {
-        if let Some(table) = build_borderless_table_from_block(page, page_width, &block)
+        if let Some(table) =
+            build_borderless_table_from_block(page, page_width, &block, &split_spans, rects)
             && !overlaps_existing_or_detected(table.bbox, existing, &detected)
         {
             detected.push(DetectedClusterTable {
@@ -377,6 +407,7 @@ fn build_ruled_table_from_segment(
     segment: &[HorizontalRule],
     sub_rules: &[HorizontalRule],
     spans: &[StyledSpan],
+    rects: &[FilledRect],
 ) -> Option<DetectedClusterTable> {
     let top_rule = segment.first()?;
     let bot_rule = segment.last()?;
@@ -417,12 +448,13 @@ fn build_ruled_table_from_segment(
 
     let (grouped_bands, row_ys, header_rows, group_spans) =
         group_segment_bands(segment, sub_rules, bands, &cols, header_divider_y);
+    let table_bounds = BBox::new(left, bot_rule.y, right, top_y);
     if grouped_bands.len() < 2
         || !passes_table_guardrails(&grouped_bands, &cols, page_width, true)
+        || looks_like_chart_candidate(table_bounds, &grouped_bands, &cols, spans, rects)
     {
         return None;
     }
-    let table_bounds = BBox::new(left, bot_rule.y, right, top_y);
     let table = build_table_from_bands(
         page,
         &grouped_bands,
@@ -886,6 +918,8 @@ fn build_borderless_table_from_block(
     page: PageIndex,
     page_width: f32,
     block: &[RowBand],
+    page_spans: &[StyledSpan],
+    rects: &[FilledRect],
 ) -> Option<Table> {
     if block.len() < 2 {
         return None;
@@ -895,7 +929,41 @@ fn build_borderless_table_from_block(
     if !passes_table_guardrails(block, &cols, page_width, false) {
         return None;
     }
+    let block_bbox = bands_bounding_box(block)?;
+    if looks_like_chart_candidate(block_bbox, block, &cols, page_spans, rects) {
+        return None;
+    }
     build_table_from_bands(page, block, &cols, None, 1, &[], &[], true)
+}
+
+fn bands_bounding_box(bands: &[RowBand]) -> Option<BBox> {
+    let mut merged: Option<BBox> = None;
+    for band in bands {
+        for run in &band.runs {
+            merged = Some(merged.map_or(run.bbox, |acc| acc.union(run.bbox)));
+        }
+    }
+    merged
+}
+
+fn looks_like_chart_candidate(
+    bbox: BBox,
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    page_spans: &[StyledSpan],
+    rects: &[FilledRect],
+) -> bool {
+    if chart_guard::has_chart_bar_rects(bbox, rects) {
+        return true;
+    }
+    if chart_guard::has_nearby_figure_caption(bbox, page_spans) {
+        let all_num = all_bands_numeric(bands);
+        let fill_ratio = cell_fill_ratio(bands, cols);
+        if all_num || fill_ratio < 0.6 || !has_column_alignment(bands, cols) {
+            return true;
+        }
+    }
+    false
 }
 
 fn expand_spans_by_wide_gaps(
@@ -1110,13 +1178,66 @@ fn passes_table_guardrails(
     if cols.len() == 2 && looks_like_two_col_list(bands, cols) {
         return false;
     }
-    if cols.len() == 2 && looks_like_two_col_prose(bands, cols, page_width, has_horizontal_rules) {
+    if looks_like_multi_col_prose(bands, cols, page_width, has_horizontal_rules) {
         return false;
     }
-    if !has_horizontal_rules && !has_column_alignment(bands, cols) {
+    if all_bands_numeric(bands) && (bands.len() <= 2 || !has_column_alignment(bands, cols)) {
+        return false;
+    }
+    if !has_horizontal_rules && (cell_fill_ratio(bands, cols) < 0.5 || !has_column_alignment(bands, cols)) {
+        return false;
+    }
+    if has_horizontal_rules
+        && bands.len() <= 3
+        && cols.len() <= 2
+        && !has_column_alignment(bands, cols)
+    {
         return false;
     }
     true
+}
+
+fn all_bands_numeric(bands: &[RowBand]) -> bool {
+    let mut non_empty = 0usize;
+    for band in bands {
+        for run in &band.runs {
+            let trimmed = run.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            non_empty += 1;
+            if !looks_numeric_cell(trimmed) {
+                return false;
+            }
+        }
+    }
+    non_empty > 0
+}
+
+fn cell_fill_ratio(bands: &[RowBand], cols: &[ColInterval]) -> f32 {
+    let total = (bands.len() * cols.len()).max(1);
+    let filled: usize = bands.iter().map(|b| count_occupied_cols(b, cols)).sum();
+    filled as f32 / total as f32
+}
+
+fn looks_like_multi_col_prose(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    page_width: f32,
+    has_horizontal_rules: bool,
+) -> bool {
+    if cols.len() == 2 && looks_like_two_col_prose(bands, cols, page_width, has_horizontal_rules) {
+        return true;
+    }
+    let wide_threshold = (page_width * 0.24).max(140.0);
+    let wide_prose_cols = cols
+        .iter()
+        .filter(|&&col| {
+            let (avg_chars, is_prose) = column_text_profile(bands, col);
+            col.width() >= wide_threshold && is_prose && avg_chars >= 14.0
+        })
+        .count();
+    wide_prose_cols >= 2
 }
 
 fn cols_have_valid_gaps(cols: &[ColInterval], has_horizontal_rules: bool) -> bool {

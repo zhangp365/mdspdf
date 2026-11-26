@@ -1,4 +1,5 @@
 pub mod bordered;
+mod chart_guard;
 pub mod cluster;
 pub mod grid;
 
@@ -412,12 +413,25 @@ pub fn extract_page_tables(
         &filtered.lines,
         used_lines,
     );
-    let mut collection = TableBordersCollection::from_grids(grid_result.grids);
-    let ruled = cluster::detect_horizontal_rule_tables(
+    let filtered_grids = grid_result
+        .grids
+        .into_iter()
+        .filter(|g| {
+            !chart_guard::looks_like_chart_plot_grid(
+                &g.table,
+                &filtered.spans,
+                &filtered.rects,
+                &filtered.line_arts,
+            )
+        })
+        .collect();
+    let mut collection = TableBordersCollection::from_grids(filtered_grids);
+    let ruled = cluster::detect_horizontal_rule_tables_with_rects(
         filtered.page,
         filtered.page_box,
         &filtered.spans,
         &filtered.lines,
+        &filtered.rects,
         used_lines,
         &collection,
     );
@@ -429,10 +443,11 @@ pub fn extract_page_tables(
         });
     }
     if config.table_method == TableMethod::Cluster {
-        let clustered = cluster::detect_cluster_tables(
+        let clustered = cluster::detect_cluster_tables_with_rects(
             filtered.page,
             filtered.page_box,
             &filtered.spans,
+            &filtered.rects,
             &collection,
         );
         for item in clustered {
