@@ -121,6 +121,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         page_nodes
     };
     if config.merge_continuation_tables {
+        table::bordered::check_neighbor_tables(&mut page_nodes);
         table::bordered::merge_neighbor_tables(&mut page_nodes);
         sanitize_document_references(&mut page_nodes);
     }

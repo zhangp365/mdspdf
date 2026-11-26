@@ -702,27 +702,7 @@ fn resolve_merged_cells(
     row_count: usize,
     col_count: usize,
 ) -> Option<Vec<Vec<CellMeta>>> {
-    let mut matrix: Vec<Vec<CellMeta>> = (0..row_count)
-        .map(|r| {
-            (0..col_count)
-                .map(|c| CellMeta {
-                    origin_r: r,
-                    origin_c: c,
-                    row_span: if r + 1 == row_count || walls.has_bottom[r][c] {
-                        1
-                    } else {
-                        0
-                    },
-                    col_span: if c + 1 == col_count || walls.has_right[r][c] {
-                        1
-                    } else {
-                        0
-                    },
-                })
-                .collect()
-        })
-        .collect();
-
+    let mut matrix = init_cell_meta_matrix(walls, row_count, col_count);
     for r in (0..row_count).rev() {
         for c in (0..col_count).rev() {
             if matrix[r][c].col_span == 0 {
@@ -733,7 +713,33 @@ fn resolve_merged_cells(
             }
         }
     }
+    propagate_and_validate_spans(&mut matrix, row_count, col_count).then_some(matrix)
+}
 
+fn init_cell_meta_matrix(
+    walls: &GridWalls,
+    row_count: usize,
+    col_count: usize,
+) -> Vec<Vec<CellMeta>> {
+    (0..row_count)
+        .map(|r| {
+            (0..col_count)
+                .map(|c| CellMeta {
+                    origin_r: r,
+                    origin_c: c,
+                    row_span: usize::from(r + 1 == row_count || walls.has_bottom[r][c]),
+                    col_span: usize::from(c + 1 == col_count || walls.has_right[r][c]),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn propagate_and_validate_spans(
+    matrix: &mut [Vec<CellMeta>],
+    row_count: usize,
+    col_count: usize,
+) -> bool {
     for r in 0..row_count {
         for c in 0..col_count {
             let (or, oc, sr, sc) = (
@@ -744,7 +750,7 @@ fn resolve_merged_cells(
             );
             if oc + sc > c + 1 {
                 if matrix[r][c + 1].origin_r + matrix[r][c + 1].row_span != or + sr {
-                    return None;
+                    return false;
                 }
                 matrix[r][c + 1] = CellMeta {
                     origin_r: or,
@@ -755,7 +761,7 @@ fn resolve_merged_cells(
             }
             if or + sr > r + 1 {
                 if matrix[r + 1][c].origin_c + matrix[r + 1][c].col_span != oc + sc {
-                    return None;
+                    return false;
                 }
                 matrix[r + 1][c] = CellMeta {
                     origin_r: or,
@@ -766,7 +772,7 @@ fn resolve_merged_cells(
             }
         }
     }
-    Some(matrix)
+    true
 }
 
 fn prune_redundant_rows_and_cols(
@@ -778,47 +784,12 @@ fn prune_redundant_rows_and_cols(
     y_coords: &mut Vec<f32>,
     y_widths: &mut Vec<f32>,
 ) -> (usize, usize, Vec<Vec<CellMeta>>) {
-    let mut redundant_rows = Vec::new();
-    let mut useful_rows = Vec::new();
-    for (r, row) in matrix.iter().enumerate().take(row_count) {
-        if row.iter().take(col_count).all(|cell| cell.origin_r != r) {
-            redundant_rows.push(r);
-        } else {
-            useful_rows.push(r);
-        }
-    }
-    let mut redundant_cols = Vec::new();
-    let mut useful_cols = Vec::new();
-    for c in 0..col_count {
-        if matrix.iter().take(row_count).all(|row| row[c].origin_c != c) {
-            redundant_cols.push(c);
-        } else {
-            useful_cols.push(c);
-        }
-    }
+    let (redundant_rows, useful_rows) = partition_rows(&matrix, row_count, col_count);
+    let (redundant_cols, useful_cols) = partition_cols(&matrix, row_count, col_count);
     if redundant_rows.is_empty() && redundant_cols.is_empty() {
         return (row_count, col_count, matrix);
     }
-    for &c in &redundant_cols {
-        for r in 0..row_count {
-            if matrix[r][c].origin_r == r {
-                let (or, oc) = (matrix[r][c].origin_r, matrix[r][c].origin_c);
-                let rs = matrix[or][oc].row_span;
-                let new_cs = matrix[or][oc].col_span.saturating_sub(1);
-                update_cell_span(&mut matrix, or, oc, rs, new_cs);
-            }
-        }
-    }
-    for &r in &redundant_rows {
-        for c in 0..col_count {
-            if matrix[r][c].origin_c == c {
-                let (or, oc) = (matrix[r][c].origin_r, matrix[r][c].origin_c);
-                let new_rs = matrix[or][oc].row_span.saturating_sub(1);
-                let cs = matrix[or][oc].col_span;
-                update_cell_span(&mut matrix, or, oc, new_rs, cs);
-            }
-        }
-    }
+    shrink_spans_for_pruned(&mut matrix, row_count, col_count, &redundant_rows, &redundant_cols);
     for &c in redundant_cols.iter().rev() {
         x_coords.remove(c);
         x_widths.remove(c);
@@ -849,6 +820,69 @@ fn prune_redundant_rows_and_cols(
     (useful_rows.len(), useful_cols.len(), pruned)
 }
 
+fn partition_rows(
+    matrix: &[Vec<CellMeta>],
+    row_count: usize,
+    col_count: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut redundant = Vec::new();
+    let mut useful = Vec::new();
+    for (r, row) in matrix.iter().enumerate().take(row_count) {
+        if row.iter().take(col_count).all(|cell| cell.origin_r != r) {
+            redundant.push(r);
+        } else {
+            useful.push(r);
+        }
+    }
+    (redundant, useful)
+}
+
+fn partition_cols(
+    matrix: &[Vec<CellMeta>],
+    row_count: usize,
+    col_count: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut redundant = Vec::new();
+    let mut useful = Vec::new();
+    for c in 0..col_count {
+        if matrix.iter().take(row_count).all(|row| row[c].origin_c != c) {
+            redundant.push(c);
+        } else {
+            useful.push(c);
+        }
+    }
+    (redundant, useful)
+}
+
+fn shrink_spans_for_pruned(
+    matrix: &mut [Vec<CellMeta>],
+    row_count: usize,
+    col_count: usize,
+    redundant_rows: &[usize],
+    redundant_cols: &[usize],
+) {
+    for &c in redundant_cols {
+        for r in 0..row_count {
+            if matrix[r][c].origin_r == r {
+                let (or, oc) = (matrix[r][c].origin_r, matrix[r][c].origin_c);
+                let rs = matrix[or][oc].row_span;
+                let new_cs = matrix[or][oc].col_span.saturating_sub(1);
+                update_cell_span(matrix, or, oc, rs, new_cs);
+            }
+        }
+    }
+    for &r in redundant_rows {
+        for c in 0..col_count {
+            if matrix[r][c].origin_c == c {
+                let (or, oc) = (matrix[r][c].origin_r, matrix[r][c].origin_c);
+                let new_rs = matrix[or][oc].row_span.saturating_sub(1);
+                let cs = matrix[or][oc].col_span;
+                update_cell_span(matrix, or, oc, new_rs, cs);
+            }
+        }
+    }
+}
+
 fn update_cell_span(
     matrix: &mut [Vec<CellMeta>],
     or: usize,
@@ -875,6 +909,21 @@ fn build_index_remap(old_len: usize, useful: &[usize]) -> Vec<usize> {
 }
 
 fn check_outer_borders(walls: &GridWalls, final_rows: usize, final_cols: usize) -> bool {
+    let Some((last_r, last_c)) = walls
+        .has_left_outer
+        .len()
+        .checked_sub(1)
+        .zip(walls.has_top_outer.len().checked_sub(1))
+    else {
+        return false;
+    };
+    let all_corners_supported = (walls.has_top_outer[0] || walls.has_left_outer[0])
+        && (walls.has_top_outer[last_c] || walls.has_right_outer[0])
+        && (walls.has_bottom_outer[0] || walls.has_left_outer[last_r])
+        && (walls.has_bottom_outer[last_c] || walls.has_right_outer[last_r]);
+    if !all_corners_supported {
+        return false;
+    }
     if final_rows > 1 && final_cols > 1 {
         return true;
     }
@@ -899,51 +948,19 @@ fn materialize_table(
     if x_coords.len() != col_count + 1 || y_coords.len() != row_count + 1 {
         return None;
     }
-    let mut cells = Vec::new();
-    let mut cell_id_grid = vec![vec![CellId::new(0); col_count]; row_count];
-    for r in 0..row_count {
-        for c in 0..col_count {
-            let meta = &matrix[r][c];
-            if meta.origin_r == r && meta.origin_c == c {
-                let id = CellId::new(cells.len());
-                let bbox = BBox::new(
-                    x_coords[c],
-                    y_coords[r + meta.row_span],
-                    x_coords[c + meta.col_span],
-                    y_coords[r],
-                );
-                cells.push(TableCell::new(
-                    page,
-                    r,
-                    c,
-                    meta.row_span,
-                    meta.col_span,
-                    bbox,
-                ));
-                for grid_row in cell_id_grid.iter_mut().skip(r).take(meta.row_span) {
-                    for slot in grid_row.iter_mut().skip(c).take(meta.col_span) {
-                        *slot = id;
-                    }
-                }
-            }
-        }
-    }
-    let mut rows = Vec::with_capacity(row_count);
-    for (r, cell_ids) in cell_id_grid.into_iter().enumerate() {
-        let row_bbox = BBox::new(
-            x_coords[0],
-            y_coords[r + 1],
-            x_coords[col_count],
-            y_coords[r],
-        );
-        rows.push(TableRow {
+    let (cells, cell_id_grid) =
+        build_materialized_cells(page, row_count, col_count, matrix, &x_coords, &y_coords);
+    let rows = cell_id_grid
+        .into_iter()
+        .enumerate()
+        .map(|(r, cell_ids)| TableRow {
             id: None,
             row_index: r,
-            bbox: row_bbox,
+            bbox: BBox::new(x_coords[0], y_coords[r + 1], x_coords[col_count], y_coords[r]),
             cell_ids,
             is_header_row: false,
-        });
-    }
+        })
+        .collect();
     Some(Table {
         id: None,
         page,
@@ -962,6 +979,39 @@ fn materialize_table(
         previous_table_id: None,
         next_table_id: None,
     })
+}
+
+fn build_materialized_cells(
+    page: PageIndex,
+    row_count: usize,
+    col_count: usize,
+    matrix: &[Vec<CellMeta>],
+    x_coords: &[f32],
+    y_coords: &[f32],
+) -> (Vec<TableCell>, Vec<Vec<CellId>>) {
+    let mut cells = Vec::new();
+    let mut cell_id_grid = vec![vec![CellId::new(0); col_count]; row_count];
+    for r in 0..row_count {
+        for c in 0..col_count {
+            let meta = &matrix[r][c];
+            if meta.origin_r == r && meta.origin_c == c {
+                let id = CellId::new(cells.len());
+                let bbox = BBox::new(
+                    x_coords[c],
+                    y_coords[r + meta.row_span],
+                    x_coords[c + meta.col_span],
+                    y_coords[r],
+                );
+                cells.push(TableCell::new(page, r, c, meta.row_span, meta.col_span, bbox));
+                for grid_row in cell_id_grid.iter_mut().skip(r).take(meta.row_span) {
+                    for slot in grid_row.iter_mut().skip(c).take(meta.col_span) {
+                        *slot = id;
+                    }
+                }
+            }
+        }
+    }
+    (cells, cell_id_grid)
 }
 
 fn collect_table_double_rules(double_rules: &[DoubleRuleHint], table_bbox: BBox) -> Vec<f32> {

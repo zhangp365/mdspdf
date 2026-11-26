@@ -422,11 +422,21 @@ fn build_cell_initial_nodes(
 }
 
 pub(crate) fn insert_by_vertical_center(nodes: &mut Vec<LayoutNode>, item: LayoutNode) {
-    let mid = item.bbox().center().1.0;
-    let pos = nodes
-        .iter()
-        .position(|existing| existing.bbox().center().1.0 < mid)
-        .unwrap_or(nodes.len());
+    let item_box = item.bbox();
+    let mid = item_box.center().1.0;
+    let last_above_overlapping = nodes.iter().rposition(|existing| {
+        let eb = existing.bbox();
+        eb.center().1.0 >= mid
+            && eb.right.0 > item_box.left.0
+            && item_box.right.0 > eb.left.0
+    });
+    let pos = match last_above_overlapping {
+        Some(idx) => idx + 1,
+        None => nodes
+            .iter()
+            .rposition(|existing| existing.bbox().center().1.0 >= mid)
+            .map_or(0, |idx| idx + 1),
+    };
     nodes.insert(pos, item);
 }
 
