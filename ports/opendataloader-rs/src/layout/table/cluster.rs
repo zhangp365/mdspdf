@@ -1,5 +1,5 @@
 use super::{TABLE_OVERLAP_THRESHOLD, TableBordersCollection};
-use crate::layout::list_labels;
+use crate::layout::{caption, list_labels};
 use crate::model::{
     BBox, CellId, LineOrientation, PageIndex, StyledSpan, Table, TableCell, TableCellKind,
     TableRow, VectorLine, is_pdf_whitespace,
@@ -71,6 +71,13 @@ impl RowBand {
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GroupRowSpan {
+    start_row: usize,
+    row_span: usize,
+    col: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -302,10 +309,22 @@ fn should_split_between_rules(
     for band in &bands {
         let text = band.text();
         let trimmed = text.trim();
-        if looks_like_table_caption_or_note(trimmed) {
+        if caption::is_caption_or_note_text(trimmed) {
             return true;
         }
         if band.runs.len() == 1 && band.runs[0].bbox.width().0 > rule_w * 0.72 {
+            return true;
+        }
+    }
+    if bands.len() == 1
+        && bands[0].runs.len() == 1
+        && is_left_aligned_non_banner(&bands[0].runs[0], upper.left, upper.right)
+    {
+        return true;
+    }
+    if bands.len() >= 3 {
+        let multi_run = bands.iter().filter(|b| b.runs.len() >= 2).count();
+        if multi_run * 3 < bands.len() {
             return true;
         }
     }
@@ -318,27 +337,13 @@ fn should_split_between_rules(
     has_excessive_vertical_gap(&bands, MAX_BODY_ROW_GAP_RATIO, MAX_BODY_ROW_GAP_PT)
 }
 
-fn looks_like_table_caption_or_note(trimmed: &str) -> bool {
-    let lower = trimmed.to_ascii_lowercase();
-    trimmed.starts_with("表 ")
-        || trimmed.starts_with("表1")
-        || trimmed.starts_with("表2")
-        || trimmed.starts_with("表3")
-        || trimmed.starts_with("表4")
-        || trimmed.starts_with("表5")
-        || trimmed.starts_with("表6")
-        || trimmed.starts_with("表7")
-        || trimmed.starts_with("表8")
-        || trimmed.starts_with("表9")
-        || trimmed.starts_with("续表")
-        || trimmed.starts_with("附表")
-        || trimmed.starts_with("注：")
-        || trimmed.starts_with("注:")
-        || trimmed.starts_with("资料来源")
-        || trimmed.starts_with("数据来源")
-        || lower.starts_with("table ")
-        || lower.starts_with("note:")
-        || lower.starts_with("source:")
+fn is_left_aligned_non_banner(run: &TokenRun, rule_left: f32, rule_right: f32) -> bool {
+    let rule_w = (rule_right - rule_left).max(1.0);
+    let rule_center = 0.5 * (rule_left + rule_right);
+    let run_center = run.bbox.center().0.0;
+    let is_centered = (run_center - rule_center).abs() <= rule_w * 0.12;
+    let is_left_anchored = (run.bbox.left.0 - rule_left).abs() <= rule_w * 0.15;
+    is_left_anchored && !is_centered
 }
 
 fn collect_sub_rules(
@@ -387,7 +392,9 @@ fn build_ruled_table_from_segment(
     let mut top_y = top_rule.y;
     let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
     if segment.len() == 2
-        && let Some(above) = find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y)
+        && !first_band_looks_like_header(&bands)
+        && let Some(above) =
+            find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
     {
         header_divider_y = Some(top_rule.y);
         top_y = above.top_y + 2.0;
@@ -397,17 +404,22 @@ fn build_ruled_table_from_segment(
         return None;
     }
 
-    let (grouped_bands, row_ys, header_rows) = group_segment_bands(segment, bands, header_divider_y);
-    if grouped_bands.len() < 2 {
+    let raw_header_rows = count_header_bands(&bands, header_divider_y);
+    let raw_body = if raw_header_rows > 0 && raw_header_rows < bands.len() {
+        &bands[raw_header_rows..]
+    } else {
+        &bands[..]
+    };
+    let cols = extract_column_intervals(raw_body, &bands);
+    if cols.len() < 2 {
         return None;
     }
-    let body_slice = if header_rows > 0 && header_rows < grouped_bands.len() {
-        &grouped_bands[header_rows..]
-    } else {
-        &grouped_bands[..]
-    };
-    let cols = extract_column_intervals(body_slice, &grouped_bands);
-    if !passes_table_guardrails(&grouped_bands, &cols, page_width, true) {
+
+    let (grouped_bands, row_ys, header_rows, group_spans) =
+        group_segment_bands(segment, sub_rules, bands, &cols, header_divider_y);
+    if grouped_bands.len() < 2
+        || !passes_table_guardrails(&grouped_bands, &cols, page_width, true)
+    {
         return None;
     }
     let table_bounds = BBox::new(left, bot_rule.y, right, top_y);
@@ -418,6 +430,7 @@ fn build_ruled_table_from_segment(
         Some((table_bounds, &row_ys, header_divider_y)),
         header_rows,
         sub_rules,
+        &group_spans,
         true,
     )?;
     let (double_rule_ys, used_line_indices) =
@@ -429,18 +442,40 @@ fn build_ruled_table_from_segment(
     })
 }
 
+fn first_band_looks_like_header(bands: &[RowBand]) -> bool {
+    if bands.len() < 2 || bands[0].runs.len() < 2 {
+        return false;
+    }
+    let first_bold = bands[0].runs.iter().all(|r| r.is_bold);
+    let second_not_all_bold = bands[1].runs.iter().any(|r| !r.is_bold);
+    if first_bold && second_not_all_bold {
+        return true;
+    }
+    let first_no_numeric = bands[0]
+        .runs
+        .iter()
+        .all(|r| !looks_numeric_cell(r.text.trim()));
+    let second_has_numeric = bands[1]
+        .runs
+        .iter()
+        .any(|r| looks_numeric_cell(r.text.trim()));
+    first_no_numeric && second_has_numeric
+}
+
 fn group_segment_bands(
     segment: &[HorizontalRule],
+    sub_rules: &[HorizontalRule],
     bands: Vec<RowBand>,
+    cols: &[ColInterval],
     header_divider_y: Option<f32>,
-) -> (Vec<RowBand>, Vec<f32>, usize) {
+) -> (Vec<RowBand>, Vec<f32>, usize, Vec<GroupRowSpan>) {
     let internal_rules = &segment[1..segment.len().saturating_sub(1)];
     if internal_rules.len() >= 2 && rules_separate_body_rows(segment, &bands) {
-        group_bands_by_rules(segment, &bands)
+        group_bands_by_rules(segment, sub_rules, &bands, cols)
     } else {
         let header_rows = count_header_bands(&bands, header_divider_y);
         let merged = merge_wrapped_body_bands(bands, header_rows);
-        (merged, Vec::new(), header_rows)
+        (merged, Vec::new(), header_rows, Vec::new())
     }
 }
 
@@ -490,6 +525,7 @@ fn find_header_band_above_rule(
     left: f32,
     right: f32,
     rule_y: f32,
+    below_bands: &[RowBand],
 ) -> Option<RowBand> {
     let above: Vec<StyledSpan> = spans
         .iter()
@@ -504,11 +540,16 @@ fn find_header_band_above_rule(
         .collect();
     let bands = build_row_bands(&above);
     let candidate = bands.into_iter().last()?;
-    if candidate.runs.len() >= 2 && !looks_like_table_caption_or_note(candidate.text().trim()) {
-        Some(candidate)
-    } else {
-        None
+    if candidate.runs.len() < 2 || caption::is_caption_or_note_text(candidate.text().trim()) {
+        return None;
     }
+    if !below_bands.is_empty() {
+        let cols = extract_column_intervals(below_bands, below_bands);
+        if cols.len() >= 2 && count_occupied_cols(&candidate, &cols) < 2 {
+            return None;
+        }
+    }
+    Some(candidate)
 }
 
 fn rules_separate_body_rows(segment: &[HorizontalRule], bands: &[RowBand]) -> bool {
@@ -526,10 +567,16 @@ fn rules_separate_body_rows(segment: &[HorizontalRule], bands: &[RowBand]) -> bo
 
 fn group_bands_by_rules(
     segment: &[HorizontalRule],
+    sub_rules: &[HorizontalRule],
     bands: &[RowBand],
-) -> (Vec<RowBand>, Vec<f32>, usize) {
+    cols: &[ColInterval],
+) -> (Vec<RowBand>, Vec<f32>, usize, Vec<GroupRowSpan>) {
     let mut grouped: Vec<RowBand> = Vec::new();
     let mut y_coords: Vec<f32> = Vec::new();
+    let mut group_spans: Vec<GroupRowSpan> = Vec::new();
+    let mut header_rows = 1usize;
+    let mut non_empty_slots = 0usize;
+
     for pair in segment.windows(2) {
         let upper_y = pair[0].y;
         let lower_y = pair[1].y;
@@ -546,10 +593,157 @@ fn group_bands_by_rules(
         if y_coords.is_empty() {
             y_coords.push(upper_y);
         }
-        y_coords.push(lower_y);
-        grouped.push(merge_row_band_slice(&slot_bands));
+        let slot_idx = non_empty_slots;
+        non_empty_slots += 1;
+        if slot_idx == 0 {
+            let has_sub = sub_rules
+                .iter()
+                .any(|sr| sr.y < upper_y - 1.0 && sr.y > lower_y + 1.0);
+            if has_sub && slot_bands.len() >= 2 {
+                header_rows = slot_bands.len();
+                append_slot_records(&slot_bands, upper_y, lower_y, &mut grouped, &mut y_coords);
+            } else {
+                grouped.push(merge_row_band_slice(&slot_bands));
+                y_coords.push(lower_y);
+            }
+            continue;
+        }
+        if slot_bands.len() >= 2 && should_split_slot_into_records(&slot_bands, cols) {
+            let start_row = grouped.len();
+            let (records, spans_in_slot) = split_grouped_slot(&slot_bands, cols, start_row);
+            group_spans.extend(spans_in_slot);
+            append_owned_slot_records(records, upper_y, lower_y, &mut grouped, &mut y_coords);
+        } else {
+            grouped.push(merge_row_band_slice(&slot_bands));
+            y_coords.push(lower_y);
+        }
     }
-    (grouped, y_coords, 1)
+    (grouped, y_coords, header_rows, group_spans)
+}
+
+fn should_split_slot_into_records(slot_bands: &[&RowBand], cols: &[ColInterval]) -> bool {
+    let multi: Vec<&RowBand> = slot_bands
+        .iter()
+        .copied()
+        .filter(|b| count_occupied_cols(b, cols) >= 2)
+        .collect();
+    if multi.len() < 2 {
+        return false;
+    }
+    if cols.len() >= 3 {
+        return true;
+    }
+    multi.iter().skip(1).any(|b| {
+        b.runs
+            .iter()
+            .any(|r| looks_numeric_cell(r.text.trim()) || r.text.trim().chars().count() <= 16)
+    })
+}
+
+fn split_grouped_slot(
+    slot_bands: &[&RowBand],
+    cols: &[ColInterval],
+    start_row: usize,
+) -> (Vec<RowBand>, Vec<GroupRowSpan>) {
+    let mut primary: Vec<RowBand> = Vec::new();
+    let mut singles: Vec<(usize, &RowBand)> = Vec::new();
+    for &band in slot_bands {
+        let occ = occupied_col_indices(band, cols);
+        if occ.len() >= 2 {
+            primary.push(band.clone());
+        } else if let Some(&col) = occ.first() {
+            singles.push((col, band));
+        }
+    }
+    if primary.len() < 2 {
+        return (vec![merge_row_band_slice(slot_bands)], Vec::new());
+    }
+    let mut group_spans = Vec::new();
+    let mut label_cols = Vec::new();
+    for col in 0..cols.len() {
+        let prim_hits = primary
+            .iter()
+            .filter(|b| band_occupies_col(b, cols[col]))
+            .count();
+        let single_hits = singles.iter().filter(|&&(c, _)| c == col).count();
+        if prim_hits == 0 && single_hits == 1 {
+            group_spans.push(GroupRowSpan {
+                start_row,
+                row_span: primary.len(),
+                col,
+            });
+            label_cols.push(col);
+        } else if col == 0 && prim_hits == 1 && single_hits == 0 {
+            group_spans.push(GroupRowSpan {
+                start_row,
+                row_span: primary.len(),
+                col,
+            });
+        }
+    }
+    for (col, band) in singles {
+        if label_cols.contains(&col) {
+            continue;
+        }
+        if let Some(target) = find_owner_record_above(&mut primary, band.baseline) {
+            target.bottom_y = target.bottom_y.min(band.bottom_y);
+            target.runs.extend(band.runs.iter().cloned());
+        }
+    }
+    (primary, group_spans)
+}
+
+fn occupied_col_indices(band: &RowBand, cols: &[ColInterval]) -> Vec<usize> {
+    cols.iter()
+        .enumerate()
+        .filter_map(|(idx, &col)| band_occupies_col(band, col).then_some(idx))
+        .collect()
+}
+
+fn band_occupies_col(band: &RowBand, col: ColInterval) -> bool {
+    band.runs
+        .iter()
+        .any(|r| r.bbox.right.0 >= col.left - 1.0 && r.bbox.left.0 <= col.right + 1.0)
+}
+
+fn find_owner_record_above<'a>(records: &'a mut [RowBand], baseline: f32) -> Option<&'a mut RowBand> {
+    let idx = records
+        .iter()
+        .rposition(|r| r.baseline >= baseline)
+        .unwrap_or(0);
+    records.get_mut(idx)
+}
+
+fn append_slot_records(
+    records: &[&RowBand],
+    upper_y: f32,
+    lower_y: f32,
+    grouped: &mut Vec<RowBand>,
+    y_coords: &mut Vec<f32>,
+) {
+    let owned: Vec<RowBand> = records.iter().map(|b| (*b).clone()).collect();
+    append_owned_slot_records(owned, upper_y, lower_y, grouped, y_coords);
+}
+
+fn append_owned_slot_records(
+    records: Vec<RowBand>,
+    upper_y: f32,
+    lower_y: f32,
+    grouped: &mut Vec<RowBand>,
+    y_coords: &mut Vec<f32>,
+) {
+    let mut prev_y = upper_y;
+    for i in 0..records.len() {
+        if i + 1 < records.len() {
+            let mid = 0.5 * (records[i].bottom_y + records[i + 1].top_y);
+            let clamped = mid.clamp(lower_y + 0.1, (prev_y - 0.1).max(lower_y + 0.1));
+            y_coords.push(clamped);
+            prev_y = clamped;
+        } else {
+            y_coords.push(lower_y);
+        }
+    }
+    grouped.extend(records);
 }
 
 fn merge_row_band_slice(slice: &[&RowBand]) -> RowBand {
@@ -701,7 +895,7 @@ fn build_borderless_table_from_block(
     if !passes_table_guardrails(block, &cols, page_width, false) {
         return None;
     }
-    build_table_from_bands(page, block, &cols, None, 1, &[], true)
+    build_table_from_bands(page, block, &cols, None, 1, &[], &[], true)
 }
 
 fn expand_spans_by_wide_gaps(
@@ -1116,6 +1310,7 @@ fn has_excessive_vertical_gap(bands: &[RowBand], ratio: f32, max_pt: f32) -> boo
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_table_from_bands(
     page: PageIndex,
     bands: &[RowBand],
@@ -1123,6 +1318,7 @@ fn build_table_from_bands(
     ruled: Option<(BBox, &[f32], Option<f32>)>,
     header_rows: usize,
     sub_rules: &[HorizontalRule],
+    group_spans: &[GroupRowSpan],
     is_borderless: bool,
 ) -> Option<Table> {
     let row_count = bands.len();
@@ -1146,8 +1342,44 @@ fn build_table_from_bands(
             &mut grid,
         );
     }
+    populate_group_row_spans(page, group_spans, &x_coords, &y_coords, &mut cells, &mut grid);
     fill_remaining_grid_cells(page, header_rows, &x_coords, &y_coords, &mut cells, &mut grid);
     assemble_table(page, col_count, x_coords, y_coords, cells, &grid, header_rows, is_borderless)
+}
+
+fn populate_group_row_spans(
+    page: PageIndex,
+    group_spans: &[GroupRowSpan],
+    x_coords: &[f32],
+    y_coords: &[f32],
+    cells: &mut Vec<TableCell>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let row_count = grid.len();
+    let col_count = grid.first().map_or(0, Vec::len);
+    for span in group_spans {
+        if span.row_span < 2
+            || span.col >= col_count
+            || span.start_row + span.row_span > row_count
+        {
+            continue;
+        }
+        let range = span.start_row..span.start_row + span.row_span;
+        if range.clone().any(|r| grid[r][span.col].is_some()) {
+            continue;
+        }
+        let cid = CellId::new(cells.len());
+        let bbox = BBox::new(
+            x_coords[span.col],
+            y_coords[span.start_row + span.row_span],
+            x_coords[span.col + 1],
+            y_coords[span.start_row],
+        );
+        cells.push(TableCell::new(page, span.start_row, span.col, span.row_span, 1, bbox));
+        for row in grid.iter_mut().skip(span.start_row).take(span.row_span) {
+            row[span.col] = Some(cid);
+        }
+    }
 }
 
 fn fill_remaining_grid_cells(

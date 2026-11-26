@@ -383,9 +383,9 @@ fn match_english_caption(trimmed: &str, is_table: bool) -> f32 {
 
 fn match_chinese_caption(trimmed: &str, is_table: bool) -> Option<f32> {
     let prefixes: &[&str] = if is_table {
-        &["附表", "表格", "续表", "表"]
+        &["附表", "图表", "表格", "续表", "表"]
     } else {
-        &["附图", "插图", "图"]
+        &["附图", "插图", "图表", "图"]
     };
     let rest = prefixes.iter().find_map(|p| trimmed.strip_prefix(p))?;
     let after_space = rest.trim_start();
@@ -403,6 +403,67 @@ fn match_chinese_caption(trimmed: &str, is_table: bool) -> Option<f32> {
         prob += CAPTION_PARAMS[5];
     }
     Some(prob)
+}
+
+pub(crate) fn is_figure_caption_text(trimmed: &str) -> bool {
+    let trimmed = trimmed.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !trimmed.starts_with("图表")
+        && let Some(rest) = ["附图", "插图", "图"]
+            .iter()
+            .find_map(|p| trimmed.strip_prefix(p))
+    {
+        let after = rest.trim_start();
+        if chinese_or_ascii_caption_number_len(after) > 0 {
+            return true;
+        }
+    }
+    let word_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let lower = trimmed[..word_end].to_ascii_lowercase();
+    if matches!(lower.as_str(), "figure" | "fig." | "fig" | "chart" | "image") {
+        let rest = trimmed[word_end..].trim_start();
+        if rest.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_caption_or_note_text(trimmed: &str) -> bool {
+    let trimmed = trimmed.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_figure_caption_text(trimmed) {
+        return true;
+    }
+    if trimmed.starts_with("图表") || trimmed.starts_with("续表") || trimmed.starts_with("附表")
+    {
+        return true;
+    }
+    if let Some(rest) = ["表格", "表"].iter().find_map(|p| trimmed.strip_prefix(p)) {
+        let after = rest.trim_start();
+        if chinese_or_ascii_caption_number_len(after) > 0
+            || rest.starts_with([' ', '\t', ':', '：'])
+        {
+            return true;
+        }
+    }
+    const CN_NOTES: &[&str] = &[
+        "注：", "注:", "备注：", "备注:", "来源：", "来源:", "资料来源", "数据来源", "单位：",
+        "单位:",
+    ];
+    if CN_NOTES.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const EN_PREFIXES: &[&str] = &[
+        "table ", "tab. ", "tab ", "figure ", "fig. ", "fig ", "chart ", "exhibit ", "note:",
+        "notes:", "source:", "sources:",
+    ];
+    EN_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 fn chinese_or_ascii_caption_number_len(text: &str) -> usize {
