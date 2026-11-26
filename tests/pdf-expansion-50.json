@@ -1,0 +1,1828 @@
+{
+  "collection_date": "2026-11-26",
+  "purpose": "新增50份转换测试材料；仅收集输入及上游参考，尚未执行转换验收。",
+  "sources": {
+    "omnidocbench": {
+      "repo": "opendatalab/OmniDocBench",
+      "revision": "f5f559bddf50e36f7f9899d842d0006f13ce8afc"
+    },
+    "olmocr-bench": {
+      "repo": "allenai/olmOCR-bench",
+      "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711"
+    },
+    "extractbench": {
+      "repo": "llamaindex/ExtractBench",
+      "revision": "f9b910906cd7e73cc9eb5379a8d5d935c67b92c4"
+    },
+    "readoc": {
+      "repo": "icip-cas/READoc",
+      "revision": "afa047715184ac319046ce0230a6109cd270e6fc",
+      "host": "github"
+    },
+    "docx-bench": {
+      "archives": {
+        "pdf.zip": {
+          "url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1",
+          "size": 808900734
+        },
+        "docx.zip": {
+          "url": "https://zenodo.org/api/records/22828089/files/docx.zip/content",
+          "size": 139829682
+        }
+      }
+    },
+    "office2pdf": {
+      "repo": "developer0hye/office2pdf",
+      "revision": "e02eee43b7b96c2666c0d2233c8d77b74d77b144",
+      "host": "github"
+    }
+  },
+  "samples": [
+    {
+      "id": "46-word-01-0084",
+      "source": "docx-bench",
+      "path": "pdf/01-0084.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        120377876,
+        120791778
+      ],
+      "intended_output": "docx",
+      "sha256": "84e1ec84063ba3f8466c914b59cefe3a80f2fcc52e7f984169a990758845ad0d",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/01-0084.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          41143237,
+          41159953
+        ],
+        "sha256": "1b79d4efa64807b9443c373fb361a1f9db820a473806278c508d35281f31d853",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4528
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        40
+      ],
+      "reference_docx_cells": 274,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "47-word-01-0196",
+      "source": "docx-bench",
+      "path": "pdf/01-0196.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        220678209,
+        220762745
+      ],
+      "intended_output": "docx",
+      "sha256": "74bb7e38a552de0f8dd527cc8417b8cd6b227abcd93a127da7d895ab238612da",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/01-0196.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          6357026,
+          6373454
+        ],
+        "sha256": "6700aa49e966fa068ab92fe1f288f59e97b9e416a6b7129184ead1515acc482c",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        5318
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        21
+      ],
+      "reference_docx_cells": 243,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "48-word-03-0172",
+      "source": "docx-bench",
+      "path": "pdf/03-0172.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        390580683,
+        390600970
+      ],
+      "intended_output": "docx",
+      "sha256": "90918095e8adb8173c2ed4df3402ea56c8a3b4dbfcf69276c2e4cd66ab566eba",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/03-0172.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          120183242,
+          120191035
+        ],
+        "sha256": "c008735af64637c8f5a6bd6badab29c6d0675bdbc745af27bf4a1a098aadb5ff",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1379
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        15
+      ],
+      "reference_docx_cells": 30,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "49-word-03-0272",
+      "source": "docx-bench",
+      "path": "pdf/03-0272.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        136720182,
+        136760965
+      ],
+      "intended_output": "docx",
+      "sha256": "2ec4f3219845e36fcc4217cb95b726d5b41744a788bb81657fe32ea217d0c2ad",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/03-0272.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          125351369,
+          125363899
+        ],
+        "sha256": "f33515878254628b0b56be9a762b414f6969f55ed253ffe2a14141a9a9ec0097",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        3531
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        13
+      ],
+      "reference_docx_cells": 26,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "50-word-03-0242",
+      "source": "docx-bench",
+      "path": "pdf/03-0242.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        573994522,
+        574053651
+      ],
+      "intended_output": "docx",
+      "sha256": "aa3edda57b138de3182a8aa0f4868ee16e21fd3d18f8d397695d8667b4e90888",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/03-0242.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          52261128,
+          52280155
+        ],
+        "sha256": "46f83d6217847892cb92b78164607b6bb1b192ac6d6c74a4f3ff00ce85631eb8",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        3486
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        13
+      ],
+      "reference_docx_cells": 26,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "51-word-04-0012",
+      "source": "docx-bench",
+      "path": "pdf/04-0012.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        327302281,
+        327348911
+      ],
+      "intended_output": "docx",
+      "sha256": "7366870bba157aad14d03f68570d1fa41100f3be22b91116e267fe12b24955d6",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/04-0012.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          41776655,
+          41868806
+        ],
+        "sha256": "05993b42ab22d7f08dbd24766943c4a782cf6bdce9c1071f057643633c94420e",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4009
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        25
+      ],
+      "reference_docx_cells": 367,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "52-word-04-0025",
+      "source": "docx-bench",
+      "path": "pdf/04-0025.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        275134916,
+        275175225
+      ],
+      "intended_output": "docx",
+      "sha256": "8104d6f5b528c5c4921f01478b808763c629799c144071fc7ae3d8503c62206a",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/04-0025.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          85197774,
+          85321950
+        ],
+        "sha256": "6b6d9412134198418e85f2b6b17d039f9be63ec9fa8035f3a263a4ecba66a711",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4873
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        26
+      ],
+      "reference_docx_cells": 280,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "53-word-04-0138",
+      "source": "docx-bench",
+      "path": "pdf/04-0138.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        251707774,
+        251755761
+      ],
+      "intended_output": "docx",
+      "sha256": "b0608e61fe27aa43f97df8d66192f53cdda50ebd289a3eddc1cf36182e7adaf6",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/04-0138.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          22123003,
+          22238662
+        ],
+        "sha256": "a13523f696acd7630f8c85f21b9db81dffce6f0566d766eb50d74c00ae498ca2",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4320
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        25
+      ],
+      "reference_docx_cells": 386,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "54-docx-invoice-en",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/01_invoice_en.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "intended_output": "docx",
+      "synthetic": true,
+      "sha256": "92d45ff6b38e58a571680f7fedc4b3fa71c5683bbeaec2dd42a54afde471d045",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/01_invoice_en.docx",
+        "sha256": "fd7b1914eaf638687ba85fd61ce394dcbc675e22fbf5d4fa1546ba8b0f4399e1",
+        "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/sources/docx/01_invoice_en.docx"
+      },
+      "upstream_features": [
+        "logo images",
+        "billing metadata",
+        "fixed-width item table",
+        "currency totals",
+        "preserved spaces"
+      ],
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        544
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        7
+      ],
+      "reference_docx_cells": 26,
+      "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/expected/docx/01_invoice_en.pdf"
+    },
+    {
+      "id": "55-docx-product-spec-en",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/07_product_spec_en.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "intended_output": "docx",
+      "synthetic": true,
+      "sha256": "8771200e50d89de7b3b1545108a40279401e1f25d3de167a9fee62bf152d851b",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/07_product_spec_en.docx",
+        "sha256": "eafe9ca5823c9ef882c5eceb4bd73bc6a4527c4c4fa3a5f315bd6d5d75f34a66",
+        "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/sources/docx/07_product_spec_en.docx"
+      },
+      "upstream_features": [
+        "landscape section",
+        "explicit unequal columns",
+        "merged table headers",
+        "fills",
+        "borders",
+        "numeric alignment"
+      ],
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        676
+      ],
+      "reference_docx_tables": 1,
+      "reference_docx_table_rows": [
+        7
+      ],
+      "reference_docx_cells": 49,
+      "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/expected/docx/07_product_spec_en.pdf"
+    },
+    {
+      "id": "56-book-table-1",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60368448.pdf_343.pdf",
+      "category": "表格",
+      "language": "中文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "book",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "table_horizontal",
+            "table_omission_line"
+          ]
+        },
+        "page_no": 343,
+        "height": 2095,
+        "width": 1504,
+        "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-60368448.pdf_343.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/56-book-table-1.json",
+        "sha256": "3ebd43e390a7fc9b39709cde2ad8c2cb681e2d81b74c60ae047b61affbae31c1"
+      },
+      "sha256": "6fcc90732038949b93aa42336e994ced21bbc3807e0ae77242df66d6003a5e6f",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        590
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60368448.pdf_343.pdf"
+    },
+    {
+      "id": "57-book-table-2",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60403612.pdf_179.pdf",
+      "category": "表格",
+      "language": "中文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "book",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "table_horizontal",
+            "table_omission_line",
+            "table_span",
+            "table_with_formula"
+          ]
+        },
+        "page_no": 179,
+        "height": 2025,
+        "width": 1434,
+        "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-60403612.pdf_179.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/57-book-table-2.json",
+        "sha256": "05695800ea8341a9c11e6bad4ac17a5369f4a5bddaf6eab3235027a2c6deefd4"
+      },
+      "sha256": "1c9a784d0b4ba7496f6068f0ad56885bab0c6cc206fd7ff0b26cae7cc4a9ef1e",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1255
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60403612.pdf_179.pdf"
+    },
+    {
+      "id": "58-book-table-3",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60482015.pdf_56.pdf",
+      "category": "表格",
+      "language": "中文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "book",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "table_horizontal",
+            "table_omission_line"
+          ]
+        },
+        "page_no": 56,
+        "height": 1756,
+        "width": 1252,
+        "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-60482015.pdf_56.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/58-book-table-3.json",
+        "sha256": "49aaf17848a5f007b68c6ed672de381b2c3de2f2704a49f52d954ef4d03d0cc9"
+      },
+      "sha256": "940ce6cf0ab7b2b98dabc611294d3d2c7dba010a107925f3412d68fdb96172d3",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1176
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-60482015.pdf_56.pdf"
+    },
+    {
+      "id": "59-book-table-4",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61323717.pdf_203.pdf",
+      "category": "表格",
+      "language": "中文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "book",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "table_full_line",
+            "table_horizontal",
+            "table_span"
+          ]
+        },
+        "page_no": 203,
+        "height": 1701,
+        "width": 1189,
+        "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-61323717.pdf_203.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/59-book-table-4.json",
+        "sha256": "f098be4335b9729c928dc417416be4dffcb8d833165467d20782356c37f79e2d"
+      },
+      "sha256": "66fecf3541bed2975af289dfb82c685435c95392d8f2d9b978e63a8618807902",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1043
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61323717.pdf_203.pdf"
+    },
+    {
+      "id": "60-book-table-5",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61510621.pdf_161.pdf",
+      "category": "表格",
+      "language": "中文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "book",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "table_full_line",
+            "table_horizontal"
+          ]
+        },
+        "page_no": 161,
+        "height": 1867,
+        "width": 1323,
+        "image_path": "docstructbench_dianzishu_zhongwenzaixian-o.O-61510621.pdf_161.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/60-book-table-5.json",
+        "sha256": "65fbaf70ba290e764edd0b6ad21454ce134a79d1dc98241138c19b79505117a3"
+      },
+      "sha256": "d16d33051e7aaf09877ac29ec7deca0fc22e5bbdac9dfb60bfe945eeed0fc3f0",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1037
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/docstructbench_dianzishu_zhongwenzaixian-o.O-61510621.pdf_161.pdf"
+    },
+    {
+      "id": "61-cross-1",
+      "source": "extractbench",
+      "path": "docs/short/13f__dedeker_financial_llc.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "sha256": "612289723da0dd9c69d540471803cd27c242e7dc773fa36a57ebfa4ac03eaffa",
+      "pages": 2,
+      "focus_pages": [
+        1,
+        2
+      ],
+      "page_text_chars": [
+        2914,
+        1460
+      ],
+      "source_url": "https://huggingface.co/datasets/llamaindex/ExtractBench/resolve/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/docs/short/13f__dedeker_financial_llc.pdf",
+      "upstream_tags": [
+        "source:real",
+        "challenge:T1.a",
+        "challenge:T1.b",
+        "structure:S3",
+        "delivery:G1",
+        "length:short",
+        "domain:D1"
+      ],
+      "annotation": {
+        "upstream_path": "short.jsonl",
+        "record_id": "short/13f__dedeker_financial_llc",
+        "local_path": "target/pdf-expansion-50/annotations/61-cross-1.json",
+        "sha256": "6f2c830c80c6f6dc2d1d5c28c741910f11ffb63121e67bb69ecc8842995ee3db"
+      }
+    },
+    {
+      "id": "62-cross-4",
+      "source": "extractbench",
+      "path": "docs/short/pershing_0001.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "sha256": "cd5e78d0712d920e321c28a6a4d2c8897157f24ae3b8f2a7ddb243dcbcd94d81",
+      "pages": 8,
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "page_text_chars": [
+        3655,
+        2835,
+        8327,
+        9068,
+        5501,
+        3158,
+        2615,
+        4280
+      ],
+      "source_url": "https://huggingface.co/datasets/llamaindex/ExtractBench/resolve/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/docs/short/pershing_0001.pdf",
+      "upstream_tags": [
+        "source:real",
+        "challenge:T1.a",
+        "challenge:T3.c",
+        "challenge:T1.b",
+        "structure:S1",
+        "structure:S3",
+        "length:short",
+        "domain:D1"
+      ],
+      "annotation": {
+        "upstream_path": "short.jsonl",
+        "record_id": "short/pershing_0001",
+        "local_path": "target/pdf-expansion-50/annotations/62-cross-4.json",
+        "sha256": "34f4bd228cfd3f195b0b10f14890badaa248546b91577fcbc666f36d41d590db"
+      }
+    },
+    {
+      "id": "63-cross-6",
+      "source": "extractbench",
+      "path": "docs/short/nport__gabelli_growth_fund_2025q4.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "sha256": "6b1890cc78823387e82f41c03913e8c5a3730414c54b685d6ea3ea9809e0e023",
+      "pages": 3,
+      "focus_pages": [
+        1,
+        2,
+        3
+      ],
+      "page_text_chars": [
+        2387,
+        2405,
+        1275
+      ],
+      "source_url": "https://huggingface.co/datasets/llamaindex/ExtractBench/resolve/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/docs/short/nport__gabelli_growth_fund_2025q4.pdf",
+      "upstream_tags": [
+        "source:real",
+        "challenge:T1.a",
+        "challenge:T1.e",
+        "challenge:T1.b",
+        "structure:S5",
+        "structure:S3",
+        "delivery:G1",
+        "length:short",
+        "domain:D1"
+      ],
+      "annotation": {
+        "upstream_path": "short.jsonl",
+        "record_id": "short/nport__gabelli_growth_fund_2025q4",
+        "local_path": "target/pdf-expansion-50/annotations/63-cross-6.json",
+        "sha256": "366ace6199171b9c31c407dcbb2584c039105e9caa4eb120cd5844aa3d7e6974"
+      }
+    },
+    {
+      "id": "64-cross-7",
+      "source": "extractbench",
+      "path": "docs/short/mission-tx-tyler-invoice.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "sha256": "e9f18a603c0f9ce128463d30e964b04058c22aaeda7098ca0703fdabe874694a",
+      "pages": 2,
+      "focus_pages": [
+        1,
+        2
+      ],
+      "page_text_chars": [
+        2197,
+        1944
+      ],
+      "source_url": "https://huggingface.co/datasets/llamaindex/ExtractBench/resolve/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/docs/short/mission-tx-tyler-invoice.pdf",
+      "upstream_tags": [
+        "source:real",
+        "challenge:T3.b",
+        "challenge:T1.b",
+        "structure:S3",
+        "length:short",
+        "domain:D1"
+      ],
+      "annotation": {
+        "upstream_path": "short.jsonl",
+        "record_id": "short/mission-tx-tyler-invoice",
+        "local_path": "target/pdf-expansion-50/annotations/64-cross-7.json",
+        "sha256": "0ea0e7df3c584ec8e25d875f26539a3a5284841915b9b4fb0fe9a729e1ec27ed"
+      }
+    },
+    {
+      "id": "65-cross-8",
+      "source": "extractbench",
+      "path": "docs/short/sched_i__the_women_s_foundation_of_colorado_inc_ty2024.pdf",
+      "category": "表格",
+      "language": "英文",
+      "review": "核对表头、行列映射、数值、合并单元格及跨页续表。",
+      "sha256": "d85a99dd62f6398057e1baceb2597f76e65da432f7620308eb89cad5c66eda30",
+      "pages": 7,
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "page_text_chars": [
+        2306,
+        2117,
+        2044,
+        2173,
+        2079,
+        2162,
+        722
+      ],
+      "source_url": "https://huggingface.co/datasets/llamaindex/ExtractBench/resolve/f9b910906cd7e73cc9eb5379a8d5d935c67b92c4/docs/short/sched_i__the_women_s_foundation_of_colorado_inc_ty2024.pdf",
+      "upstream_tags": [
+        "source:real",
+        "challenge:T1.b",
+        "challenge:T1.e",
+        "challenge:T1.a",
+        "structure:S3",
+        "structure:S5",
+        "delivery:G1",
+        "length:short",
+        "domain:D1"
+      ],
+      "annotation": {
+        "upstream_path": "short.jsonl",
+        "record_id": "short/sched_i__the_women_s_foundation_of_colorado_inc_ty2024",
+        "local_path": "target/pdf-expansion-50/annotations/65-cross-8.json",
+        "sha256": "72269526fef55761f86d8871ce0fd268a9c255700315b1ad814615631ffcbb00"
+      }
+    },
+    {
+      "id": "66-word-01-0036",
+      "source": "docx-bench",
+      "path": "pdf/01-0036.pdf",
+      "category": "正文",
+      "language": "中文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        244406027,
+        245168715
+      ],
+      "intended_output": "docx",
+      "sha256": "39e7816a0c5c38c7f5524596819934280c6182b212c02a1ba78ec632362669ef",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/01-0036.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          6206577,
+          6223386
+        ],
+        "sha256": "79040006e689b7ee53fedf236f1f5f5054f1f4f693f2b0c3ad2fc095d75bf872",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1167
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "67-word-02-0035",
+      "source": "docx-bench",
+      "path": "pdf/02-0035.pdf",
+      "category": "正文",
+      "language": "繁体中文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        155879962,
+        156184235
+      ],
+      "intended_output": "docx",
+      "sha256": "18de4fed6fcbf2036612517be21514be0eaf9c95c2ecfb7faa1170d62adf0a60",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/02-0035.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          99585163,
+          99591988
+        ],
+        "sha256": "d529159b5db6397d549411a69b7ddc11ea4fab801300b5954aa263b121e3df69",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        298
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "68-word-07-0063",
+      "source": "docx-bench",
+      "path": "pdf/07-0063.pdf",
+      "category": "正文",
+      "language": "中文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        259054364,
+        259538701
+      ],
+      "intended_output": "docx",
+      "sha256": "66ed0e1504e58ec70f873016f844603c4a802450291340b83bc0c611515eb6ad",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/07-0063.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          39298873,
+          39306189
+        ],
+        "sha256": "c60dc57128d588187e21f07da26ca956b1b404d0310b26f75192774811ff1bac",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        680
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "69-docx-resume-en",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/04_resume_en.pdf",
+      "category": "正文",
+      "language": "英文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "intended_output": "docx",
+      "synthetic": true,
+      "sha256": "02c036624d086cbddd356d64c548014d5a2203590e8aa63dc2f88b4a49a56f57",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/04_resume_en.docx",
+        "sha256": "246b041e2b6e1231d8fb06e250536df65503a45df3c23e9612aa2e55c27ef706",
+        "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/sources/docx/04_resume_en.docx"
+      },
+      "upstream_features": [
+        "paragraph borders",
+        "compact hierarchy",
+        "date ranges",
+        "inline emphasis",
+        "bulleted achievements"
+      ],
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        819
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/expected/docx/04_resume_en.pdf"
+    },
+    {
+      "id": "70-docx-official-letter-ko",
+      "source": "office2pdf",
+      "path": "tests/golden_mocks/business/expected/docx/06_official_letter_ko.pdf",
+      "category": "正文",
+      "language": "韩文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "intended_output": "docx",
+      "synthetic": true,
+      "sha256": "265ca26ccf6c60ced77e449ff779e44a0688277740cfe4335655ea38ed15f407",
+      "docx": {
+        "source": "office2pdf",
+        "path": "tests/golden_mocks/business/sources/docx/06_official_letter_ko.docx",
+        "sha256": "e8d822ce5a83414c1219824407ee48a1916e981c4605dab9b92f0157b5adaca8",
+        "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/sources/docx/06_official_letter_ko.docx"
+      },
+      "upstream_features": [
+        "paragraph borders",
+        "aligned labels",
+        "preserved spaces",
+        "numbered body",
+        "formal closing",
+        "Korean typography"
+      ],
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        446
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://raw.githubusercontent.com/developer0hye/office2pdf/e02eee43b7b96c2666c0d2233c8d77b74d77b144/tests/golden_mocks/business/expected/docx/06_official_letter_ko.pdf"
+    },
+    {
+      "id": "71-text_PPT2PDF-2",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaopptmerge_yanbaoPPT_5945.pdf",
+      "category": "正文",
+      "language": "中文与英文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "sha256": "adc86cffeed44d0c81e182adcc209f7acff0f935aaf5d15d03c087a70a7b2f62",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "PPT2PDF",
+          "language": "en_ch_mixed",
+          "layout": "single_column",
+          "special_issue": [
+            "colorful_backgroud"
+          ]
+        },
+        "page_no": 5945,
+        "height": 1500,
+        "width": 2000,
+        "image_path": "yanbaopptmerge_yanbaoPPT_5945.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/71-text_PPT2PDF-2.json",
+        "sha256": "04e86b8c662518c62adc511ed807f36349ce274c19fb806593f270e52c6c3e45"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        390
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/yanbaopptmerge_yanbaoPPT_5945.pdf"
+    },
+    {
+      "id": "72-text_PPT2PDF-3",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaopptmerge_yanbaoPPT_4630.pdf",
+      "category": "正文",
+      "language": "中文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "sha256": "484dc70dbd53efade0cc07b8adb4b3235d9999ecf937a5cae6cad7fae5a225ed",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "PPT2PDF",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "colorful_backgroud"
+          ]
+        },
+        "page_no": 4630,
+        "height": 1500,
+        "width": 2667,
+        "image_path": "yanbaopptmerge_yanbaoPPT_4630.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/72-text_PPT2PDF-3.json",
+        "sha256": "bbcc62823598f6c99548d91c59c98c92a4c309c2753dbba90bedea88b889e00c"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        425
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/yanbaopptmerge_yanbaoPPT_4630.pdf"
+    },
+    {
+      "id": "73-extra-2",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_1303.pdf",
+      "category": "正文",
+      "language": "中文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "sha256": "95793faa881bcf6e4cf5072e3684876885543ccd08dcd5345991d617114150e1",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "colorful_textbook",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "None"
+          ]
+        },
+        "page_no": 2006,
+        "height": 2048,
+        "width": 1449,
+        "image_path": "jiaocaineedrop_jiaocai_needrop_en_1303.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/73-extra-2.json",
+        "sha256": "f62784716bcebbbd33a3013df581a55a93ef6737888ed0deb97d4db84e36f209"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1161
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_1303.pdf"
+    },
+    {
+      "id": "74-github-524987682",
+      "source": "readoc",
+      "path": "data/github/pdf/524987682.pdf",
+      "category": "正文",
+      "language": "英文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "sha256": "230b27de9e7622c9dd17b442ce2149de84d167abe09a6402a6c1f99753ab6d7b",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/github/markdown/524987682.md",
+        "sha256": "0934f89b72d61afbb52f7c507c65c055c0344aca3b40fb5da9f5d6884c007e57",
+        "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/github/markdown/524987682.md"
+      },
+      "pages": 2,
+      "focus_pages": [
+        1,
+        2
+      ],
+      "page_text_chars": [
+        1115,
+        462
+      ],
+      "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/github/pdf/524987682.pdf"
+    },
+    {
+      "id": "75-github-727813",
+      "source": "readoc",
+      "path": "data/github/pdf/727813.pdf",
+      "category": "正文",
+      "language": "英文",
+      "review": "核对标题层级、段落顺序、编号、标点与可编辑正文。",
+      "sha256": "5fc26a92c50cc0497962d0565c7f78526eb6ac7d0d4b1e3f77669754121fee18",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/github/markdown/727813.md",
+        "sha256": "be11c7dbc85cc6c444c7154775c5c28f5feacb33f34af73f39446b1f8e2b80b3",
+        "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/github/markdown/727813.md"
+      },
+      "pages": 9,
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "page_text_chars": [
+        1028,
+        1414,
+        1255,
+        547,
+        1322,
+        1837,
+        1246,
+        1749,
+        211
+      ],
+      "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/github/pdf/727813.pdf"
+    },
+    {
+      "id": "76-word-01-0098",
+      "source": "docx-bench",
+      "path": "pdf/01-0098.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        413807765,
+        413889213
+      ],
+      "intended_output": "docx",
+      "sha256": "d8fe77fc99eb35a98d9be0f964ba72a128ecef5586342b06e7f37a0d05ba2bdc",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/01-0098.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          37442137,
+          37464877
+        ],
+        "sha256": "c4e6cb3aac36311c1eb593e1049714c518b8e8e8a85f76f0452104e7d065ff89",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        6271
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "77-word-09-0015",
+      "source": "docx-bench",
+      "path": "pdf/09-0015.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        19475458,
+        19499006
+      ],
+      "intended_output": "docx",
+      "sha256": "3860c739c50c2e86eb8e9998ef77f249ae82262d69b47e24b4e9fc14b07b686d",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/09-0015.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          65614060,
+          65627285
+        ],
+        "sha256": "e4b170702344f8c157f5d77893af03ae2416b650dd1af667227aaae4e490a288",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4734
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "78-word-06-0030",
+      "source": "docx-bench",
+      "path": "pdf/06-0030.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        390224677,
+        390247349
+      ],
+      "intended_output": "docx",
+      "sha256": "508d5afa1f64e64792186f8581fe97c0cccb5b11f04c6aa8a543f733878e0343",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/06-0030.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          4507522,
+          4526925
+        ],
+        "sha256": "a41a79305b3adb2d131335a04a5a7a0e80ce37ed69b1710e372e340bc03db581",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        5610
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "79-col-1",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/0a2b678b6c6825364a5a18154dd59064922e_page_8_pg1.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "sha256": "d415be97ec5ed102fb66020e077d813c2c3410bedddc047ed6c29a73e5e8c908",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1582
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/multi_column/0a2b678b6c6825364a5a18154dd59064922e_page_8_pg1.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/multi_column.jsonl",
+        "record_ids": [
+          "0a2b678b6c6825364a5a18154dd59064922e_page_8.pdf_order_9257021d",
+          "0a2b678b6c6825364a5a18154dd59064922e_page_8.pdf_order_46fea92b",
+          "0a2b678b6c6825364a5a18154dd59064922e_page_8.pdf_order_1155303f",
+          "0a2b678b6c6825364a5a18154dd59064922e_page_8.pdf_order_77268c10",
+          "0a2b678b6c6825364a5a18154dd59064922e_page_8.pdf_order_ad158e76"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/79-col-1.json",
+        "sha256": "297d7f0ac9e5fab16d6dc6f1e6035324f4902018e6c52b2230cb031c9e022a28"
+      }
+    },
+    {
+      "id": "80-col-4",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8_pg1.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "sha256": "087930ce1f3a9f5d71d80321f73a95d0fc9ea9c4b776c512c3cea3d80842143f",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        5080
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/multi_column/0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8_pg1.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/multi_column.jsonl",
+        "record_ids": [
+          "0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8.pdf_order_31884a0c",
+          "0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8.pdf_order_835f7e96",
+          "0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8.pdf_order_09992569",
+          "0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8.pdf_order_bc755026",
+          "0e5f0c3447c4f1335b330d58b5e14d6f15b1_page_8.pdf_order_32e61d3a"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/80-col-4.json",
+        "sha256": "67a5a26a5c5cb12eb35de65c9a06bfa3eeaffe83e77fb74a9ddb0a63f0ce7bb0"
+      }
+    },
+    {
+      "id": "81-col-6",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/multi_column/0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7_pg1.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "sha256": "a682f22dbcf3bc587695aa569698fc061e754312ef9acb62e3026a78973b0ce6",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        3762
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/multi_column/0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7_pg1.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/multi_column.jsonl",
+        "record_ids": [
+          "0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7.pdf_order_3cec1247",
+          "0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7.pdf_order_57795713",
+          "0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7.pdf_order_1205a291",
+          "0da8fcaacd0a502c317f9d222a55ffbb81e1_page_7.pdf_order_60c14c29"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/81-col-6.json",
+        "sha256": "108349a4984e3eed7fea043120a938fc6bebfe8d5c453018b92af3a5ea50e079"
+      }
+    },
+    {
+      "id": "82-word-09-0085",
+      "source": "docx-bench",
+      "path": "pdf/09-0085.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对英文双栏演讲记录的阅读顺序、断词、页眉与日期。",
+      "sha256": "0ac0b4c060305f4e34fb90309c1307a7225fae629d8aa12ce95af86c100fdccd",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        412973177,
+        413004792
+      ],
+      "intended_output": "docx",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/09-0085.docx",
+        "archive": "docx.zip",
+        "sha256": "0cadb90da5d8626c84b9696a29a3fe394f94351c4615c19d1c5c12c50c8fab06",
+        "deflate_range": [
+          8796645,
+          8809531
+        ],
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        4487
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "83-arxiv-2112.02325",
+      "source": "readoc",
+      "path": "data/arxiv/pdf/2112.02325.pdf",
+      "category": "多栏",
+      "language": "英文",
+      "review": "核对逐栏阅读顺序、通栏标题、脚注及公式。",
+      "sha256": "ca3adca6da55d71d7abbc4c171995f233ddf732b7002c9948fbe9ed7ac3e142c",
+      "markdown": {
+        "source": "readoc",
+        "path": "data/arxiv/markdown/2112.02325.md",
+        "sha256": "4188c7da2baf1190a57dc440c593e2345ef3edfa4c4a40563aa64d2c6dd1d30b",
+        "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/arxiv/markdown/2112.02325.md"
+      },
+      "pages": 6,
+      "focus_pages": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "page_text_chars": [
+        2375,
+        2939,
+        1677,
+        2668,
+        2540,
+        3036
+      ],
+      "source_url": "https://raw.githubusercontent.com/icip-cas/READoc/afa047715184ac319046ce0230a6109cd270e6fc/data/arxiv/pdf/2112.02325.pdf"
+    },
+    {
+      "id": "84-word-08-0048",
+      "source": "docx-bench",
+      "path": "pdf/08-0048.pdf",
+      "category": "图文",
+      "language": "英文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        363913667,
+        364352926
+      ],
+      "intended_output": "docx",
+      "sha256": "a0dcf6cee2ddfc7cc1e1afd47dd1d39c245bcb391b6ee956b92391644c6e9553",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/08-0048.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          73793645,
+          74088911
+        ],
+        "sha256": "bed73ad7300ff7f2155f65576993bfd6d723544c7d3a20e9a6c7972599c3e20f",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        7060
+      ],
+      "reference_docx_tables": 2,
+      "reference_docx_table_rows": [
+        1,
+        1
+      ],
+      "reference_docx_cells": 4,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "85-word-11-0089",
+      "source": "docx-bench",
+      "path": "pdf/11-0089.pdf",
+      "category": "图文",
+      "language": "英文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "archive": "pdf.zip",
+      "deflate_range": [
+        424748589,
+        424778818
+      ],
+      "intended_output": "docx",
+      "sha256": "8ccd7418d931a29faa21af4691dc70943cddcf6964ad2769777eda0d2618b4cc",
+      "docx": {
+        "source": "docx-bench",
+        "path": "docx/11-0089.docx",
+        "archive": "docx.zip",
+        "deflate_range": [
+          51986011,
+          52033008
+        ],
+        "sha256": "f22491e704b3c999359c66309d93fcbaf4a7b941bcef668dc1f10d34ebfcf352",
+        "source_url": "https://zenodo.org/api/records/22828089/files/docx.zip/content"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1032
+      ],
+      "reference_docx_tables": 0,
+      "reference_docx_table_rows": [],
+      "reference_docx_cells": 0,
+      "source_url": "https://zenodo.org/records/22828089/files/pdf.zip?download=1"
+    },
+    {
+      "id": "86-figure_magazine-1",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/yanbaor2_yanbaoPPT_4618.pdf",
+      "category": "图文",
+      "language": "中文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "sha256": "3b99b94ae100010714d5d064a698625fa778185436274618bdef322a0af78a3c",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "magazine",
+          "language": "simplified_chinese",
+          "layout": "other_layout",
+          "special_issue": [
+            "None"
+          ]
+        },
+        "page_no": 4618,
+        "height": 2339,
+        "width": 1654,
+        "image_path": "yanbaor2_yanbaoPPT_4618.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/86-figure_magazine-1.json",
+        "sha256": "1d5bb7b4ac97f8772a6228e6dd42e3cfda867e34373fb87fcd462ecb7d447f90"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        559
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/yanbaor2_yanbaoPPT_4618.pdf"
+    },
+    {
+      "id": "87-figure_research_report-3",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/eastmoney_944c06af0b176ef718ee34d3affee40554920f76210dfbf007972fe9c39074fc.pdf_0.pdf",
+      "category": "图文",
+      "language": "中文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "sha256": "2b932f684090c1f4f83d6eb0e8aa7d3c49e6c57e45e6652de445c400d6c0c2ff",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "research_report",
+          "language": "simplified_chinese",
+          "layout": "1andmore_column",
+          "special_issue": [
+            "table_fewer_line",
+            "table_horizontal"
+          ]
+        },
+        "page_no": 0,
+        "height": 2339,
+        "width": 1654,
+        "image_path": "eastmoney_944c06af0b176ef718ee34d3affee40554920f76210dfbf007972fe9c39074fc.pdf_0.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/87-figure_research_report-3.json",
+        "sha256": "6a1441227c8b3ad7d9e17b906a1be54efa3bca988c1c495d9d2bfcd2577ba779"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1676
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/eastmoney_944c06af0b176ef718ee34d3affee40554920f76210dfbf007972fe9c39074fc.pdf_0.pdf"
+    },
+    {
+      "id": "88-extra-1",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocai_jiaocai_en_932.pdf",
+      "category": "图文",
+      "language": "中文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "sha256": "2293a3b1f0d90f041433724d616eba6519e13e4af4de277542314a7d06b6c1b5",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "colorful_textbook",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "colorful_backgroud"
+          ]
+        },
+        "page_no": 1354,
+        "height": 2339,
+        "width": 1654,
+        "image_path": "jiaocai_jiaocai_en_932.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/88-extra-1.json",
+        "sha256": "2e162e4f60d637523547a471a690f1500b2f69e12ee4794e2a2561bb990ee5e3"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1019
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/jiaocai_jiaocai_en_932.pdf"
+    },
+    {
+      "id": "89-extra-10",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_2527.pdf",
+      "category": "图文",
+      "language": "中文",
+      "review": "核对图片、图注与相邻正文的位置及对应关系。",
+      "sha256": "f89e2028a59f3d6fc27528fcd4add795463ac52b799fc1f866b648f46977e4a0",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "colorful_textbook",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "None"
+          ]
+        },
+        "page_no": 2244,
+        "height": 2339,
+        "width": 1654,
+        "image_path": "jiaocaineedrop_jiaocai_needrop_en_2527.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/89-extra-10.json",
+        "sha256": "16e3843725171891846a638dbda7b5e7d8451a3b733e1ba49b615800267f6c39"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        1558
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_2527.pdf"
+    },
+    {
+      "id": "90-old-2",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans/37.pdf",
+      "category": "扫描和图像页",
+      "language": "英文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "8f1152abcb0d189162e93a8048fdf7d10dca2e4cf9e4161f4b0d6ef6b4c66a8b",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/old_scans/37.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/old_scans.jsonl",
+        "record_ids": [
+          "37_413457",
+          "37_410156",
+          "37_634834",
+          "37_500785",
+          "37_564816",
+          "37_273626"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/90-old-2.json",
+        "sha256": "358fc5504bae30cd3bf68076c2dacb5bcf3f5d7563ebd3ce860ed8340e1ff3b1"
+      }
+    },
+    {
+      "id": "91-old-4",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans/73.pdf",
+      "category": "扫描和图像页",
+      "language": "英文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "580b91339deac07ccc3adec786cea092cc206713ea861a71f986d40b62acb9dd",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/old_scans/73.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/old_scans.jsonl",
+        "record_ids": [
+          "73_926964",
+          "73_978114",
+          "73_89046",
+          "73_474656",
+          "73_857272"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/91-old-4.json",
+        "sha256": "7466ea2cbade44af1d9516ad0306a33c562a9488ceaa5e0c0a43ed2a549a7732"
+      }
+    },
+    {
+      "id": "92-math-1",
+      "source": "olmocr-bench",
+      "path": "bench_data/pdfs/old_scans_math/1_pg72.pdf",
+      "category": "扫描和图像页",
+      "language": "英文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "75a5bbd5df31594317304892d3dbac88a255b1ed9366ed93b62d9b543d507272",
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/allenai/olmOCR-bench/resolve/54a96a6fb6a2bd3b297e59869491db4d3625b711/bench_data/pdfs/old_scans_math/1_pg72.pdf",
+      "annotation": {
+        "upstream_path": "bench_data/old_scans_math.jsonl",
+        "record_ids": [
+          "1_pg72_equation_00",
+          "1_pg72_equation_01",
+          "1_pg72_equation_02",
+          "1_pg72_equation_03",
+          "1_pg72_equation_04",
+          "1_pg72_equation_05",
+          "1_pg72_equation_06",
+          "1_pg72_equation_07",
+          "1_pg72_equation_08",
+          "1_pg72_equation_09",
+          "1_pg72_equation_10",
+          "1_pg72_equation_11"
+        ],
+        "local_path": "target/pdf-expansion-50/annotations/92-math-1.json",
+        "sha256": "59da7eb67ab3ef7a97eed3f93d48583f55e3bf5cdf48353e9892de553ce75388"
+      }
+    },
+    {
+      "id": "93-scan_notes-2",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/notes_1ba14cb325bc448f7201b20502ecf2b5_56.pdf",
+      "category": "扫描和图像页",
+      "language": "中文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "bacc4979e8ac172e9765dda3c8c4de58e5a7af1e902d5ed48536fbed61650330",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "note",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": []
+        },
+        "page_no": 56,
+        "height": 730,
+        "width": 516,
+        "image_path": "notes_1ba14cb325bc448f7201b20502ecf2b5_56.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/93-scan_notes-2.json",
+        "sha256": "c0ed5badaf8d0dbcb94623400b62c97011872104963f8f15c08e6110f8a3cae4"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/notes_1ba14cb325bc448f7201b20502ecf2b5_56.pdf"
+    },
+    {
+      "id": "94-scan_notes-3",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/notes_1ba14cb325bc448f7201b20502ecf2b5_124.pdf",
+      "category": "扫描和图像页",
+      "language": "中文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "ff95af665e1e722f01d87d3c59b55a003838d058c07aaf3df221e882714db6b4",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "note",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": []
+        },
+        "page_no": 124,
+        "height": 730,
+        "width": 516,
+        "image_path": "notes_1ba14cb325bc448f7201b20502ecf2b5_124.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/94-scan_notes-3.json",
+        "sha256": "926058cc34ea3d260639a4e7796960bbcdad3562708c67bd68854ec7d953ffcf"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/notes_1ba14cb325bc448f7201b20502ecf2b5_124.pdf"
+    },
+    {
+      "id": "95-extra-12",
+      "source": "omnidocbench",
+      "path": "ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_2825.pdf",
+      "category": "扫描和图像页",
+      "language": "中文",
+      "review": "核对图像页检测、OCR提示、手写/旧书文字与页面方向。",
+      "sha256": "6fab5baadb8e492784278ad6c339b2b585182e4ed24647741cd4e4323a026d65",
+      "annotation": {
+        "page_attribute": {
+          "data_source": "colorful_textbook",
+          "language": "simplified_chinese",
+          "layout": "single_column",
+          "special_issue": [
+            "colorful_backgroud",
+            "fuzzy_scan"
+          ]
+        },
+        "page_no": 2304,
+        "height": 2337,
+        "width": 1653,
+        "image_path": "jiaocaineedrop_jiaocai_needrop_en_2825.jpg",
+        "upstream_path": "OmniDocBench.json",
+        "local_path": "target/pdf-expansion-50/annotations/95-extra-12.json",
+        "sha256": "bd8c9954b7a71079d6f3fc7bbcfa74534c1b1bcccfbb8e0f800ffe6d420ca017"
+      },
+      "pages": 1,
+      "focus_pages": [
+        1
+      ],
+      "page_text_chars": [
+        0
+      ],
+      "source_url": "https://huggingface.co/datasets/opendatalab/OmniDocBench/resolve/f5f559bddf50e36f7f9899d842d0006f13ce8afc/ori_pdfs/jiaocaineedrop_jiaocai_needrop_en_2825.pdf"
+    }
+  ]
+}

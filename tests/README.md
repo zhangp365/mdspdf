@@ -14,6 +14,8 @@ M1 功能验收由 `crates/mdspdf-cli/tests/m1.rs` 和 `xtask/m1_acceptance.py` 
 
 ## M0 公开 PDF 基线
 
+新增材料已单独收集：[新增50份测试材料](pdf-expansion-50/README.md)，编号46–95，共81页；含20份表格、21份Word转换样本（均有参考DOCX，其中11份含表格）。对应[清单](pdf-expansion-50.json)与[校验记录](pdf-expansion-50/validation.json)。原45份基线保持独立，此处仅记录新增材料的收集与完整性校验。
+
 测试集包含 45 份公开 PDF，共 61 页。其中 8 份文字型 PDF 配有参考 Markdown，另有 8 份配有参考 Word（DOCX）。
 
 ## 数据来源

@@ -65,12 +65,14 @@ def fetch_file(source: dict, artifact: dict, destination: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, default=MANIFEST,
+                        help="样本清单，默认使用原有45份基线")
     parser.add_argument(
         "--output", type=Path, default=ROOT / "target" / "pdf-baseline" / "inputs"
     )
     args = parser.parse_args()
 
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     samples = manifest["samples"]
     expected = {Path(f"{sample['id']}.pdf") for sample in samples}
     args.output.mkdir(parents=True, exist_ok=True)
