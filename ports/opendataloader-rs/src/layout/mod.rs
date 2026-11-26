@@ -11,8 +11,8 @@ pub mod table;
 pub mod text_utils;
 
 use crate::model::{
-    BBox, HeaderFooter, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage, NodeId, PageIndex,
-    RawDocument, RawPage, SelectedPageSlot,
+    BBox, HeaderFooter, HyphenationMode, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage,
+    NodeId, PageIndex, RawDocument, RawPage, SelectedPageSlot,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -91,10 +91,11 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     header_footer::process_headers_and_footers_with_slots(&mut page_nodes, &page_boxes, &slot_map);
     list::process_lists_with_slots(&mut page_nodes, &slot_map, false);
 
-    let page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
+    let mut page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
         let nodes = paragraph::process_page_paragraphs(nodes);
         list::process_lists_from_text_nodes(nodes)
     });
+    apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
     let doc_stats = build_document_text_statistics(&page_nodes, workers);
     let mut page_nodes = map_owned_parallel(page_nodes, workers, |mut nodes| {
         heading::process_headings_with_stats(&mut nodes, &doc_stats, false);
@@ -124,6 +125,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     if config.merge_continuation_tables {
         table::bordered::merge_neighbor_tables(&mut page_nodes);
     }
+    apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
     sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
@@ -141,7 +143,15 @@ fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) 
         config.detect_strikethrough,
     );
     let table_nodes = table::extract_page_tables(&mut filtered, &mut used_lines, config);
-    let mut nodes = line::build_page_lines_with_used(filtered, &used_lines, config);
+    let table_boxes: Vec<BBox> = table_nodes
+        .iter()
+        .filter_map(|node| match node {
+            LayoutNode::Table(table) if !table.is_text_block() => Some(table.bbox),
+            _ => None,
+        })
+        .collect();
+    let mut nodes =
+        line::build_page_lines_with_context(filtered, &used_lines, &table_boxes, config);
     nodes = table::bordered::detect_special_tables(nodes, config);
     for table_node in table_nodes {
         table::bordered::insert_by_vertical_center(&mut nodes, table_node);
@@ -500,10 +510,54 @@ where
     slots.into_iter().map(Option::unwrap).collect()
 }
 
+fn apply_document_hyphenation_mode(pages: &mut [Vec<LayoutNode>], mode: HyphenationMode) {
+    if mode == HyphenationMode::Smart {
+        return;
+    }
+    for page in pages.iter_mut() {
+        apply_nodes_hyphenation_mode(page, mode);
+    }
+}
+
+fn apply_nodes_hyphenation_mode(nodes: &mut [LayoutNode], mode: HyphenationMode) {
+    for node in nodes.iter_mut() {
+        match node {
+            LayoutNode::Paragraph(para) => para.hyphenation = mode,
+            LayoutNode::Heading(heading) => heading.paragraph.hyphenation = mode,
+            LayoutNode::Caption(caption) => caption.paragraph.hyphenation = mode,
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    item.hyphenation = mode;
+                    apply_nodes_hyphenation_mode(&mut item.contents, mode);
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => apply_nodes_hyphenation_mode(&mut hf.contents, mode),
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    apply_nodes_hyphenation_mode(&mut cell.contents, mode);
+                }
+            }
+            LayoutNode::TextLine(_) | LayoutNode::LineArt(_) | LayoutNode::Image(_) => {}
+        }
+    }
+}
+
 pub fn collect_page_text(nodes: &[LayoutNode]) -> String {
     nodes
         .iter()
         .map(LayoutNode::text)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub fn collect_page_text_with_policy(
+    nodes: &[LayoutNode],
+    policy: &dyn text_utils::HyphenationPolicy,
+) -> String {
+    nodes
+        .iter()
+        .map(|node| node.text_with_policy(policy))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")

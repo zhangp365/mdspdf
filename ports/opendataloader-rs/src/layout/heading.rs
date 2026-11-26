@@ -6,7 +6,7 @@ use super::text_utils::{
 };
 use crate::model::{
     BBox, Heading, HeadingLevel, LayoutNode, ListBlock, NodeId, NumberingStyle, Paragraph,
-    SemanticLevel, is_pdf_whitespace,
+    SemanticLevel, StyledSpan, TextLine, is_pdf_whitespace,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -203,13 +203,23 @@ impl TextNodeStatistics {
             .add_weighted_score(font_weight, weight);
     }
 
+    pub fn add_lines(&mut self, lines: &[TextLine]) {
+        for line in lines {
+            for span in &line.spans {
+                let weight = span_non_whitespace_chars(span);
+                if weight > 0 {
+                    self.add_weighted_metrics(
+                        f64::from(span.font_size.0),
+                        f64::from(span.font_weight),
+                        weight,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn add_paragraph(&mut self, para: &Paragraph) {
-        let weight = paragraph_char_weight(para).max(1);
-        self.add_weighted_metrics(
-            f64::from(para.font_size().0),
-            f64::from(para.font_weight()),
-            weight,
-        );
+        self.add_lines(&para.lines);
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -239,37 +249,35 @@ impl TextNodeStatistics {
     }
 }
 
-fn paragraph_char_weight(para: &Paragraph) -> u64 {
-    let mut count = 0u64;
-    for line in &para.lines {
-        for span in &line.spans {
-            count += span
-                .text
-                .chars()
-                .filter(|&ch| !is_pdf_whitespace(ch))
-                .count() as u64;
-        }
-    }
-    count
+fn span_non_whitespace_chars(span: &StyledSpan) -> u64 {
+    span.text
+        .chars()
+        .filter(|&ch| !is_pdf_whitespace(ch))
+        .count() as u64
 }
 
 pub fn collect_page_statistics(contents: &[LayoutNode]) -> TextNodeStatistics {
     let mut stats = TextNodeStatistics::default();
-    for node in contents {
+    collect_node_statistics(contents, &mut stats);
+    stats
+}
+
+fn collect_node_statistics(nodes: &[LayoutNode], stats: &mut TextNodeStatistics) {
+    for node in nodes {
         match node {
-            LayoutNode::Paragraph(para) if !para.is_space_only() => stats.add_paragraph(para),
-            LayoutNode::Heading(heading) if !heading.paragraph.is_space_only() => {
-                stats.add_paragraph(&heading.paragraph);
-            }
+            LayoutNode::TextLine(line) => stats.add_lines(std::slice::from_ref(line)),
+            LayoutNode::Paragraph(para) => stats.add_lines(&para.lines),
+            LayoutNode::Heading(heading) => stats.add_lines(&heading.paragraph.lines),
+            LayoutNode::Caption(caption) => stats.add_lines(&caption.paragraph.lines),
             LayoutNode::List(list) => {
-                if let Some(first) = list.first_item().and_then(|item| item.as_paragraph()) {
-                    stats.add_paragraph(&first);
+                for item in &list.items {
+                    stats.add_lines(&item.lines);
+                    collect_node_statistics(&item.contents, stats);
                 }
             }
             _ => {}
         }
     }
-    stats
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,30 +556,34 @@ fn lines_number_heading_probability(node: &Paragraph) -> f32 {
     (1.0 - HEADING_PROBABILITY_PARAMS[1] * extra * extra).max(0.0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct HeadingStyleKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct VisualStyleKey {
     neg_max_font_size: i64,
     neg_font_weight: i64,
-    number_depth: u8,
 }
 
-impl HeadingStyleKey {
+impl VisualStyleKey {
     fn from_heading(heading: &Heading) -> Self {
         let max_size = (f64::from(heading.paragraph.max_font_size().0) * 100.0).round() as i64;
         let weight = (f64::from(heading.paragraph.font_weight()) * 100.0).round() as i64;
-        let text = heading.paragraph.text();
-        let number_depth = detect_heading_number_info(&text).map_or(0, |info| info.depth);
         Self {
             neg_max_font_size: -max_size,
             neg_font_weight: -weight,
-            number_depth,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum NumberingFamily {
+    DottedNumeric,
+    ChineseHierarchy,
+    EnglishNamed,
+}
+
 #[derive(Clone, Debug)]
 struct HeadingNumberInfo {
-    depth: u8,
+    family: NumberingFamily,
+    rank: u8,
     numeric_prefix: Vec<u32>,
 }
 
@@ -580,14 +592,16 @@ fn detect_heading_number_info(text: &str) -> Option<HeadingNumberInfo> {
     if let Some(info) = parse_dotted_numeric_heading(trimmed) {
         return Some(info);
     }
-    if let Some(depth) = parse_chinese_heading_depth(trimmed) {
+    if let Some(rank) = parse_chinese_heading_depth(trimmed) {
         return Some(HeadingNumberInfo {
-            depth,
+            family: NumberingFamily::ChineseHierarchy,
+            rank,
             numeric_prefix: Vec::new(),
         });
     }
-    parse_named_english_heading_depth(trimmed).map(|depth| HeadingNumberInfo {
-        depth,
+    parse_named_english_heading_depth(trimmed).map(|rank| HeadingNumberInfo {
+        family: NumberingFamily::EnglishNamed,
+        rank,
         numeric_prefix: Vec::new(),
     })
 }
@@ -621,9 +635,10 @@ fn parse_dotted_numeric_heading(trimmed: &str) -> Option<HeadingNumberInfo> {
     if !separated {
         return None;
     }
-    let depth = parts.len().clamp(1, 6) as u8;
+    let rank = parts.len().clamp(1, 6) as u8;
     Some(HeadingNumberInfo {
-        depth,
+        family: NumberingFamily::DottedNumeric,
+        rank,
         numeric_prefix: parts,
     })
 }
@@ -682,80 +697,130 @@ fn parse_named_english_heading_depth(trimmed: &str) -> Option<u8> {
     None
 }
 
-pub fn detect_headings_levels(pages: &mut [Vec<LayoutNode>]) {
-    let mut style_ranks: BTreeMap<HeadingStyleKey, u8> = BTreeMap::new();
-    for page in pages.iter() {
-        collect_heading_styles(page, &mut style_ranks);
+#[derive(Default)]
+struct HeadingLevelPlan {
+    visual_ranks: BTreeMap<VisualStyleKey, u8>,
+    family_ranks: HashMap<(VisualStyleKey, NumberingFamily), Vec<u8>>,
+}
+
+impl HeadingLevelPlan {
+    fn observe(&mut self, heading: &Heading) {
+        let style = VisualStyleKey::from_heading(heading);
+        self.visual_ranks.entry(style).or_insert(1);
+        let text = heading.paragraph.text();
+        if let Some(info) = detect_heading_number_info(&text) {
+            self.family_ranks
+                .entry((style, info.family))
+                .or_default()
+                .push(info.rank);
+        }
     }
-    assign_style_ranks(&mut style_ranks);
-    let mut prefix_levels: HashMap<Vec<u32>, u8> = HashMap::new();
+
+    fn finalize(&mut self) {
+        let mut rank = 1u8;
+        for value in self.visual_ranks.values_mut() {
+            *value = rank.min(6);
+            rank = rank.saturating_add(1);
+        }
+        for ranks in self.family_ranks.values_mut() {
+            ranks.sort_unstable();
+            ranks.dedup();
+        }
+    }
+
+    fn relative_offset(&self, style: VisualStyleKey, family: NumberingFamily, rank: u8) -> u8 {
+        self.family_ranks
+            .get(&(style, family))
+            .and_then(|ranks| ranks.iter().position(|&r| r == rank))
+            .unwrap_or(0) as u8
+    }
+}
+
+#[derive(Default)]
+struct HeadingLevelState {
+    prefix_levels: HashMap<Vec<u32>, u8>,
+    family_stacks: HashMap<NumberingFamily, Vec<(u8, u8)>>,
+}
+
+pub fn detect_headings_levels(pages: &mut [Vec<LayoutNode>]) {
+    let mut plan = HeadingLevelPlan::default();
+    for page in pages.iter() {
+        collect_heading_styles(page, &mut plan);
+    }
+    plan.finalize();
+    let mut state = HeadingLevelState::default();
     for page in pages.iter_mut() {
-        apply_heading_levels(page, &style_ranks, &mut prefix_levels);
+        apply_heading_levels(page, &plan, &mut state);
     }
 }
 
 pub fn detect_headings_levels_slice(headings: &mut [Heading]) {
-    let mut style_ranks: BTreeMap<HeadingStyleKey, u8> = BTreeMap::new();
+    let mut plan = HeadingLevelPlan::default();
     for heading in headings.iter() {
-        style_ranks
-            .entry(HeadingStyleKey::from_heading(heading))
-            .or_insert(1);
+        plan.observe(heading);
     }
-    assign_style_ranks(&mut style_ranks);
-    let mut prefix_levels: HashMap<Vec<u32>, u8> = HashMap::new();
+    plan.finalize();
+    let mut state = HeadingLevelState::default();
     for heading in headings.iter_mut() {
-        apply_single_heading_level(heading, &style_ranks, &mut prefix_levels);
-    }
-}
-
-fn assign_style_ranks(style_ranks: &mut BTreeMap<HeadingStyleKey, u8>) {
-    let mut rank = 1u8;
-    for value in style_ranks.values_mut() {
-        *value = rank.min(6);
-        rank = rank.saturating_add(1);
+        apply_single_heading_level(heading, &plan, &mut state);
     }
 }
 
 fn apply_single_heading_level(
     heading: &mut Heading,
-    ranks: &BTreeMap<HeadingStyleKey, u8>,
-    prefix_levels: &mut HashMap<Vec<u32>, u8>,
+    plan: &HeadingLevelPlan,
+    state: &mut HeadingLevelState,
 ) {
-    let mut level = ranks
-        .get(&HeadingStyleKey::from_heading(heading))
-        .copied()
-        .unwrap_or(1);
+    let style = VisualStyleKey::from_heading(heading);
+    let mut level = plan.visual_ranks.get(&style).copied().unwrap_or(1);
     let text = heading.paragraph.text();
-    if let Some(info) = detect_heading_number_info(&text)
-        && !info.numeric_prefix.is_empty()
-    {
-        if info.numeric_prefix.len() > 1 {
-            let parent = &info.numeric_prefix[..info.numeric_prefix.len() - 1];
-            if let Some(&parent_lvl) = prefix_levels.get(parent) {
-                level = level.max(parent_lvl.saturating_add(1)).min(6);
-            }
-        }
-        prefix_levels.insert(info.numeric_prefix, level);
+    if let Some(info) = detect_heading_number_info(&text) {
+        let offset = plan.relative_offset(style, info.family, info.rank);
+        level = level.saturating_add(offset).min(6);
+        level = apply_numbering_parent_constraint(level, info, state);
     }
     heading.level = HeadingLevel::new(level).unwrap();
 }
 
-fn collect_heading_styles(nodes: &[LayoutNode], ranks: &mut BTreeMap<HeadingStyleKey, u8>) {
+fn apply_numbering_parent_constraint(
+    mut level: u8,
+    info: HeadingNumberInfo,
+    state: &mut HeadingLevelState,
+) -> u8 {
+    if !info.numeric_prefix.is_empty() {
+        for parent_len in (1..info.numeric_prefix.len()).rev() {
+            let parent = &info.numeric_prefix[..parent_len];
+            if let Some(&parent_lvl) = state.prefix_levels.get(parent) {
+                level = level.max(parent_lvl.saturating_add(1)).min(6);
+                break;
+            }
+        }
+        state.prefix_levels.insert(info.numeric_prefix, level);
+        return level;
+    }
+    let stack = state.family_stacks.entry(info.family).or_default();
+    while stack.last().is_some_and(|&(r, _)| r >= info.rank) {
+        stack.pop();
+    }
+    if let Some(&(_, parent_lvl)) = stack.last() {
+        level = level.max(parent_lvl.saturating_add(1)).min(6);
+    }
+    stack.push((info.rank, level));
+    level
+}
+
+fn collect_heading_styles(nodes: &[LayoutNode], plan: &mut HeadingLevelPlan) {
     for node in nodes {
         match node {
-            LayoutNode::Heading(heading) => {
-                ranks
-                    .entry(HeadingStyleKey::from_heading(heading))
-                    .or_insert(1);
-            }
+            LayoutNode::Heading(heading) => plan.observe(heading),
             LayoutNode::List(list) => {
                 for item in &list.items {
-                    collect_heading_styles(&item.contents, ranks);
+                    collect_heading_styles(&item.contents, plan);
                 }
             }
             LayoutNode::Table(table) => {
                 for cell in &table.cells {
-                    collect_heading_styles(&cell.contents, ranks);
+                    collect_heading_styles(&cell.contents, plan);
                 }
             }
             _ => {}
@@ -765,22 +830,22 @@ fn collect_heading_styles(nodes: &[LayoutNode], ranks: &mut BTreeMap<HeadingStyl
 
 fn apply_heading_levels(
     nodes: &mut [LayoutNode],
-    ranks: &BTreeMap<HeadingStyleKey, u8>,
-    prefix_levels: &mut HashMap<Vec<u32>, u8>,
+    plan: &HeadingLevelPlan,
+    state: &mut HeadingLevelState,
 ) {
     for node in nodes {
         match node {
             LayoutNode::Heading(heading) => {
-                apply_single_heading_level(heading, ranks, prefix_levels);
+                apply_single_heading_level(heading, plan, state);
             }
             LayoutNode::List(list) => {
                 for item in &mut list.items {
-                    apply_heading_levels(&mut item.contents, ranks, prefix_levels);
+                    apply_heading_levels(&mut item.contents, plan, state);
                 }
             }
             LayoutNode::Table(table) => {
                 for cell in &mut table.cells {
-                    apply_heading_levels(&mut cell.contents, ranks, prefix_levels);
+                    apply_heading_levels(&mut cell.contents, plan, state);
                 }
             }
             _ => {}

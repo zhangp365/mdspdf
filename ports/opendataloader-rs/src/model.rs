@@ -1,3 +1,4 @@
+use crate::layout::text_utils::{HyphenationPolicy, join_lines_text_with_policy};
 use std::{
     error::Error,
     fmt, io,
@@ -279,6 +280,13 @@ impl BBox {
         x.0 >= self.left.0 && x.0 <= self.right.0 && y.0 >= self.bottom.0 && y.0 <= self.top.0
     }
 
+    pub fn contains_box(self, other: Self) -> bool {
+        other.left.0 >= self.left.0
+            && other.right.0 <= self.right.0
+            && other.bottom.0 >= self.bottom.0
+            && other.top.0 <= self.top.0
+    }
+
     pub fn contains_center_of(self, other: Self) -> bool {
         let (cx, cy) = other.center();
         self.contains_point(cx, cy)
@@ -476,6 +484,7 @@ pub struct TextSpan {
     pub is_generated: bool,
     pub char_count: usize,
     pub symbol_ends: Vec<f32>,
+    pub glyph_boxes: Vec<BBox>,
     pub followed_by_space: bool,
     pub ends_with_pdf_hyphen: bool,
 }
@@ -810,6 +819,7 @@ pub struct StyledSpan {
     pub is_hidden: bool,
     pub uri: Option<String>,
     pub symbol_ends: Vec<f32>,
+    pub glyph_boxes: Vec<BBox>,
     pub preceded_by_space: bool,
     pub followed_by_space: bool,
     pub ends_with_pdf_hyphen: bool,
@@ -849,6 +859,7 @@ impl StyledSpan {
             is_hidden: false,
             uri: None,
             symbol_ends: span.symbol_ends.clone(),
+            glyph_boxes: span.glyph_boxes.clone(),
             preceded_by_space: false,
             followed_by_space: span.followed_by_space,
             ends_with_pdf_hyphen: span.ends_with_pdf_hyphen,
@@ -878,6 +889,7 @@ impl StyledSpan {
             is_hidden: template.is_hidden,
             uri: None,
             symbol_ends: vec![bbox.left.0, bbox.right.0],
+            glyph_boxes: vec![bbox],
             preceded_by_space: false,
             followed_by_space: false,
             ends_with_pdf_hyphen: false,
@@ -926,6 +938,35 @@ impl StyledSpan {
         Some((end - start).max(0.0))
     }
 
+    pub fn has_char_positions(&self) -> bool {
+        let count = self.char_len();
+        count > 0 && (self.glyph_boxes.len() == count || self.symbol_ends.len() == count + 1)
+    }
+
+    pub fn char_bbox(&self, char_idx: usize) -> Option<BBox> {
+        let count = self.char_len();
+        if char_idx >= count {
+            return None;
+        }
+        if self.glyph_boxes.len() == count {
+            return Some(self.glyph_boxes[char_idx]);
+        }
+        if self.symbol_ends.len() == count + 1 {
+            return Some(BBox::new(
+                self.symbol_ends[char_idx],
+                self.bbox.bottom.0,
+                self.symbol_ends[char_idx + 1],
+                self.bbox.top.0,
+            ));
+        }
+        Some(interpolated_char_bbox(
+            self.bbox,
+            self.rotation,
+            char_idx,
+            count,
+        ))
+    }
+
     pub fn slice_chars(&self, start: usize, end: usize) -> Option<Self> {
         let count = self.char_len();
         let start = start.min(count);
@@ -935,16 +976,28 @@ impl StyledSpan {
         }
         let byte_start = char_to_byte_index(&self.text, start);
         let byte_end = char_to_byte_index(&self.text, end);
-        let left = self.symbol_start_x(start).unwrap_or(self.bbox.left.0);
-        let right = self.symbol_end_x(end - 1).unwrap_or(self.bbox.right.0);
         let symbol_ends = if self.symbol_ends.len() == count + 1 {
             self.symbol_ends[start..=end].to_vec()
         } else {
             Vec::new()
         };
+        let glyph_boxes = if self.glyph_boxes.len() == count {
+            self.glyph_boxes[start..end].to_vec()
+        } else {
+            Vec::new()
+        };
+        let bbox = self.sliced_bbox(start, end, &glyph_boxes);
+        let slice_text = &self.text[byte_start..byte_end];
+        let ends_with_pdf_hyphen = self.ends_with_pdf_hyphen
+            && (end == count
+                || (self.text[byte_end..].chars().all(is_pdf_whitespace)
+                    && slice_text
+                        .chars()
+                        .last()
+                        .is_some_and(|c| matches!(c, '-' | '\u{00AD}'))));
         Some(Self {
-            text: self.text[byte_start..byte_end].to_string(),
-            bbox: BBox::new(left, self.bbox.bottom.0, right, self.bbox.top.0),
+            text: slice_text.to_string(),
+            bbox,
             baseline: self.baseline,
             font_name: self.font_name.clone(),
             font_size: self.font_size,
@@ -963,10 +1016,40 @@ impl StyledSpan {
             is_hidden: self.is_hidden,
             uri: self.uri.clone(),
             symbol_ends,
+            glyph_boxes,
             preceded_by_space: start == 0 && self.preceded_by_space,
             followed_by_space: end == count && self.followed_by_space,
-            ends_with_pdf_hyphen: end == count && self.ends_with_pdf_hyphen,
+            ends_with_pdf_hyphen,
         })
+    }
+
+    fn sliced_bbox(&self, start: usize, end: usize, glyph_boxes: &[BBox]) -> BBox {
+        let is_horizontal_ltr = self.rotation.0.to_radians().cos() >= 0.7;
+        if let Some((first, rest)) = glyph_boxes.split_first() {
+            let union_box = rest.iter().fold(*first, |acc, &b| acc.union(b));
+            return if is_horizontal_ltr {
+                BBox::new(
+                    union_box.left.0,
+                    self.bbox.bottom.0,
+                    union_box.right.0,
+                    self.bbox.top.0,
+                )
+            } else {
+                union_box
+            };
+        }
+        if is_horizontal_ltr {
+            let left = self.symbol_start_x(start).unwrap_or(self.bbox.left.0);
+            let right = self.symbol_end_x(end - 1).unwrap_or(self.bbox.right.0);
+            return BBox::new(left, self.bbox.bottom.0, right, self.bbox.top.0);
+        }
+        let mut merged: Option<BBox> = None;
+        for idx in start..end {
+            if let Some(cb) = self.char_bbox(idx) {
+                merged = Some(merged.map_or(cb, |acc| acc.union(cb)));
+            }
+        }
+        merged.unwrap_or(self.bbox)
     }
 
     pub fn symbol_boundary_x(&self, idx: usize) -> Option<f32> {
@@ -1237,12 +1320,36 @@ impl TextLine {
         }
         total > 0 && italic * 2 >= total
     }
+
+    pub fn ends_with_pdf_hyphen(&self) -> bool {
+        self.spans
+            .iter()
+            .rev()
+            .find(|span| !span.is_whitespace_only())
+            .is_some_and(|span| {
+                span.ends_with_pdf_hyphen
+                    && span
+                        .text
+                        .trim_end_matches(is_pdf_whitespace)
+                        .chars()
+                        .last()
+                        .is_some_and(|ch| matches!(ch, '-' | '\u{00AD}'))
+            })
+    }
 }
 
 impl Bounded for TextLine {
     fn bbox(&self) -> BBox {
         self.bbox
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HyphenationMode {
+    #[default]
+    Smart,
+    KeepHyphen,
+    RemoveHyphen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1256,6 +1363,7 @@ pub struct Paragraph {
     pub has_end_line: bool,
     pub is_hidden: bool,
     pub level: Option<SemanticLevel>,
+    pub hyphenation: HyphenationMode,
 }
 
 impl Paragraph {
@@ -1273,6 +1381,7 @@ impl Paragraph {
             has_end_line: false,
             is_hidden,
             level: None,
+            hyphenation: HyphenationMode::default(),
         }
     }
 
@@ -1307,7 +1416,11 @@ impl Paragraph {
     }
 
     pub fn text(&self) -> String {
-        crate::layout::text_utils::join_lines_text(&self.lines)
+        self.text_with_policy(&self.hyphenation)
+    }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        join_lines_text_with_policy(&self.lines, policy)
     }
 
     pub fn font_size(&self) -> FontSize {
@@ -1487,6 +1600,7 @@ pub struct ListItem {
     pub lines: Vec<TextLine>,
     pub label_length: usize,
     pub contents: Vec<LayoutNode>,
+    pub hyphenation: HyphenationMode,
 }
 
 impl ListItem {
@@ -1500,6 +1614,7 @@ impl ListItem {
             lines: vec![line],
             label_length: 0,
             contents: Vec::new(),
+            hyphenation: HyphenationMode::default(),
         }
     }
 
@@ -1533,7 +1648,11 @@ impl ListItem {
     }
 
     pub fn text(&self) -> String {
-        crate::layout::text_utils::join_lines_text(&self.lines)
+        self.text_with_policy(&self.hyphenation)
+    }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        join_lines_text_with_policy(&self.lines, policy)
     }
 
     pub fn label_text(&self) -> String {
@@ -1550,7 +1669,9 @@ impl ListItem {
     }
 
     pub fn as_paragraph(&self) -> Option<Paragraph> {
-        Paragraph::from_lines(self.lines.clone())
+        let mut para = Paragraph::from_lines(self.lines.clone())?;
+        para.hyphenation = self.hyphenation;
+        Some(para)
     }
 }
 
@@ -1640,6 +1761,23 @@ impl ListBlock {
             }
             for child in &item.contents {
                 let child_text = child.text();
+                if !child_text.is_empty() {
+                    parts.push(child_text);
+                }
+            }
+        }
+        parts.join("\n")
+    }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        let mut parts = Vec::new();
+        for item in &self.items {
+            let own = item.text_with_policy(policy);
+            if !own.is_empty() {
+                parts.push(own);
+            }
+            for child in &item.contents {
+                let child_text = child.text_with_policy(policy);
                 if !child_text.is_empty() {
                     parts.push(child_text);
                 }
@@ -1805,6 +1943,15 @@ impl TableCell {
         self.contents
             .iter()
             .map(LayoutNode::text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        self.contents
+            .iter()
+            .map(|node| node.text_with_policy(policy))
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
@@ -2236,6 +2383,17 @@ impl Table {
     }
 
     pub fn text(&self) -> String {
+        self.format_rows(|cell| cell.text())
+    }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        self.format_rows(|cell| cell.text_with_policy(policy))
+    }
+
+    fn format_rows<F>(&self, cell_text: F) -> String
+    where
+        F: Fn(&TableCell) -> String,
+    {
         let mut row_lines = Vec::with_capacity(self.rows.len());
         for (r, row) in self.rows.iter().enumerate() {
             let mut cols = Vec::with_capacity(self.col_count);
@@ -2244,7 +2402,7 @@ impl Table {
                     && cell.row == r
                     && cell.col == c
                 {
-                    cols.push(cell.text().replace('\n', " "));
+                    cols.push(cell_text(cell).replace('\n', " "));
                 }
             }
             if cols.iter().any(|s| !s.is_empty()) {
@@ -2466,6 +2624,25 @@ impl LayoutNode {
             Self::LineArt(_) | Self::Image(_) => String::new(),
         }
     }
+
+    pub fn text_with_policy(&self, policy: &dyn HyphenationPolicy) -> String {
+        match self {
+            Self::TextLine(line) => line.text(),
+            Self::Paragraph(para) => para.text_with_policy(policy),
+            Self::Heading(heading) => heading.paragraph.text_with_policy(policy),
+            Self::List(list) => list.text_with_policy(policy),
+            Self::Caption(caption) => caption.paragraph.text_with_policy(policy),
+            Self::HeaderFooter(hf) => hf
+                .contents
+                .iter()
+                .map(|child| child.text_with_policy(policy))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Table(table) => table.text_with_policy(policy),
+            Self::LineArt(_) | Self::Image(_) => String::new(),
+        }
+    }
 }
 
 impl Bounded for LayoutNode {
@@ -2512,6 +2689,7 @@ pub struct LayoutConfig {
     pub reading_order_xycut: bool,
     pub table_method: TableMethod,
     pub merge_continuation_tables: bool,
+    pub hyphenation_mode: HyphenationMode,
     pub space_ratio: f32,
     pub replacement_char: String,
     pub threads: usize,
@@ -2530,6 +2708,7 @@ impl Default for LayoutConfig {
             reading_order_xycut: true,
             table_method: TableMethod::Default,
             merge_continuation_tables: true,
+            hyphenation_mode: HyphenationMode::default(),
             space_ratio: 0.17,
             replacement_char: "\u{FFFD}".to_string(),
             threads: 0,
@@ -2545,6 +2724,56 @@ fn char_to_byte_index(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
         .map_or(text.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn interpolated_char_bbox(bbox: BBox, rotation: RotationDeg, idx: usize, count: usize) -> BBox {
+    let t0 = idx as f32 / count as f32;
+    let t1 = (idx + 1) as f32 / count as f32;
+    let w = bbox.width().0;
+    let h = bbox.height().0;
+    let rad = rotation.0.to_radians();
+    let (cos_a, sin_a) = (rad.cos(), rad.sin());
+    if cos_a >= 0.7 {
+        BBox::new(
+            bbox.left.0 + w * t0,
+            bbox.bottom.0,
+            bbox.left.0 + w * t1,
+            bbox.top.0,
+        )
+    } else if cos_a <= -0.7 {
+        BBox::new(
+            bbox.right.0 - w * t1,
+            bbox.bottom.0,
+            bbox.right.0 - w * t0,
+            bbox.top.0,
+        )
+    } else if sin_a >= 0.7 {
+        BBox::new(
+            bbox.left.0,
+            bbox.bottom.0 + h * t0,
+            bbox.right.0,
+            bbox.bottom.0 + h * t1,
+        )
+    } else if sin_a <= -0.7 {
+        BBox::new(
+            bbox.left.0,
+            bbox.top.0 - h * t1,
+            bbox.right.0,
+            bbox.top.0 - h * t0,
+        )
+    } else {
+        let (x0, x1) = if cos_a >= 0.0 {
+            (bbox.left.0 + w * t0, bbox.left.0 + w * t1)
+        } else {
+            (bbox.right.0 - w * t1, bbox.right.0 - w * t0)
+        };
+        let (y0, y1) = if sin_a >= 0.0 {
+            (bbox.bottom.0 + h * t0, bbox.bottom.0 + h * t1)
+        } else {
+            (bbox.top.0 - h * t1, bbox.top.0 - h * t0)
+        };
+        BBox::new(x0, y0, x1, y1)
+    }
 }
 
 fn dominant_by<T, F>(items: impl Iterator<Item = (T, usize)>, same: F) -> Option<T>

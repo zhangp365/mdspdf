@@ -316,22 +316,22 @@ fn crop_span_to_page(page_box: BBox, span: StyledSpan, out: &mut Vec<StyledSpan>
     if page_box.intersect(span.bbox).is_none() {
         return;
     }
-    if span.bbox.left.0 >= page_box.left.0 && span.bbox.right.0 <= page_box.right.0 {
+    if page_box.contains_box(span.bbox) {
         out.push(span);
         return;
     }
-    let is_horizontal = span.rotation.0.to_radians().cos().abs() >= 0.7;
     let count = span.char_len();
-    if !is_horizontal || count <= 1 {
-        let (cx, cy) = span.bbox.center();
-        if page_box.contains_point(cx, cy) {
+    if count <= 1 {
+        if char_box_visible_in_page(span.bbox, page_box) {
             out.push(span);
         }
         return;
     }
     let mut run_start: Option<usize> = None;
     for idx in 0..count {
-        let visible = char_is_within_x_bounds(&span, idx, page_box.left.0, page_box.right.0);
+        let visible = span
+            .char_bbox(idx)
+            .is_none_or(|box2d| char_box_visible_in_page(box2d, page_box));
         match (run_start, visible) {
             (None, true) => run_start = Some(idx),
             (Some(start), false) => {
@@ -350,16 +350,29 @@ fn crop_span_to_page(page_box: BBox, span: StyledSpan, out: &mut Vec<StyledSpan>
     }
 }
 
-fn char_is_within_x_bounds(span: &StyledSpan, idx: usize, min_x: f32, max_x: f32) -> bool {
-    let (Some(left), Some(right)) = (span.symbol_start_x(idx), span.symbol_end_x(idx)) else {
-        return true;
-    };
-    let width = right - left;
-    if width <= 1e-4 {
-        return left >= min_x && left <= max_x;
+fn char_box_visible_in_page(char_box: BBox, page_box: BBox) -> bool {
+    let w = char_box.width().0;
+    let h = char_box.height().0;
+    if w <= 1e-4 && h <= 1e-4 {
+        return page_box.contains_point(char_box.left, char_box.bottom);
     }
-    let overlap = right.min(max_x) - left.max(min_x);
-    overlap > 0.0 && overlap >= width * 0.5
+    if w <= 1e-4 {
+        let y_overlap =
+            char_box.top.0.min(page_box.top.0) - char_box.bottom.0.max(page_box.bottom.0);
+        return char_box.left.0 >= page_box.left.0
+            && char_box.left.0 <= page_box.right.0
+            && y_overlap > 0.0
+            && y_overlap >= h * 0.5;
+    }
+    if h <= 1e-4 {
+        let x_overlap =
+            char_box.right.0.min(page_box.right.0) - char_box.left.0.max(page_box.left.0);
+        return char_box.bottom.0 >= page_box.bottom.0
+            && char_box.bottom.0 <= page_box.top.0
+            && x_overlap > 0.0
+            && x_overlap >= w * 0.5;
+    }
+    char_box.overlap_ratio(page_box) >= 0.5
 }
 
 pub fn merge_close_spans(spans: &mut Vec<StyledSpan>) {
@@ -405,6 +418,13 @@ fn union_styled_spans(first: &mut StyledSpan, second: &StyledSpan) {
             .extend_from_slice(&second.symbol_ends[1..]);
     } else {
         first.symbol_ends.clear();
+    }
+    let have_glyphs =
+        first.glyph_boxes.len() == first_chars && second.glyph_boxes.len() == second_chars;
+    if have_glyphs {
+        first.glyph_boxes.extend_from_slice(&second.glyph_boxes);
+    } else {
+        first.glyph_boxes.clear();
     }
     first.text.push_str(&second.text);
     first.bbox = first.bbox.union(second.bbox);
@@ -452,9 +472,15 @@ fn compress_consecutive_spaces(span: &mut StyledSpan) {
     }
     let count = span.char_len();
     let has_ends = span.symbol_ends.len() == count + 1;
+    let has_glyphs = span.glyph_boxes.len() == count;
     let mut new_text = String::with_capacity(span.text.len());
     let mut new_ends = if has_ends {
         vec![span.symbol_ends[0]]
+    } else {
+        Vec::new()
+    };
+    let mut new_glyphs = if has_glyphs {
+        Vec::with_capacity(count)
     } else {
         Vec::new()
     };
@@ -466,20 +492,33 @@ fn compress_consecutive_spaces(span: &mut StyledSpan) {
                 if has_ends {
                     new_ends.push(span.symbol_ends[idx + 1]);
                 }
+                if has_glyphs {
+                    new_glyphs.push(span.glyph_boxes[idx]);
+                }
                 last_was_space = true;
-            } else if has_ends {
-                *new_ends.last_mut().unwrap() = span.symbol_ends[idx + 1];
+            } else {
+                if has_ends {
+                    *new_ends.last_mut().unwrap() = span.symbol_ends[idx + 1];
+                }
+                if has_glyphs {
+                    let last = new_glyphs.last_mut().unwrap();
+                    *last = last.union(span.glyph_boxes[idx]);
+                }
             }
         } else {
             new_text.push(ch);
             if has_ends {
                 new_ends.push(span.symbol_ends[idx + 1]);
             }
+            if has_glyphs {
+                new_glyphs.push(span.glyph_boxes[idx]);
+            }
             last_was_space = false;
         }
     }
     span.text = new_text;
     span.symbol_ends = new_ends;
+    span.glyph_boxes = new_glyphs;
 }
 
 pub fn split_spans_by_wide_whitespace(spans: Vec<StyledSpan>) -> Vec<StyledSpan> {
@@ -543,17 +582,98 @@ pub fn filter_hidden_text(
     remove_hidden: bool,
 ) {
     let ocr_only_page = is_ocr_layered_scan(stats);
-    for span in spans.iter_mut() {
+    let mut kept = Vec::with_capacity(spans.len());
+    for span in spans.drain(..) {
         if span.is_hidden || ocr_only_page || span.is_whitespace_only() {
+            if !remove_hidden || !span.is_hidden {
+                kept.push(span);
+            }
             continue;
         }
-        if is_low_contrast_against_background(span, rects, images) {
-            span.is_hidden = true;
+        filter_single_span_visibility(span, rects, images, remove_hidden, &mut kept);
+    }
+    *spans = kept;
+}
+
+fn filter_single_span_visibility(
+    mut span: StyledSpan,
+    rects: &[FilledRect],
+    images: &[ImageBox],
+    remove_hidden: bool,
+    out: &mut Vec<StyledSpan>,
+) {
+    let fg_rects: Vec<&FilledRect> = rects
+        .iter()
+        .filter(|rect| rect.paint_order > span.paint_order && rect.bbox.overlaps(span.bbox))
+        .collect();
+    if !fg_rects.is_empty()
+        && split_span_by_foreground(&span, &fg_rects, rects, images, remove_hidden, out)
+    {
+        return;
+    }
+    if is_occluded_by_foreground(&span.bbox, &fg_rects)
+        || is_low_contrast_against_background(&span, rects, images)
+    {
+        span.is_hidden = true;
+    }
+    if !remove_hidden || !span.is_hidden {
+        out.push(span);
+    }
+}
+
+fn split_span_by_foreground(
+    span: &StyledSpan,
+    fg_rects: &[&FilledRect],
+    all_rects: &[FilledRect],
+    images: &[ImageBox],
+    remove_hidden: bool,
+    out: &mut Vec<StyledSpan>,
+) -> bool {
+    let count = span.char_len();
+    if count <= 1 || !span.has_char_positions() {
+        return false;
+    }
+    let mut occluded = vec![false; count];
+    let mut any_occluded = false;
+    let mut all_occluded = true;
+    for (idx, slot) in occluded.iter_mut().enumerate() {
+        let covered = span
+            .char_bbox(idx)
+            .is_some_and(|char_box| is_occluded_by_foreground(&char_box, fg_rects));
+        *slot = covered;
+        any_occluded |= covered;
+        all_occluded &= covered;
+    }
+    if !any_occluded || all_occluded {
+        return false;
+    }
+    let mut start = 0;
+    while start < count {
+        let state = occluded[start];
+        let mut end = start + 1;
+        while end < count && occluded[end] == state {
+            end += 1;
         }
+        if let Some(mut part) = span.slice_chars(start, end) {
+            if state
+                || (!part.is_whitespace_only()
+                    && is_low_contrast_against_background(&part, all_rects, images))
+            {
+                part.is_hidden = true;
+            }
+            if !remove_hidden || !part.is_hidden {
+                out.push(part);
+            }
+        }
+        start = end;
     }
-    if remove_hidden {
-        spans.retain(|span| !span.is_hidden);
-    }
+    true
+}
+
+fn is_occluded_by_foreground(target_bbox: &BBox, fg_rects: &[&FilledRect]) -> bool {
+    fg_rects
+        .iter()
+        .any(|rect| evaluate_rect_coverage(rect, *target_bbox) == CoverageEvidence::ConfirmedSolid)
 }
 
 fn is_low_contrast_against_background(
@@ -561,9 +681,6 @@ fn is_low_contrast_against_background(
     rects: &[FilledRect],
     images: &[ImageBox],
 ) -> bool {
-    if is_occluded_by_foreground_rect(span, rects) {
-        return true;
-    }
     let mut top_rect: Option<(&FilledRect, CoverageEvidence)> = None;
     for rect in rects {
         if rect.paint_order > span.paint_order
@@ -604,14 +721,6 @@ fn is_low_contrast_against_background(
     }
 }
 
-fn is_occluded_by_foreground_rect(span: &StyledSpan, rects: &[FilledRect]) -> bool {
-    rects.iter().any(|rect| {
-        rect.paint_order > span.paint_order
-            && evaluate_rect_coverage(rect, span.bbox) == CoverageEvidence::ConfirmedSolid
-            && span.bbox.overlap_ratio(rect.bbox) >= 0.9
-    })
-}
-
 fn evaluate_rect_coverage(rect: &FilledRect, span_bbox: BBox) -> CoverageEvidence {
     match &rect.geometry {
         FillGeometry::OpaqueApprox => {
@@ -646,8 +755,7 @@ fn evaluate_exact_rect_coverage(rect: &FilledRect, span_bbox: BBox) -> CoverageE
     if inside_count == 0 && span_bbox.overlap_ratio(rect.bbox) < RECT_PARTIAL_OUTSIDE_RATIO {
         return CoverageEvidence::Outside;
     }
-    if inside_count == samples.len() || (center_inside && span_bbox.overlap_ratio(rect.bbox) >= 0.9)
-    {
+    if inside_count == samples.len() {
         if rect.color_uncertain || rect.fill_color.a < 255 || rect.is_clipped_non_rect {
             CoverageEvidence::Uncertain
         } else {
@@ -840,6 +948,7 @@ pub fn replace_undefined_characters(spans: &mut [StyledSpan], replacement: &str)
         if span.text.contains(REPLACEMENT_CHAR) {
             span.text = span.text.replace(REPLACEMENT_CHAR, replacement);
             span.symbol_ends.clear();
+            span.glyph_boxes.clear();
         }
     }
 }

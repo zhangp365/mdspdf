@@ -102,17 +102,21 @@ impl SpanCollector {
             return;
         }
         let open = self.current.as_mut().unwrap();
-        let is_horizontal = open.span.rotation.0.to_radians().cos().abs() >= 0.7;
+        let is_horizontal_ltr = open.span.rotation.0.to_radians().cos() >= 0.7;
         if open.pending_spaces == 1 {
             open.span.text.push(' ');
-            if is_horizontal && !open.span.symbol_ends.is_empty() {
+            if is_horizontal_ltr && !open.span.symbol_ends.is_empty() {
                 open.span.symbol_ends.push(sample.bbox.left.0);
             }
+            open.span
+                .glyph_boxes
+                .push(gap_bbox_between(open.last_bbox, sample.bbox));
         }
         open.span.text.push(sample.ch);
-        if is_horizontal && !open.span.symbol_ends.is_empty() {
+        if is_horizontal_ltr && !open.span.symbol_ends.is_empty() {
             open.span.symbol_ends.push(sample.bbox.right.0);
         }
+        open.span.glyph_boxes.push(sample.bbox);
         open.span.bbox = open.span.bbox.union(sample.bbox);
         open.span.loose_bbox = open.span.loose_bbox.union(sample.loose_bbox);
         open.span.char_count += 1;
@@ -522,16 +526,18 @@ fn read_render_mode(text_obj: *mut c_void) -> TextRenderMode {
 fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
     let mut text = String::with_capacity(16);
     text.push(sample.ch);
-    let is_horizontal = style.rotation.0.to_radians().cos().abs() >= 0.7;
-    let mut symbol_ends = if is_horizontal {
+    let is_horizontal_ltr = style.rotation.0.to_radians().cos() >= 0.7;
+    let mut symbol_ends = if is_horizontal_ltr {
         Vec::with_capacity(17)
     } else {
         Vec::new()
     };
-    if is_horizontal {
+    if is_horizontal_ltr {
         symbol_ends.push(sample.bbox.left.0);
         symbol_ends.push(sample.bbox.right.0);
     }
+    let mut glyph_boxes = Vec::with_capacity(16);
+    glyph_boxes.push(sample.bbox);
     let span = TextSpan {
         text,
         bbox: sample.bbox,
@@ -553,6 +559,7 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         is_generated: sample.is_generated,
         char_count: 1,
         symbol_ends,
+        glyph_boxes,
         followed_by_space: false,
         ends_with_pdf_hyphen: sample.is_hyphen,
     };
@@ -561,6 +568,26 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         last_origin: sample.origin,
         last_bbox: sample.bbox,
         pending_spaces: 0,
+    }
+}
+
+fn gap_bbox_between(prev: BBox, curr: BBox) -> BBox {
+    let min_x = prev.left.0.min(curr.left.0);
+    let max_x = prev.right.0.max(curr.right.0);
+    let min_y = prev.bottom.0.min(curr.bottom.0);
+    let max_y = prev.top.0.max(curr.top.0);
+    if prev.right.0 <= curr.left.0 {
+        BBox::new(prev.right.0, min_y, curr.left.0, max_y)
+    } else if curr.right.0 <= prev.left.0 {
+        BBox::new(curr.right.0, min_y, prev.left.0, max_y)
+    } else if prev.top.0 <= curr.bottom.0 {
+        BBox::new(min_x, prev.top.0, max_x, curr.bottom.0)
+    } else if curr.top.0 <= prev.bottom.0 {
+        BBox::new(min_x, curr.top.0, max_x, prev.bottom.0)
+    } else {
+        let (x0, y0) = prev.center();
+        let (x1, y1) = curr.center();
+        BBox::new(x0.0, y0.0, x1.0, y1.0)
     }
 }
 

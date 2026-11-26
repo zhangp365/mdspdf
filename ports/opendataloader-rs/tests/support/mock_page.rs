@@ -35,6 +35,7 @@ pub fn make_styled_span(
         is_hidden: false,
         uri: None,
         symbol_ends: Vec::new(),
+        glyph_boxes: Vec::new(),
         preceded_by_space: false,
         followed_by_space: false,
         ends_with_pdf_hyphen: false,
@@ -208,6 +209,7 @@ pub fn make_raw_span(
         is_generated: false,
         char_count: text.chars().count(),
         symbol_ends: Vec::new(),
+        glyph_boxes: Vec::new(),
         followed_by_space: false,
         ends_with_pdf_hyphen: false,
     }

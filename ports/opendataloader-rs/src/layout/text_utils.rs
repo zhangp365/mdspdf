@@ -1,6 +1,6 @@
 use crate::model::{
-    BBox, LayoutNode, Paragraph, Rgba, StyledSpan, TextAlignment, TextFormat, TextLine,
-    is_pdf_whitespace,
+    BBox, HyphenationMode, LayoutNode, Paragraph, Rgba, StyledSpan, TextAlignment, TextFormat,
+    TextLine, is_pdf_whitespace,
 };
 
 pub const EPSILON: f32 = 1e-4;
@@ -30,72 +30,16 @@ const POSSIBLE_BULLET_CHARS: &str = "∘*+-.=‐‑‒–—―•‣․‧※�
 \u{F046}\u{F06C}\u{F06D}\u{F06E}\u{F06F}\u{F070}\u{F071}\u{F072}\u{F073}\u{F074}\u{F075}\u{F076}\u{F077}\u{F09E}\u{F09F}\u{F0A0}\u{F0A1}\u{F0A2}\u{F0A3}\u{F0A4}\u{F0A5}\u{F0A6}\u{F0A7}\u{F0A8}\u{F0A9}\u{F0AA}\u{F0AB}\u{F0AC}\u{F0AD}\u{F0AE}\u{F0AF}\u{F0B2}\u{F0B6}\u{F0D8}\u{F0DC}\u{F0E0}\u{F0E8}\u{F0FC}\u{F0FE}\
 \u{F007E}\u{F02EA}\u{F02EB}\u{F02EC}\u{F02ED}\u{F02EE}\u{F02EF}\u{F02F0}\u{F02F1}\u{F02F2}\u{F02F3}\u{F02F4}\u{F02F5}\u{F02F6}\u{F02F7}\u{F02F8}\u{F02F9}\u{F02FA}\u{F02FB}\u{F02FC}";
 
-const STANDALONE_HYPHEN_PREFIXES: &[&str] = &[
-    "self", "well", "non", "anti", "cross", "half", "full", "part", "high", "low", "long", "short",
-    "real", "open", "two", "three", "four", "five", "ex", "quasi", "vice",
-];
-
-const COMPOUND_SUFFIX_WORDS: &[&str] = &[
-    "effective",
-    "known",
-    "based",
-    "driven",
-    "oriented",
-    "free",
-    "level",
-    "scale",
-    "term",
-    "time",
-    "wide",
-    "wise",
-    "style",
-    "type",
-    "like",
-    "proof",
-    "ready",
-    "friendly",
-    "related",
-    "specific",
-    "bound",
-    "safe",
-    "native",
-    "aware",
-    "rich",
-    "heavy",
-    "light",
-    "only",
-    "first",
-    "class",
-    "grade",
-    "order",
-    "stage",
-    "phase",
-    "step",
-    "fold",
-    "side",
-    "rate",
-    "size",
-    "cost",
-    "value",
-    "quality",
-    "density",
-    "speed",
-    "power",
-    "range",
-    "point",
-    "space",
-    "layer",
-    "frame",
-    "model",
-    "state",
-    "made",
-    "built",
-];
-
 const BOUND_LATIN_PREFIXES: &[&str] = &[
     "re", "de", "co", "in", "un", "im", "il", "ir", "en", "em", "dis", "mis", "pre", "pro", "sub",
     "sup", "com", "con", "col", "cor", "per", "par", "inter", "intra", "intro", "trans", "super",
     "hyper", "under", "counter", "extra", "ultra", "circum", "contra",
+];
+
+const BOUND_WORD_SUFFIXES: &[&str] = &[
+    "tion", "tions", "sion", "sions", "ment", "ments", "ness", "ity", "ities", "ous", "ive", "ful",
+    "less", "able", "ible", "ing", "ally", "ation", "ition", "ical", "ology", "ized", "ised",
+    "izing", "ising",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +59,39 @@ pub trait HyphenationPolicy {
     ) -> HyphenAction;
 }
 
+impl HyphenationPolicy for HyphenationMode {
+    fn decide(
+        &self,
+        left_stem: &str,
+        right_word: &str,
+        first_char: char,
+        has_explicit_soft_hyphen: bool,
+    ) -> HyphenAction {
+        match self {
+            Self::Smart => DefaultHyphenationPolicy.decide(
+                left_stem,
+                right_word,
+                first_char,
+                has_explicit_soft_hyphen,
+            ),
+            Self::KeepHyphen => {
+                if !first_char.is_alphanumeric() || left_stem.is_empty() {
+                    HyphenAction::SpaceAfter
+                } else {
+                    HyphenAction::KeepHyphen
+                }
+            }
+            Self::RemoveHyphen => {
+                if !first_char.is_alphanumeric() || left_stem.is_empty() {
+                    HyphenAction::SpaceAfter
+                } else {
+                    HyphenAction::RemoveHyphen
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultHyphenationPolicy;
 
@@ -129,10 +106,7 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
         if has_explicit_soft_hyphen {
             return HyphenAction::RemoveHyphen;
         }
-        if !first_char.is_alphanumeric() {
-            return HyphenAction::SpaceAfter;
-        }
-        if left_stem.is_empty() {
+        if !first_char.is_alphanumeric() || left_stem.is_empty() {
             return HyphenAction::SpaceAfter;
         }
         let lower_left = left_stem.to_ascii_lowercase();
@@ -140,6 +114,7 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
             || lower_left.starts_with("https://")
             || lower_left.starts_with("www.");
         if left_stem.contains('-')
+            || right_word.contains('-')
             || is_url
             || first_char.is_ascii_uppercase()
             || first_char.is_ascii_digit()
@@ -153,27 +128,30 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
             return HyphenAction::KeepHyphen;
         }
         let lower_right = right_word.to_ascii_lowercase();
-        if is_likely_hyphenated_compound(&lower_left, &lower_right) {
-            HyphenAction::KeepHyphen
-        } else {
+        if is_strong_line_break_fragment(&lower_left, &lower_right) {
             HyphenAction::RemoveHyphen
+        } else {
+            HyphenAction::KeepHyphen
         }
     }
 }
 
-fn is_likely_hyphenated_compound(left: &str, right: &str) -> bool {
-    if STANDALONE_HYPHEN_PREFIXES.contains(&left) {
+fn is_strong_line_break_fragment(left: &str, right: &str) -> bool {
+    if BOUND_LATIN_PREFIXES.contains(&left) {
+        let same_vowel_collision = matches!(left, "re" | "co" | "de" | "pre")
+            && left.chars().last().is_some_and(|ch| right.starts_with(ch));
+        return !same_vowel_collision;
+    }
+    if BOUND_WORD_SUFFIXES.contains(&right) {
         return true;
     }
-    if matches!(left, "re" | "co" | "de" | "pre")
-        && let Some(last) = left.chars().last()
-        && right.starts_with(last)
-    {
-        return true;
-    }
-    left.len() >= 3
-        && !BOUND_LATIN_PREFIXES.contains(&left)
-        && COMPOUND_SUFFIX_WORDS.contains(&right)
+    (left.len() >= 2 && lacks_ascii_vowel(left)) || (right.len() >= 2 && lacks_ascii_vowel(right))
+}
+
+fn lacks_ascii_vowel(word: &str) -> bool {
+    !word
+        .bytes()
+        .any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'))
 }
 
 const CHINESE_NUMERAL_CHARS: &str = "一二三四五六七八九十百千万零〇";
@@ -323,23 +301,75 @@ pub fn join_lines_text_with_policy(lines: &[TextLine], policy: &dyn HyphenationP
     if lines.is_empty() {
         return String::new();
     }
+    if is_monospace_code_lines(lines) {
+        return join_code_lines(lines);
+    }
     let mut out = String::new();
-    for (idx, line) in lines.iter().enumerate() {
+    let mut prev_has_pdf_hyphen = false;
+    for line in lines {
         let text = line.text();
         let trimmed = text.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if idx > 0 && !out.is_empty() {
-            append_joined_line(&mut out, trimmed, policy);
+        if !out.is_empty() {
+            append_joined_line(&mut out, trimmed, prev_has_pdf_hyphen, policy);
         } else {
             out.push_str(trimmed);
         }
+        prev_has_pdf_hyphen = line.ends_with_pdf_hyphen();
     }
     out
 }
 
-fn append_joined_line(out: &mut String, next: &str, policy: &dyn HyphenationPolicy) {
+fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
+    let mut non_empty = 0usize;
+    let mut total_chars = 0usize;
+    let mut cjk_chars = 0usize;
+    for line in lines {
+        if line.is_whitespace_only() {
+            continue;
+        }
+        if !line.is_monospace() {
+            return false;
+        }
+        non_empty += 1;
+        for span in &line.spans {
+            for ch in span.text.chars() {
+                if !is_pdf_whitespace(ch) {
+                    total_chars += 1;
+                    if is_cjk_ideograph(ch) {
+                        cjk_chars += 1;
+                    }
+                }
+            }
+        }
+    }
+    non_empty >= 2 && total_chars > 0 && cjk_chars * 2 < total_chars
+}
+
+fn join_code_lines(lines: &[TextLine]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        let text = line.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+fn append_joined_line(
+    out: &mut String,
+    next: &str,
+    prev_has_pdf_hyphen: bool,
+    policy: &dyn HyphenationPolicy,
+) {
     let Some(last_char) = out.chars().last() else {
         out.push_str(next);
         return;
@@ -355,8 +385,8 @@ fn append_joined_line(out: &mut String, next: &str, policy: &dyn HyphenationPoli
     if last_char == '-' {
         let token = last_word_token(out);
         let stem = token.strip_suffix('-').unwrap_or("");
-        let right_word = leading_alpha_word(next);
-        match policy.decide(stem, right_word, first_char, false) {
+        let right_word = leading_word_token(next);
+        match policy.decide(stem, right_word, first_char, prev_has_pdf_hyphen) {
             HyphenAction::RemoveHyphen => {
                 out.pop();
                 out.push_str(next);
@@ -377,12 +407,12 @@ fn append_joined_line(out: &mut String, next: &str, policy: &dyn HyphenationPoli
     }
 }
 
-fn leading_alpha_word(text: &str) -> &str {
+fn leading_word_token(text: &str) -> &str {
     let end = text
         .char_indices()
-        .find(|&(_, ch)| !ch.is_ascii_alphabetic())
+        .find(|&(_, ch)| !ch.is_ascii_alphabetic() && ch != '-')
         .map_or(text.len(), |(idx, _)| idx);
-    &text[..end]
+    text[..end].trim_end_matches('-')
 }
 
 fn last_word_token(text: &str) -> &str {

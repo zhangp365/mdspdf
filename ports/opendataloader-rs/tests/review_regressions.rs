@@ -6,12 +6,14 @@ use opendataloader_rs::{
 };
 use opendataloader_rs::{
     layout::{
-        self, analyze_document, analyze_page, filter, header_footer, heading, reading_order,
+        self, analyze_document, analyze_page, collect_page_text_with_policy, filter, header_footer,
+        heading, reading_order,
         text_utils::{self, HyphenAction, HyphenationPolicy},
     },
     model::{
-        BBox, Caption, Heading, HeadingLevel, LayoutConfig, LayoutDocument, LayoutNode, ListBlock,
-        ListItem, NodeId, NumberingStyle, PageIndex, PaintOrder, Paragraph, Rgba, TextRenderMode,
+        BBox, Caption, FontFlags, Heading, HeadingLevel, HyphenationMode, LayoutConfig,
+        LayoutDocument, LayoutNode, ListBlock, ListItem, NodeId, NumberingStyle, PageIndex,
+        PaintOrder, Paragraph, Rgba, TextLine, TextRenderMode,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -624,4 +626,237 @@ fn r01_pdfium_triangle_hole_and_clipped_rect_visibility() {
     assert!(clip_text.contains("Visible outside clip"), "{clip_text}");
     assert!(clip_text.contains("Visible outside cm clip"), "{clip_text}");
     assert!(clip_text.contains("Visible non-rect clip"), "{clip_text}");
+}
+
+#[test]
+fn r03_partially_occluded_span_keeps_visible_suffix_and_splits_hidden_prefix() {
+    let mut span = make_raw_span("HIDDENvisible", 50.0, 700.0, 180.0, 712.0, 12.0, 700.0);
+    span.paint_order = PaintOrder::new(1);
+    span.symbol_ends = (0..=13).map(|i| 50.0 + i as f32 * 10.0).collect();
+    let mut page = make_raw_page(0, 600.0, 800.0, vec![span.clone()]);
+    let mut cover = make_filled_rect(45.0, 690.0, 170.0, 725.0, Rgba::WHITE);
+    cover.paint_order = PaintOrder::new(2);
+    page.rects.push(cover.clone());
+
+    let filtered = filter::filter_page(&page, &LayoutConfig::default());
+    let visible_text: String = filtered.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(visible_text, "e");
+
+    let keep_hidden_cfg = LayoutConfig {
+        filter_hidden_text: false,
+        ..LayoutConfig::default()
+    };
+    let with_hidden = filter::filter_page(&page, &keep_hidden_cfg);
+    assert_eq!(with_hidden.spans.len(), 2);
+    assert!(with_hidden.spans[0].is_hidden);
+    assert_eq!(with_hidden.spans[0].text, "HIDDENvisibl");
+    assert!(!with_hidden.spans[1].is_hidden);
+    assert_eq!(with_hidden.spans[1].text, "e");
+
+    span.symbol_ends.clear();
+    let mut fallback_page = make_raw_page(0, 600.0, 800.0, vec![span]);
+    fallback_page.rects.push(cover);
+    let fallback = filter::filter_page(&fallback_page, &LayoutConfig::default());
+    assert!(fallback.spans.iter().any(|s| s.text.contains('e')));
+}
+
+#[test]
+fn r04_char_weighted_statistics_cover_all_list_items_and_each_span_size() {
+    let mut list = ListBlock::new(PageIndex::from_zero_based(0), NumberingStyle::Arabic);
+    list.push_item(ListItem::from_line(make_text_line(
+        0, "1. Label", 50.0, 700.0, 150.0, 712.0, 12.0, 700.0,
+    )));
+    list.push_item(ListItem::from_line(make_text_line(
+        0,
+        &format!("2. {}", "body ".repeat(500)),
+        50.0,
+        600.0,
+        500.0,
+        610.0,
+        10.0,
+        600.0,
+    )));
+    let mut list_stats = heading::collect_page_statistics(&[LayoutNode::List(list)]);
+    assert!(list_stats.font_size_rarity_boost(12.0) > 0.0);
+
+    let mixed_spans = vec![
+        make_styled_span(&"a".repeat(100), 50.0, 700.0, 150.0, 710.0, 10.0, 700.0),
+        make_styled_span(&"b".repeat(90), 150.0, 700.0, 240.0, 712.0, 12.0, 700.0),
+    ];
+    let para_a = Paragraph::from_line(
+        TextLine::from_spans(PageIndex::from_zero_based(0), mixed_spans).unwrap(),
+    );
+    let para_b = Paragraph::from_line(make_text_line(
+        0,
+        &"c".repeat(20),
+        50.0,
+        600.0,
+        150.0,
+        612.0,
+        12.0,
+        600.0,
+    ));
+    let mut span_stats = heading::collect_page_statistics(&[
+        LayoutNode::Paragraph(para_a),
+        LayoutNode::Paragraph(para_b),
+    ]);
+    assert_eq!(span_stats.font_size_rarity_boost(12.0), 0.0);
+}
+
+#[test]
+fn r05_same_level_numbered_and_unnumbered_headings_share_level() {
+    let make_h = |text: &str| {
+        Heading::from_paragraph(
+            Paragraph::from_line(make_text_line(
+                0, text, 50.0, 700.0, 180.0, 714.0, 14.0, 700.0,
+            )),
+            HeadingLevel::new(1).unwrap(),
+        )
+    };
+    let mut flat = vec![
+        make_h("Introduction"),
+        make_h("1 Methods"),
+        make_h("Conclusion"),
+    ];
+    heading::detect_headings_levels_slice(&mut flat);
+    assert_eq!(
+        flat.iter().map(|h| h.level.value()).collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+
+    let mut nested = vec![
+        make_h("Introduction"),
+        make_h("1 Methods"),
+        make_h("1.1 Setup"),
+        make_h("1.2 Evaluation"),
+        make_h("Conclusion"),
+    ];
+    heading::detect_headings_levels_slice(&mut nested);
+    assert_eq!(
+        nested.iter().map(|h| h.level.value()).collect::<Vec<_>>(),
+        vec![1, 1, 2, 2, 1]
+    );
+}
+
+#[test]
+fn r06_hyphenation_compounds_pdf_evidence_and_policy_propagation() {
+    for (a, b, expected) in [
+        ("a cost-", "benefit analysis", "a cost-benefit analysis"),
+        ("twenty-", "one people", "twenty-one people"),
+        ("editor-", "in-chief", "editor-in-chief"),
+        ("self-", "ish", "self-ish"),
+    ] {
+        let ls = vec![
+            make_text_line(0, a, 50.0, 700.0, 180.0, 712.0, 12.0, 700.0),
+            make_text_line(0, b, 50.0, 685.0, 180.0, 697.0, 12.0, 685.0),
+        ];
+        assert_eq!(text_utils::join_lines_text(&ls), expected);
+    }
+
+    let mut explicit = make_text_line(0, "self-", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0);
+    explicit.spans.last_mut().unwrap().ends_with_pdf_hyphen = true;
+    let tail = make_text_line(0, "ish", 50.0, 685.0, 100.0, 697.0, 12.0, 685.0);
+    assert_eq!(text_utils::join_lines_text(&[explicit, tail]), "selfish");
+
+    let page = make_raw_page(
+        0,
+        600.0,
+        800.0,
+        vec![
+            make_raw_span("the re-", 50.0, 700.0, 120.0, 712.0, 12.0, 700.0),
+            make_raw_span("search project", 50.0, 686.0, 160.0, 698.0, 12.0, 686.0),
+        ],
+    );
+    let keep_cfg = LayoutConfig {
+        hyphenation_mode: HyphenationMode::KeepHyphen,
+        ..LayoutConfig::default()
+    };
+    let doc_keep = analyze_document(&make_raw_document(vec![page.clone()]), &keep_cfg);
+    assert!(doc_keep.pages[0].nodes[0].text().contains("re-search"));
+
+    let doc_smart = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(doc_smart.pages[0].nodes[0].text().contains("research"));
+    assert!(
+        collect_page_text_with_policy(&doc_smart.pages[0].nodes, &AlwaysKeepHyphen)
+            .contains("re-search")
+    );
+}
+
+#[test]
+fn r06_monospace_code_blocks_preserve_line_boundaries_without_affecting_cjk() {
+    let mono_line = |text: &str, y: f32| {
+        let mut s = make_styled_span(text, 50.0, y, 260.0, y + 10.0, 9.5, y);
+        s.font_name = "CourierNewPSMT".to_string();
+        s.is_monospace = true;
+        TextLine::from_span(PageIndex::from_zero_based(0), s)
+    };
+    let code_para = Paragraph::from_lines(vec![
+        mono_line("$ cargo install office2pdf-cli", 700.0),
+        mono_line("$ office2pdf --version", 686.0),
+        mono_line("office2pdf 0.6.0", 672.0),
+    ])
+    .unwrap();
+    assert_eq!(
+        code_para.text(),
+        "$ cargo install office2pdf-cli\n$ office2pdf --version\noffice2pdf 0.6.0"
+    );
+
+    let cjk_fixed = |text: &str, y: f32| {
+        let mut s = make_styled_span(text, 50.0, y, 260.0, y + 12.0, 12.0, y);
+        s.font_name = "SimSun".to_string();
+        s.is_monospace = FontFlags::from_raw(FontFlags::FIXED_PITCH).is_fixed_pitch();
+        TextLine::from_span(PageIndex::from_zero_based(0), s)
+    };
+    let cjk_para = Paragraph::from_lines(vec![
+        cjk_fixed("中文字体即使带有等宽标志", 700.0),
+        cjk_fixed("也应按自然正文无缝拼接。", 684.0),
+    ])
+    .unwrap();
+    assert_eq!(
+        cjk_para.text(),
+        "中文字体即使带有等宽标志也应按自然正文无缝拼接。"
+    );
+}
+
+#[cfg(feature = "pdfium")]
+#[test]
+fn r07_pdfium_filled_vector_figure_reaches_caption_and_skips_backdrops() {
+    let mut pdf = PdfBuilder::new();
+    pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .filled_rect(100.0, 500.0, 200.0, 100.0, [0.0, 0.0, 1.0])
+            .text("F1", 11.0, 100.0, 480.0, "Figure 1: A blue rectangle")
+            .filled_rect(100.0, 320.0, 220.0, 26.0, [0.1, 0.3, 0.7])
+            .raw_op("1 g")
+            .text("F1", 12.0, 115.0, 328.0, "White pill badge label"),
+    );
+    let raw = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
+    let doc = analyze_document(&raw, &LayoutConfig::default());
+    assert_valid_ast_references(&doc);
+    assert!(doc.pages[0].nodes.iter().any(|n| matches!(
+        n,
+        LayoutNode::Caption(c) if c.linked_content_id.is_some()
+    )));
+    let text = collect_page_text(&doc.pages[0].nodes);
+    assert!(text.contains("White pill badge label"), "{text}");
+    let line_arts = doc.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::LineArt(_)))
+        .count();
+    assert_eq!(line_arts, 1, "nodes={:?}", doc.pages[0].nodes);
+}
+
+#[cfg(feature = "pdfium")]
+#[test]
+fn r08_pdfium_rotated_text_crop_removes_outside_characters() {
+    let mut pdf = PdfBuilder::new();
+    let mut spec = PageSpec::new(600.0, 800.0).rotated_text_90("F1", 20.0, 200.0, 50.0, "ABCDEF");
+    spec.crop_box = Some([0.0, 100.0, 600.0, 800.0]);
+    pdf.add_page(spec);
+    let raw = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
+    let filtered = filter::filter_page(&raw.pages[0], &LayoutConfig::default());
+    let text: String = filtered.spans.iter().map(|s| s.text.as_str()).collect();
+    assert!(!text.contains("ABC"), "outside crop text survived: {text}");
+    assert!(text.contains("EF"), "visible rotated text lost: {text}");
 }

@@ -1,4 +1,5 @@
 use super::{
+    caption,
     filter::FilteredPage,
     text_utils::{
         TO_LINE_PROBABILITY_THRESHOLD, count_one_line_probability, is_labeled_line, is_page_label,
@@ -6,8 +7,9 @@ use super::{
     },
 };
 use crate::model::{
-    BBox, Bounded, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LineOrientation,
-    LinkAnnot, PageIndex, Paragraph, StyledSpan, TextLine, VectorLine, is_pdf_whitespace,
+    BBox, Bounded, FilledRect, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
+    LineOrientation, LinkAnnot, PageIndex, Paragraph, Rgba, StyledSpan, TextLine, VectorLine,
+    is_pdf_whitespace,
 };
 
 const VERTICAL_CENTER_TOLERANCE: f32 = 0.2;
@@ -181,6 +183,15 @@ pub(crate) fn build_page_lines_with_used(
     used_lines: &[bool],
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
+    build_page_lines_with_context(filtered, used_lines, &[], config)
+}
+
+pub(crate) fn build_page_lines_with_context(
+    filtered: FilteredPage,
+    used_lines: &[bool],
+    table_boxes: &[BBox],
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
     let (mut lines, used_arts) = process_text_lines_with_usage(
         filtered.page,
         filtered.spans,
@@ -194,10 +205,14 @@ pub(crate) fn build_page_lines_with_used(
     let line_art_nodes = build_line_art_nodes(
         filtered.page,
         filtered.page_box,
+        &lines,
         &filtered.lines,
         used_lines,
         &filtered.line_arts,
         &used_arts,
+        &filtered.rects,
+        table_boxes,
+        config,
     );
     let nodes = interleave_images(filtered.page, lines, filtered.images);
     let nodes = split_two_column_blocks(nodes);
@@ -1209,20 +1224,82 @@ fn interleave_images(
     nodes
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineArtSource {
+    VectorRule,
+    StrokedArt,
+    FilledFigure,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilledRectRole {
+    Background,
+    TextBackdrop,
+    Decoration,
+    VisualFigure,
+}
+
+struct LineArtItem {
+    bbox: BBox,
+    rule: Option<VectorLine>,
+    source: LineArtSource,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_line_art_nodes(
     page: PageIndex,
+    page_box: BBox,
+    text_lines: &[TextLine],
+    vector_lines: &[VectorLine],
+    used_lines: &[bool],
+    line_arts: &[BBox],
+    used_arts: &[bool],
+    rects: &[FilledRect],
+    table_boxes: &[BBox],
+    config: &LayoutConfig,
+) -> Vec<LineArtNode> {
+    let mut items = Vec::new();
+    collect_vector_art_items(
+        page_box,
+        vector_lines,
+        used_lines,
+        line_arts,
+        used_arts,
+        &mut items,
+    );
+    collect_filled_figure_items(page_box, text_lines, rects, table_boxes, config, &mut items);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let clusters = cluster_line_art_items(&items, 2.0);
+    let mut nodes = Vec::with_capacity(clusters.len());
+    for cluster in clusters {
+        if let Some(node) =
+            build_clustered_line_art_node(page, page_box, text_lines, &items, &cluster)
+        {
+            nodes.push(node);
+        }
+    }
+    nodes
+}
+
+fn collect_vector_art_items(
     page_box: BBox,
     vector_lines: &[VectorLine],
     used_lines: &[bool],
     line_arts: &[BBox],
     used_arts: &[bool],
-) -> Vec<LineArtNode> {
-    let mut items: Vec<(BBox, Option<VectorLine>)> = Vec::new();
+    items: &mut Vec<LineArtItem>,
+) {
     for (idx, &line) in vector_lines.iter().enumerate() {
         if !used_lines.get(idx).copied().unwrap_or(false) && line.length().0 >= 1.0 {
             let bbox = line.bbox();
             if page_box.is_empty() || page_box.overlaps(bbox) {
-                items.push((bbox, Some(line)));
+                items.push(LineArtItem {
+                    bbox,
+                    rule: Some(line),
+                    source: LineArtSource::VectorRule,
+                });
             }
         }
     }
@@ -1230,36 +1307,210 @@ fn build_line_art_nodes(
         if !used_arts.get(idx).copied().unwrap_or(false)
             && (art.width().0 > 12.0 || art.height().0 > 12.0)
         {
-            items.push((art, None));
-        }
-    }
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let clusters = cluster_line_art_items(&items, 2.0);
-    let mut nodes = Vec::with_capacity(clusters.len());
-    for cluster in clusters {
-        let mut bbox = items[cluster[0]].0;
-        let mut rules = Vec::new();
-        for &idx in &cluster {
-            bbox = bbox.union(items[idx].0);
-            if let Some(line) = items[idx].1 {
-                rules.push(line);
-            }
-        }
-        if !is_page_border_frame(page_box, bbox) {
-            nodes.push(LineArtNode {
-                id: None,
-                page,
-                bbox,
-                rules,
+            items.push(LineArtItem {
+                bbox: art,
+                rule: None,
+                source: LineArtSource::StrokedArt,
             });
         }
     }
-    nodes
 }
 
-fn cluster_line_art_items(items: &[(BBox, Option<VectorLine>)], pad: f32) -> Vec<Vec<usize>> {
+fn collect_filled_figure_items(
+    page_box: BBox,
+    text_lines: &[TextLine],
+    rects: &[FilledRect],
+    table_boxes: &[BBox],
+    config: &LayoutConfig,
+    items: &mut Vec<LineArtItem>,
+) {
+    for rect in rects {
+        let Some(bbox) = clip_rect_to_page(rect.bbox, page_box, config.filter_out_of_page) else {
+            continue;
+        };
+        if classify_filled_rect(rect, bbox, page_box, text_lines, table_boxes, config)
+            == FilledRectRole::VisualFigure
+        {
+            items.push(LineArtItem {
+                bbox,
+                rule: None,
+                source: LineArtSource::FilledFigure,
+            });
+        }
+    }
+}
+
+fn clip_rect_to_page(rect_box: BBox, page_box: BBox, clip_to_page: bool) -> Option<BBox> {
+    if !clip_to_page || page_box.is_empty() {
+        return (!rect_box.is_empty()).then_some(rect_box);
+    }
+    page_box.intersect(rect_box)
+}
+
+fn classify_filled_rect(
+    rect: &FilledRect,
+    bbox: BBox,
+    page_box: BBox,
+    text_lines: &[TextLine],
+    table_boxes: &[BBox],
+    config: &LayoutConfig,
+) -> FilledRectRole {
+    if !rect.color_uncertain
+        && (rect.fill_color.is_transparent() || is_near_white_fill(rect.fill_color))
+    {
+        return FilledRectRole::Background;
+    }
+    if table_boxes
+        .iter()
+        .any(|&tb| bbox.intersection_percent(tb) > 0.5)
+    {
+        return FilledRectRole::Background;
+    }
+    let w = bbox.width().0;
+    let h = bbox.height().0;
+    if w < 6.0 || h < 6.0 || bbox.area() < 64.0 {
+        return FilledRectRole::Decoration;
+    }
+    let page_area = page_box.area();
+    if is_page_border_frame(page_box, bbox) || (page_area > 0.0 && bbox.area() / page_area > 0.45) {
+        return FilledRectRole::Background;
+    }
+    let has_caption_clue = has_nearby_figure_caption_line(bbox, text_lines);
+    if config.filter_backgrounds && !has_caption_clue && is_background_slab(page_box, bbox) {
+        return FilledRectRole::Background;
+    }
+    if is_text_backdrop_rect(bbox, text_lines, has_caption_clue) {
+        return FilledRectRole::TextBackdrop;
+    }
+    FilledRectRole::VisualFigure
+}
+
+fn is_near_white_fill(color: Rgba) -> bool {
+    color.r >= 245 && color.g >= 245 && color.b >= 245
+}
+
+fn is_background_slab(page_box: BBox, bbox: BBox) -> bool {
+    let pw = page_box.width().0;
+    let ph = page_box.height().0;
+    if pw <= 0.0 || ph <= 0.0 {
+        return false;
+    }
+    let w = bbox.width().0;
+    let h = bbox.height().0;
+    (w > 0.5 * pw && h > 0.1 * ph) || (w > 0.1 * pw && h > 0.5 * ph)
+}
+
+fn is_text_backdrop_rect(bbox: BBox, text_lines: &[TextLine], has_caption_clue: bool) -> bool {
+    let (inside_lines, inside_chars, text_union) = measure_inside_text(bbox, text_lines);
+    if inside_lines == 0 {
+        return false;
+    }
+    let text_area_ratio = text_union.map_or(0.0, |u| u.area() / bbox.area().max(1.0));
+    if has_caption_clue {
+        return inside_chars >= 40 && text_area_ratio >= 0.4;
+    }
+    let text_height = text_union.map_or(0.0, |u| u.height().0);
+    inside_chars >= 10
+        || (text_height > 0.0 && bbox.height().0 <= text_height * 2.8)
+        || text_area_ratio >= 0.25
+}
+
+fn measure_inside_text(bbox: BBox, text_lines: &[TextLine]) -> (usize, usize, Option<BBox>) {
+    let mut lines_count = 0usize;
+    let mut chars_count = 0usize;
+    let mut union_box: Option<BBox> = None;
+    for line in text_lines {
+        if line.is_whitespace_only() {
+            continue;
+        }
+        if line.bbox.intersection_percent(bbox) > 0.5 || bbox.contains_center_of(line.bbox) {
+            lines_count += 1;
+            chars_count += line
+                .spans
+                .iter()
+                .flat_map(|s| s.text.chars())
+                .filter(|&ch| !is_pdf_whitespace(ch))
+                .count();
+            union_box = Some(union_box.map_or(line.bbox, |acc| acc.union(line.bbox)));
+        }
+    }
+    (lines_count, chars_count, union_box)
+}
+
+fn has_nearby_figure_caption_line(target: BBox, text_lines: &[TextLine]) -> bool {
+    text_lines.iter().any(|line| {
+        if line.is_whitespace_only() {
+            return false;
+        }
+        let h_overlap =
+            line.bbox.right.0 > target.left.0 - 30.0 && line.bbox.left.0 < target.right.0 + 30.0;
+        if !h_overlap {
+            return false;
+        }
+        let above =
+            line.bbox.bottom.0 >= target.top.0 - 2.0 && line.bbox.bottom.0 <= target.top.0 + 55.0;
+        let below =
+            line.bbox.top.0 <= target.bottom.0 + 2.0 && line.bbox.top.0 >= target.bottom.0 - 55.0;
+        (above || below) && caption::is_figure_caption_text(line.text().trim())
+    })
+}
+
+fn build_clustered_line_art_node(
+    page: PageIndex,
+    page_box: BBox,
+    text_lines: &[TextLine],
+    items: &[LineArtItem],
+    cluster: &[usize],
+) -> Option<LineArtNode> {
+    let mut bbox = items[cluster[0]].bbox;
+    let mut rules = Vec::new();
+    let mut has_non_filled = false;
+    for &idx in cluster {
+        bbox = bbox.union(items[idx].bbox);
+        if let Some(line) = items[idx].rule {
+            rules.push(line);
+        }
+        if items[idx].source != LineArtSource::FilledFigure {
+            has_non_filled = true;
+        }
+    }
+    if is_page_border_frame(page_box, bbox) {
+        return None;
+    }
+    if !has_non_filled && !is_valid_filled_figure_cluster(bbox, cluster.len(), text_lines) {
+        return None;
+    }
+    Some(LineArtNode {
+        id: None,
+        page,
+        bbox,
+        rules,
+    })
+}
+
+fn is_valid_filled_figure_cluster(
+    bbox: BBox,
+    member_count: usize,
+    text_lines: &[TextLine],
+) -> bool {
+    let w = bbox.width().0;
+    let h = bbox.height().0;
+    if w < 24.0 || h < 16.0 {
+        return false;
+    }
+    let has_caption = has_nearby_figure_caption_line(bbox, text_lines);
+    if has_caption {
+        return true;
+    }
+    let (inside_lines, inside_chars, _) = measure_inside_text(bbox, text_lines);
+    if inside_lines >= 2 && inside_chars >= 20 {
+        return false;
+    }
+    let ratio = w.min(h) / w.max(h);
+    (w >= 40.0 && h >= 30.0 && ratio >= 0.12) || (member_count >= 3 && w >= 40.0 && h >= 24.0)
+}
+
+fn cluster_line_art_items(items: &[LineArtItem], pad: f32) -> Vec<Vec<usize>> {
     let mut visited = vec![false; items.len()];
     let mut clusters = Vec::new();
     for start in 0..items.len() {
@@ -1272,9 +1523,9 @@ fn cluster_line_art_items(items: &[(BBox, Option<VectorLine>)], pad: f32) -> Vec
         while cursor < queue.len() {
             let cur = queue[cursor];
             cursor += 1;
-            let expanded = expand_bbox(items[cur].0, pad);
+            let expanded = expand_bbox(items[cur].bbox, pad);
             for (other, item) in items.iter().enumerate() {
-                if !visited[other] && expanded.overlaps(item.0) {
+                if !visited[other] && expanded.overlaps(item.bbox) {
                     visited[other] = true;
                     queue.push(other);
                 }
