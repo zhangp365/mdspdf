@@ -510,6 +510,29 @@ fn check_letter_labels(
     true
 }
 
+pub fn is_list_marker_token(text: &str) -> bool {
+    let trimmed = text.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > 6 {
+        return false;
+    }
+    if count == 1 {
+        let ch = trimmed.chars().next().unwrap();
+        return UNORDERED_LABELS.contains(&ch) || CIRCLED_NUMBERS.contains(&ch);
+    }
+    let stripped = trimmed
+        .strip_prefix(['(', '（'])
+        .and_then(|s| s.strip_suffix([')', '）']))
+        .or_else(|| trimmed.strip_suffix(['.', ')', '）', '、']));
+    let Some(core) = stripped else {
+        return false;
+    };
+    !core.is_empty()
+        && (core.bytes().all(|b| b.is_ascii_digit())
+            || (core.len() == 1 && core.bytes().all(|b| b.is_ascii_alphabetic()))
+            || core.chars().all(|c| CHINESE_NUMERALS.contains(c)))
+}
+
 pub fn get_list_items_intervals(items: &[ListItemTextInfo]) -> Vec<TextListInterval> {
     let mut collection = Vec::new();
     for interval in get_items_with_equals_labels(items) {

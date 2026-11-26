@@ -139,7 +139,7 @@ fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) 
         &filtered.lines,
         config.detect_strikethrough,
     );
-    let table_nodes = table::extract_bordered_tables(&mut filtered, &mut used_lines, config);
+    let table_nodes = table::extract_page_tables(&mut filtered, &mut used_lines, config);
     let mut nodes = line::build_page_lines_with_used(filtered, &used_lines, config);
     nodes = table::bordered::detect_special_tables(nodes, config);
     for table_node in table_nodes {

@@ -1,9 +1,10 @@
 pub mod bordered;
+pub mod cluster;
 pub mod grid;
 
 use crate::layout::filter::FilteredPage;
 use crate::model::{
-    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, Table, TableCell, VectorLine,
+    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, Table, TableCell, TableMethod, VectorLine,
 };
 
 pub const TABLE_BORDER_EPSILON: f32 = 0.6;
@@ -50,18 +51,23 @@ impl TableBordersCollection {
     }
 
     pub fn push_non_overlapping(&mut self, table: Table, double_rule_ys: Vec<f32>) -> bool {
+        self.push_non_overlapping_entry(TableBorderEntry {
+            table,
+            double_rule_ys,
+            used_line_indices: Vec::new(),
+        })
+    }
+
+    pub fn push_non_overlapping_entry(&mut self, entry: TableBorderEntry) -> bool {
         let overlaps_existing = self.entries.iter().any(|existing| {
-            existing.table.bbox.intersection_percent(table.bbox) > TABLE_OVERLAP_THRESHOLD
-                || table.bbox.intersection_percent(existing.table.bbox) > TABLE_OVERLAP_THRESHOLD
+            existing.table.bbox.intersection_percent(entry.table.bbox) > TABLE_OVERLAP_THRESHOLD
+                || entry.table.bbox.intersection_percent(existing.table.bbox)
+                    > TABLE_OVERLAP_THRESHOLD
         });
         if overlaps_existing {
             return false;
         }
-        self.push_entry(TableBorderEntry {
-            table,
-            double_rule_ys,
-            used_line_indices: Vec::new(),
-        });
+        self.push_entry(entry);
         true
     }
 
@@ -395,7 +401,7 @@ fn escape_html(text: &str) -> String {
     escaped
 }
 
-pub fn extract_bordered_tables(
+pub fn extract_page_tables(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     config: &LayoutConfig,
@@ -406,10 +412,40 @@ pub fn extract_bordered_tables(
         &filtered.lines,
         used_lines,
     );
-    if grid_result.grids.is_empty() {
+    let mut collection = TableBordersCollection::from_grids(grid_result.grids);
+    let ruled = cluster::detect_horizontal_rule_tables(
+        filtered.page,
+        filtered.page_box,
+        &filtered.spans,
+        &filtered.lines,
+        used_lines,
+        &collection,
+    );
+    for item in ruled {
+        collection.push_non_overlapping_entry(TableBorderEntry {
+            table: item.table,
+            double_rule_ys: item.double_rule_ys,
+            used_line_indices: item.used_line_indices,
+        });
+    }
+    if config.table_method == TableMethod::Cluster {
+        let clustered = cluster::detect_cluster_tables(
+            filtered.page,
+            filtered.page_box,
+            &filtered.spans,
+            &collection,
+        );
+        for item in clustered {
+            collection.push_non_overlapping_entry(TableBorderEntry {
+                table: item.table,
+                double_rule_ys: item.double_rule_ys,
+                used_line_indices: item.used_line_indices,
+            });
+        }
+    }
+    if collection.is_empty() {
         return Vec::new();
     }
-    let mut collection = TableBordersCollection::from_grids(grid_result.grids);
     let items = pack_filtered_items(filtered);
     let ctx = bordered::TableProcessContext {
         page: filtered.page,
