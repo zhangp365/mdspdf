@@ -72,4 +72,12 @@ archive = "tests/pdfium-stage0/2026-11-24"
 "verapdf/consumers/ClusterTableConsumer.java" = "src/layout/table/cluster.rs"
 "verapdf/tables/TableRecognitionArea.java" = "src/layout/table/cluster.rs"
 "verapdf/tables/TableRecognizer.java" = "src/layout/table/cluster.rs"
-"markdown/MarkdownGenerator.java#writeTable" = "src/layout/table/mod.rs"
+
+[mapping.stage5]
+"markdown/MarkdownGenerator.java" = "src/markdown.rs"
+"markdown/MarkdownHTMLGenerator.java" = "src/markdown.rs"
+"markdown/MarkdownSyntax.java" = "src/markdown.rs"
+"test/markdown/MarkdownGeneratorTest.java" = "tests/markdown_unit.rs"
+"test/markdown/MarkdownTableTest.java" = "tests/markdown_unit.rs"
+"test/issues/Issue755MarkdownListItemContentTest.java" = "tests/markdown_unit.rs"
+"test/issues/Issue828StruckListLabelMarkdownTest.java" = "tests/markdown_unit.rs"

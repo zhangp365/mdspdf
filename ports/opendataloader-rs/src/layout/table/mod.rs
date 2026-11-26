@@ -4,9 +4,10 @@ pub mod cluster;
 pub mod grid;
 
 use crate::layout::filter::FilteredPage;
+pub use crate::markdown::{render_gfm_table, render_html_table};
 use crate::model::{
-    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, RotationDeg, StyledSpan, Table, TableCell,
-    TableMethod, VectorLine,
+    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, RotationDeg, StyledSpan, Table, TableMethod,
+    VectorLine,
 };
 
 pub const TABLE_BORDER_EPSILON: f32 = 0.6;
@@ -316,154 +317,6 @@ fn best_row_for_bbox(table: &Table, y_top: usize, y_bottom: usize, bbox: BBox) -
         }
     }
     best_row
-}
-
-pub fn render_gfm_table(table: &Table) -> String {
-    if table.rows.is_empty() || table.col_count == 0 {
-        return String::new();
-    }
-    let mut lines = Vec::with_capacity(table.rows.len() + 1);
-    for (r, row) in table.rows.iter().enumerate() {
-        let mut line = String::from("|");
-        for c in 0..table.col_count {
-            let cell_text = row
-                .cell_ids
-                .get(c)
-                .and_then(|id| table.cells.get(id.index()))
-                .filter(|cell| cell.row == r && cell.col == c)
-                .map(format_gfm_cell)
-                .unwrap_or_else(|| " ".to_string());
-            line.push_str(&cell_text);
-            line.push('|');
-        }
-        lines.push(line);
-        if r == 0 {
-            let mut sep = String::from("|");
-            for _ in 0..table.col_count {
-                sep.push_str("---|");
-            }
-            lines.push(sep);
-        }
-    }
-    lines.join("\n")
-}
-
-pub fn render_html_table(table: &Table) -> String {
-    if table.rows.is_empty() || table.col_count == 0 {
-        return String::new();
-    }
-    let header_end = leading_header_row_count(table);
-    let mut out = String::from("<table>\n");
-    if header_end > 0 {
-        out.push_str("<thead>\n");
-        for r in 0..header_end {
-            push_html_row(&mut out, table, r);
-        }
-        out.push_str("</thead>\n");
-    }
-    if header_end < table.rows.len() {
-        out.push_str("<tbody>\n");
-        for r in header_end..table.rows.len() {
-            push_html_row(&mut out, table, r);
-        }
-        out.push_str("</tbody>\n");
-    }
-    out.push_str("</table>");
-    out
-}
-
-fn leading_header_row_count(table: &Table) -> usize {
-    let mut count = 0;
-    for r in 0..table.rows.len() {
-        if table.rows[r].is_header_row || table.is_header_row_by_cells(r) {
-            count += 1;
-        } else {
-            break;
-        }
-    }
-    count
-}
-
-fn push_html_row(out: &mut String, table: &Table, r: usize) {
-    out.push_str("<tr>");
-    let row = &table.rows[r];
-    for c in 0..table.col_count {
-        let Some(cell) = row
-            .cell_ids
-            .get(c)
-            .and_then(|id| table.cells.get(id.index()))
-            .filter(|cell| cell.row == r && cell.col == c)
-        else {
-            continue;
-        };
-        let tag = if cell.is_header() { "th" } else { "td" };
-        out.push('<');
-        out.push_str(tag);
-        if cell.row_span > 1 {
-            out.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
-        }
-        if cell.col_span > 1 {
-            out.push_str(&format!(" colspan=\"{}\"", cell.col_span));
-        }
-        out.push('>');
-        out.push_str(&format_html_cell(cell));
-        out.push_str("</");
-        out.push_str(tag);
-        out.push('>');
-    }
-    out.push_str("</tr>\n");
-}
-
-fn format_gfm_cell(cell: &TableCell) -> String {
-    let parts = collect_cell_text_blocks(cell);
-    if parts.is_empty() {
-        return " ".to_string();
-    }
-    parts
-        .into_iter()
-        .map(|s| s.replace('|', "\\|").replace('\n', "<br>"))
-        .collect::<Vec<_>>()
-        .join("<br>")
-}
-
-fn format_html_cell(cell: &TableCell) -> String {
-    let parts = collect_cell_text_blocks(cell);
-    if parts.is_empty() {
-        return String::new();
-    }
-    parts
-        .into_iter()
-        .map(|s| escape_html(&s).replace('\n', "<br>"))
-        .collect::<Vec<_>>()
-        .join("<br>")
-}
-
-fn collect_cell_text_blocks(cell: &TableCell) -> Vec<String> {
-    let mut parts = Vec::new();
-    for node in &cell.contents {
-        let text = match node {
-            LayoutNode::Table(nested) => nested.text(),
-            other => other.text(),
-        };
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            parts.push(trimmed.to_string());
-        }
-    }
-    parts
-}
-
-fn escape_html(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
 }
 
 pub fn extract_page_tables(

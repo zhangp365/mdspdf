@@ -322,7 +322,7 @@ pub fn join_lines_text_with_policy(lines: &[TextLine], policy: &dyn HyphenationP
     out
 }
 
-fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
+pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
     let mut non_empty = 0usize;
     let mut total_chars = 0usize;
     let mut cjk_chars = 0usize;
@@ -407,7 +407,7 @@ fn append_joined_line(
     }
 }
 
-fn leading_word_token(text: &str) -> &str {
+pub(crate) fn leading_word_token(text: &str) -> &str {
     let end = text
         .char_indices()
         .find(|&(_, ch)| !ch.is_ascii_alphabetic() && ch != '-')
@@ -415,13 +415,13 @@ fn leading_word_token(text: &str) -> &str {
     text[..end].trim_end_matches('-')
 }
 
-fn last_word_token(text: &str) -> &str {
+pub(crate) fn last_word_token(text: &str) -> &str {
     text.rsplit(|c: char| c.is_whitespace())
         .next()
         .unwrap_or("")
 }
 
-fn should_join_without_space(last_char: char, first_char: char) -> bool {
+pub(crate) fn should_join_without_space(last_char: char, first_char: char) -> bool {
     if is_cjk_like(last_char) && is_cjk_like(first_char) {
         return true;
     }
