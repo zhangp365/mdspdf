@@ -1,9 +1,9 @@
 use super::{TableBordersCollection, find_table_cells_for_bbox};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
-    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LinkAnnot, NodeId,
-    PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TablePageSegment, TableRow,
-    TextLine, VectorLine, is_pdf_whitespace,
+    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
+    LinkAnnot, NodeId, PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind,
+    TablePageSegment, TableRow, TextLine, VectorLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
@@ -415,6 +415,17 @@ fn build_cell_initial_nodes(
     for img in images {
         insert_by_vertical_center(&mut nodes, LayoutNode::Image(img));
     }
+    for bbox in line_arts {
+        insert_by_vertical_center(
+            &mut nodes,
+            LayoutNode::LineArt(LineArtNode {
+                id: None,
+                page: ctx.page,
+                bbox,
+                rules: Vec::new(),
+            }),
+        );
+    }
     for nested in nested_nodes {
         insert_by_vertical_center(&mut nodes, nested);
     }
@@ -483,6 +494,7 @@ fn layout_node_to_input_item(node: &LayoutNode) -> Option<TableInputItem> {
     match node {
         LayoutNode::TextLine(line) => Some(TableInputItem::TextLine(line.clone())),
         LayoutNode::Image(img) => Some(TableInputItem::Image(img.clone())),
+        LayoutNode::LineArt(art) => Some(TableInputItem::LineArt(art.bbox)),
         LayoutNode::Paragraph(para) => para
             .first_line()
             .cloned()
@@ -560,12 +572,12 @@ fn collect_column_snapshots(
                     }
                 }
             }
-            TableInputItem::TextLine(_) | TableInputItem::Image(_) => {
+            TableInputItem::TextLine(_) | TableInputItem::Image(_) | TableInputItem::LineArt(_) => {
                 if let Some(col) = find_best_column(item.bbox(), table) {
                     snapshots[col].contents.push(item.clone());
                 }
             }
-            TableInputItem::Line(_) | TableInputItem::LineArt(_) => {}
+            TableInputItem::Line(_) => {}
         }
     }
     for snap in &mut snapshots {
@@ -740,7 +752,7 @@ fn rebuild_table_from_bands(
         let mut cell_ids = Vec::with_capacity(col_count);
         for (c, col_items) in band.contents_by_col.into_iter().enumerate() {
             let cid = CellId::new(cells.len());
-            let mut cell = TableCell::new(
+            let cell = TableCell::new(
                 original.page,
                 r,
                 c,
@@ -753,11 +765,6 @@ fn rebuild_table_from_bands(
                     band.top_y,
                 ),
             );
-            cell.kind = if r == 0 {
-                TableCellKind::Header
-            } else {
-                TableCellKind::Data
-            };
             cells.push(cell);
             buckets.push(col_items);
             cell_ids.push(cid);
@@ -772,7 +779,7 @@ fn rebuild_table_from_bands(
                 band.top_y,
             ),
             cell_ids,
-            is_header_row: r == 0,
+            is_header_row: false,
         });
     }
     let mut rebuilt = Table {
@@ -940,27 +947,67 @@ pub fn detect_header_rows(
         return;
     }
     if row_count == 1 {
-        apply_header_range(table, 1);
+        apply_header_range(table, 0);
         return;
     }
     let max_scan = MAX_HEADER_ROWS_SCAN.min(row_count - 1);
-    let mut header_end = 1usize;
+    let mut header_end = 0usize;
 
     if let Some(by_rule) = header_rows_from_double_rules(table, double_rule_ys, max_scan) {
         header_end = header_end.max(by_rule);
     }
-    header_end = expand_header_for_spans(table, header_end, max_scan);
     if let Some(by_shade) = header_rows_from_shading(table, rects, max_scan) {
         header_end = header_end.max(by_shade);
     }
     if let Some(by_bold) = header_rows_from_bold(table, max_scan) {
         header_end = header_end.max(by_bold);
     }
-    header_end = close_spanning_header_boundary(table, header_end);
+    if let Some(by_spans) = header_rows_from_spanning_structure(table, max_scan) {
+        header_end = header_end.max(by_spans);
+    }
+    if header_end == 0
+        && let Some(by_contrast) = header_rows_from_type_contrast(table)
+    {
+        header_end = by_contrast;
+    }
+    if header_end > 0 {
+        header_end = expand_header_for_spans(table, header_end, max_scan);
+        header_end = close_spanning_header_boundary(table, header_end);
+    }
     if header_end >= row_count {
-        header_end = 1;
+        header_end = 0;
     }
     apply_header_range(table, header_end);
+}
+
+fn header_rows_from_spanning_structure(table: &Table, max_scan: usize) -> Option<usize> {
+    let row0_has_group_colspan = table
+        .cells
+        .iter()
+        .any(|cell| cell.row == 0 && cell.col_span > 1 && cell.col_span < table.col_count);
+    let row0_has_rowspan = table
+        .cells
+        .iter()
+        .any(|cell| cell.row == 0 && cell.row_span > 1 && cell.row_span < table.row_count());
+    if !row0_has_group_colspan && !row0_has_rowspan {
+        return None;
+    }
+    if !row_looks_like_subheader(table, 0) {
+        return None;
+    }
+    let end = expand_header_for_spans(table, 1, max_scan);
+    (end > 0 && end < table.row_count()).then_some(end)
+}
+
+fn header_rows_from_type_contrast(table: &Table) -> Option<usize> {
+    if table.row_count() < 2 || !row_has_non_numeric_labels(table, 0) {
+        return None;
+    }
+    let body_rows = table.row_count() - 1;
+    let numeric_body_rows = (1..table.row_count())
+        .filter(|&r| row_has_numeric_cell(table, r))
+        .count();
+    (numeric_body_rows * 2 >= body_rows && numeric_body_rows > 0).then_some(1)
 }
 
 fn header_rows_from_double_rules(
@@ -1553,7 +1600,7 @@ fn is_valid_merge_head(
 }
 
 fn dummy_empty_node(page: PageIndex) -> LayoutNode {
-    LayoutNode::LineArt(crate::model::LineArtNode {
+    LayoutNode::LineArt(LineArtNode {
         id: None,
         page,
         bbox: BBox::default(),
@@ -1677,12 +1724,10 @@ fn extend_head_geometry_with_segments(head: &mut Table, segments: Vec<TablePageS
 }
 
 fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {
-    let head_header_rows = head
-        .rows
-        .iter()
-        .take_while(|r| r.is_header_row)
-        .count()
-        .max(1);
+    let head_header_rows = head.rows.iter().take_while(|r| r.is_header_row).count();
+    if head_header_rows == 0 {
+        return 0;
+    }
     if curr.row_count() > head_header_rows
         && rows_match_header_block(head, 0, curr, 0, head_header_rows)
         && !any_rowspan_crosses(curr, head_header_rows)

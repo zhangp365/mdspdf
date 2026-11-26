@@ -429,6 +429,22 @@ fn header_detection_handles_shading_zebra_guard_bold_and_double_rule() {
         make_filled_rect(50.0, 500.0, 350.0, 520.0, gray),
     ];
     detect_header_rows(&mut zebra_tbl, &[], &zebra_rects);
+    assert!(!zebra_tbl.rows[0].is_header_row);
+    for c in 0..3 {
+        let span = make_bold_span("Col", 60.0 + c as f32 * 100.0, 585.0, 100.0 + c as f32 * 100.0, 595.0, 10.0, 585.0);
+        zebra_tbl.cell_at_mut(0, c).unwrap().contents.push(LayoutNode::Paragraph(
+            Paragraph::from_line(TextLine::from_span(PageIndex::from_zero_based(0), span)),
+        ));
+    }
+    for r in 1..5 {
+        for c in 0..3 {
+            let span = make_styled_span("Val", 60.0 + c as f32 * 100.0, 585.0 - r as f32 * 20.0, 100.0 + c as f32 * 100.0, 595.0 - r as f32 * 20.0, 10.0, 585.0 - r as f32 * 20.0);
+            zebra_tbl.cell_at_mut(r, c).unwrap().contents.push(LayoutNode::Paragraph(
+                Paragraph::from_line(TextLine::from_span(PageIndex::from_zero_based(0), span)),
+            ));
+        }
+    }
+    detect_header_rows(&mut zebra_tbl, &[], &zebra_rects);
     assert!(zebra_tbl.rows[0].is_header_row);
     assert!(!zebra_tbl.rows[1].is_header_row && !zebra_tbl.rows[2].is_header_row);
 
