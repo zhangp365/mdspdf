@@ -2,8 +2,8 @@ use super::{TableBordersCollection, find_table_cells_for_bbox};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
     BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LinkAnnot, NodeId,
-    PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TableRow, TextLine, VectorLine,
-    is_pdf_whitespace,
+    PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TablePageSegment, TableRow,
+    TextLine, VectorLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
@@ -785,6 +785,7 @@ fn rebuild_table_from_bands(
         x_widths: Vec::new(),
         y_coords: Vec::new(),
         y_widths: Vec::new(),
+        page_segments: Vec::new(),
         rows,
         cells,
         is_borderless: original.is_borderless,
@@ -1278,37 +1279,167 @@ fn slice_text_line_chars(line: &TextLine, start: usize, end: usize) -> Option<Te
 }
 
 pub fn check_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    check_neighbor_tables_with_page_boxes(pages, &[]);
+}
+
+pub fn check_neighbor_tables_with_page_boxes(
+    pages: &mut [Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+) {
+    clear_table_neighbor_links(pages);
     let mut prev_pos: Option<(usize, usize)> = None;
+    let mut saw_continuation_marker = false;
     for page_idx in 0..pages.len() {
         for node_idx in 0..pages[page_idx].len() {
             match &pages[page_idx][node_idx] {
                 LayoutNode::Table(curr) if !curr.is_text_block() => {
                     if let Some((pp, pi)) = prev_pos
+                        && pp < page_idx
                         && let LayoutNode::Table(prev) = &pages[pp][pi]
-                        && are_neighbor_tables(prev, curr)
                     {
-                        let prev_id = prev.id;
-                        let curr_id = curr.id;
-                        if let LayoutNode::Table(prev_mut) = &mut pages[pp][pi] {
-                            prev_mut.next_table_id = curr_id;
-                        }
-                        if let LayoutNode::Table(curr_mut) = &mut pages[page_idx][node_idx] {
-                            curr_mut.previous_table_id = prev_id;
+                        let prev_box = page_boxes.get(pp).copied().flatten();
+                        let curr_box = page_boxes.get(page_idx).copied().flatten();
+                        if is_continuation_table_pair(
+                            prev,
+                            curr,
+                            prev_box,
+                            curr_box,
+                            saw_continuation_marker,
+                        ) {
+                            let prev_id = prev.id;
+                            let curr_id = curr.id;
+                            if let LayoutNode::Table(prev_mut) = &mut pages[pp][pi] {
+                                prev_mut.next_table_id = curr_id;
+                            }
+                            if let LayoutNode::Table(curr_mut) = &mut pages[page_idx][node_idx] {
+                                curr_mut.previous_table_id = prev_id;
+                            }
                         }
                     }
                     prev_pos = Some((page_idx, node_idx));
+                    saw_continuation_marker = false;
                 }
                 LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) => {}
-                other if is_continuation_table_marker(other) => {}
+                other if is_continuation_table_marker(other) => {
+                    saw_continuation_marker = true;
+                }
                 _ => {
                     prev_pos = None;
+                    saw_continuation_marker = false;
                 }
             }
         }
     }
 }
 
-fn are_neighbor_tables(prev: &Table, curr: &Table) -> bool {
+fn clear_table_neighbor_links(pages: &mut [Vec<LayoutNode>]) {
+    for page in pages.iter_mut() {
+        for node in page.iter_mut() {
+            if let LayoutNode::Table(table) = node {
+                table.previous_table_id = None;
+                table.next_table_id = None;
+            }
+        }
+    }
+}
+
+fn is_continuation_table_pair(
+    prev: &Table,
+    curr: &Table,
+    prev_page_box: Option<BBox>,
+    curr_page_box: Option<BBox>,
+    has_marker: bool,
+) -> bool {
+    if curr.page.zero_based() != prev.end_page.zero_based().saturating_add(1) {
+        return false;
+    }
+    if !tables_match_column_geometry(prev, curr) {
+        return false;
+    }
+    if !table_has_any_text(prev) && !table_has_any_text(curr) {
+        return has_marker || curr.bbox.top.0 >= prev.bbox.bottom.0 - 1.0;
+    }
+    let prev_is_header = table_first_row_is_schema_header(prev);
+    let curr_is_header = table_first_row_is_schema_header(curr);
+    let first_rows_match = rows_match_header_block(prev, 0, curr, 0, 1);
+    let has_repeated_header = first_rows_match && (prev_is_header || curr_is_header);
+    if has_repeated_header {
+        return true;
+    }
+    if curr_is_header && !first_rows_match {
+        return false;
+    }
+    if has_marker {
+        return true;
+    }
+    is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box)
+}
+
+fn table_has_any_text(table: &Table) -> bool {
+    table
+        .cells
+        .iter()
+        .any(|cell| !normalize_cell_text(&cell.text()).is_empty())
+}
+
+fn table_first_row_is_schema_header(table: &Table) -> bool {
+    let Some(first_row) = table.rows.first() else {
+        return false;
+    };
+    if first_row.is_header_row {
+        return true;
+    }
+    if table.row_count() < 2 {
+        return false;
+    }
+    row_has_non_numeric_labels(table, 0) && row_has_numeric_cell(table, 1)
+}
+
+fn row_has_non_numeric_labels(table: &Table, row_idx: usize) -> bool {
+    let mut non_empty = 0usize;
+    for cell in &table.cells {
+        if cell.row != row_idx {
+            continue;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_numeric_value(trimmed) || trimmed.chars().count() > 40 {
+            return false;
+        }
+        non_empty += 1;
+    }
+    non_empty >= 2
+}
+
+fn row_has_numeric_cell(table: &Table, row_idx: usize) -> bool {
+    table.cells.iter().any(|cell| {
+        if cell.row != row_idx {
+            return false;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        !trimmed.is_empty() && is_numeric_value(trimmed)
+    })
+}
+
+fn is_cross_page_continuation_position(
+    prev: &Table,
+    curr: &Table,
+    prev_page_box: Option<BBox>,
+    curr_page_box: Option<BBox>,
+) -> bool {
+    if let (Some(pb), Some(cb)) = (prev_page_box, curr_page_box) {
+        let prev_lower = prev.bbox.bottom.0 < pb.bottom.0 + pb.height().0 * 0.55;
+        let curr_upper = curr.bbox.top.0 > cb.bottom.0 + cb.height().0 * 0.45;
+        return prev_lower && curr_upper;
+    }
+    curr.bbox.top.0 > prev.bbox.top.0 + 10.0 || prev.bbox.bottom.0 < 350.0
+}
+
+fn tables_match_column_geometry(prev: &Table, curr: &Table) -> bool {
     if prev.col_count() == 0 || prev.col_count() != curr.col_count() {
         return false;
     }
@@ -1366,21 +1497,23 @@ fn is_continuation_table_marker(node: &LayoutNode) -> bool {
 }
 
 pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
-    let mut head_locations: HashMap<NodeId, (usize, usize)> = HashMap::new();
+    let mut head_locations: HashMap<NodeId, (usize, usize, NodeId)> = HashMap::new();
+    let mut to_remove: Vec<Vec<usize>> = vec![Vec::new(); pages.len()];
     for page_idx in 0..pages.len() {
-        let mut to_remove = Vec::new();
         for node_idx in 0..pages[page_idx].len() {
             let info = match &pages[page_idx][node_idx] {
-                LayoutNode::Table(t) if !t.is_text_block() => Some((t.id, t.previous_table_id, t.page)),
+                LayoutNode::Table(t) if !t.is_text_block() => {
+                    Some((t.id, t.previous_table_id, t.page))
+                }
                 _ => None,
             };
             let Some((curr_id, prev_id, curr_page)) = info else {
                 continue;
             };
             if let Some(pid) = prev_id
-                && let Some(&(head_page, head_idx)) = head_locations.get(&pid)
+                && let Some(&(head_page, head_idx, head_id)) = head_locations.get(&pid)
                 && head_page < page_idx
-                && pages[head_page][head_idx].page() < curr_page
+                && is_valid_merge_head(&pages[head_page], head_idx, head_id, curr_page)
             {
                 let LayoutNode::Table(curr_table) =
                     std::mem::replace(&mut pages[page_idx][node_idx], dummy_empty_node(curr_page))
@@ -1391,17 +1524,32 @@ pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
                     append_continuation_table(head_table, curr_table);
                 }
                 if let Some(cid) = curr_id {
-                    head_locations.insert(cid, (head_page, head_idx));
+                    head_locations.insert(cid, (head_page, head_idx, head_id));
                 }
-                to_remove.push(node_idx);
+                to_remove[page_idx].push(node_idx);
             } else if let Some(cid) = curr_id {
-                head_locations.insert(cid, (page_idx, node_idx));
+                head_locations.insert(cid, (page_idx, node_idx, cid));
             }
         }
-        for idx in to_remove.into_iter().rev() {
-            pages[page_idx].remove(idx);
+    }
+    for (page_nodes, indices) in pages.iter_mut().zip(to_remove) {
+        for idx in indices.into_iter().rev() {
+            page_nodes.remove(idx);
         }
     }
+}
+
+fn is_valid_merge_head(
+    page_nodes: &[LayoutNode],
+    head_idx: usize,
+    head_id: NodeId,
+    curr_page: PageIndex,
+) -> bool {
+    matches!(
+        page_nodes.get(head_idx),
+        Some(LayoutNode::Table(head))
+            if head.id == Some(head_id) && head.end_page < curr_page
+    )
 }
 
 fn dummy_empty_node(page: PageIndex) -> LayoutNode {
@@ -1413,10 +1561,16 @@ fn dummy_empty_node(page: PageIndex) -> LayoutNode {
     })
 }
 
-fn append_continuation_table(head: &mut Table, curr: Table) {
+fn append_continuation_table(head: &mut Table, mut curr: Table) {
+    ensure_table_coords(head);
+    ensure_table_coords(&mut curr);
+    if head.page_segments.is_empty() {
+        head.page_segments.push(head.to_single_page_segment());
+    }
     let skip_rows = repeated_header_prefix_rows(head, &curr);
     let body_has_row_headers = head_body_has_row_headers(head);
     let row_offset = head.row_count();
+    let curr_segments = extract_kept_segments(&curr, skip_rows, row_offset);
     let mut old_to_new_cell: HashMap<usize, CellId> = HashMap::new();
 
     for (old_idx, mut cell) in curr.cells.into_iter().enumerate() {
@@ -1433,6 +1587,7 @@ fn append_continuation_table(head: &mut Table, curr: Table) {
         head.cells.push(cell);
         old_to_new_cell.insert(old_idx, new_id);
     }
+    let mut appended_rows = 0usize;
     for mut row in curr.rows.into_iter().skip(skip_rows) {
         row.row_index = row.row_index - skip_rows + row_offset;
         row.is_header_row = false;
@@ -1443,10 +1598,82 @@ fn append_continuation_table(head: &mut Table, curr: Table) {
             .collect();
         if row.cell_ids.len() == head.col_count {
             head.rows.push(row);
+            appended_rows += 1;
         }
+    }
+    if appended_rows > 0 {
+        extend_head_geometry_with_segments(head, curr_segments);
     }
     head.end_page = curr.end_page;
     head.next_table_id = curr.next_table_id;
+}
+
+fn ensure_table_coords(table: &mut Table) {
+    if table.x_coords.len() != table.col_count + 1
+        || table.x_widths.len() != table.x_coords.len()
+        || table.y_coords.len() != table.rows.len() + 1
+        || table.y_widths.len() != table.y_coords.len()
+    {
+        table.recalculate_coords_from_cells();
+    }
+}
+
+fn extract_kept_segments(
+    curr: &Table,
+    skip_rows: usize,
+    row_offset: usize,
+) -> Vec<TablePageSegment> {
+    let source = if curr.page_segments.is_empty() {
+        vec![curr.to_single_page_segment()]
+    } else {
+        curr.page_segments.clone()
+    };
+    let mut kept = Vec::new();
+    let mut next_start = row_offset;
+    for seg in source {
+        let seg_end = seg.end_row();
+        if seg_end <= skip_rows {
+            continue;
+        }
+        let local_skip = skip_rows.saturating_sub(seg.start_row);
+        let row_count = seg.row_count.saturating_sub(local_skip);
+        if row_count == 0 {
+            continue;
+        }
+        let y_coords = seg.y_coords[local_skip..=local_skip + row_count].to_vec();
+        let y_widths = seg.y_widths[local_skip..=local_skip + row_count].to_vec();
+        let seg_bbox = BBox::new(
+            seg.bbox.left.0,
+            *y_coords.last().unwrap_or(&seg.bbox.bottom.0),
+            seg.bbox.right.0,
+            *y_coords.first().unwrap_or(&seg.bbox.top.0),
+        );
+        kept.push(TablePageSegment {
+            page: seg.page,
+            bbox: seg_bbox,
+            start_row: next_start,
+            row_count,
+            x_coords: seg.x_coords,
+            x_widths: seg.x_widths,
+            y_coords,
+            y_widths,
+        });
+        next_start += row_count;
+    }
+    kept
+}
+
+fn extend_head_geometry_with_segments(head: &mut Table, segments: Vec<TablePageSegment>) {
+    let mut cursor_y = *head.y_coords.last().unwrap_or(&head.bbox.bottom.0);
+    for seg in segments {
+        for r in 0..seg.row_count {
+            let row_h = (seg.y_coords[r] - seg.y_coords[r + 1]).max(0.0);
+            cursor_y -= row_h;
+            head.y_coords.push(cursor_y);
+            head.y_widths.push(seg.y_widths[r + 1]);
+        }
+        head.page_segments.push(seg);
+    }
 }
 
 fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {

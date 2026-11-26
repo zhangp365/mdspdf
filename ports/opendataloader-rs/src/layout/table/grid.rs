@@ -971,6 +971,7 @@ fn materialize_table(
         x_widths,
         y_coords,
         y_widths,
+        page_segments: Vec::new(),
         rows,
         cells,
         is_borderless: false,

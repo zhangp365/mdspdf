@@ -1829,6 +1829,37 @@ impl Bounded for TableRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TablePageSegment {
+    pub page: PageIndex,
+    pub bbox: BBox,
+    pub start_row: usize,
+    pub row_count: usize,
+    pub x_coords: Vec<f32>,
+    pub x_widths: Vec<f32>,
+    pub y_coords: Vec<f32>,
+    pub y_widths: Vec<f32>,
+}
+
+impl TablePageSegment {
+    pub const fn end_row(&self) -> usize {
+        self.start_row + self.row_count
+    }
+
+    pub fn local_row(&self, logical_row: usize) -> Option<usize> {
+        (logical_row >= self.start_row && logical_row < self.end_row())
+            .then_some(logical_row - self.start_row)
+    }
+
+    pub fn row_top(&self, local_row: usize) -> f32 {
+        self.y_coords[local_row] + 0.5 * self.y_widths[local_row]
+    }
+
+    pub fn row_bottom(&self, local_row: usize) -> f32 {
+        self.y_coords[local_row + 1] - 0.5 * self.y_widths[local_row + 1]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub id: Option<NodeId>,
     pub page: PageIndex,
@@ -1839,6 +1870,7 @@ pub struct Table {
     pub x_widths: Vec<f32>,
     pub y_coords: Vec<f32>,
     pub y_widths: Vec<f32>,
+    pub page_segments: Vec<TablePageSegment>,
     pub rows: Vec<TableRow>,
     pub cells: Vec<TableCell>,
     pub is_borderless: bool,
@@ -1888,6 +1920,32 @@ impl Table {
             .is_some_and(|cell| cell.row == row && cell.col == col)
     }
 
+    pub fn row_segment(&self, row: usize) -> Option<&TablePageSegment> {
+        self.page_segments
+            .iter()
+            .find(|seg| row >= seg.start_row && row < seg.end_row())
+    }
+
+    pub fn row_page(&self, row: usize) -> Option<PageIndex> {
+        if row >= self.rows.len() {
+            return None;
+        }
+        Some(self.row_segment(row).map_or(self.page, |seg| seg.page))
+    }
+
+    pub fn to_single_page_segment(&self) -> TablePageSegment {
+        TablePageSegment {
+            page: self.page,
+            bbox: self.bbox,
+            start_row: 0,
+            row_count: self.rows.len(),
+            x_coords: self.x_coords.clone(),
+            x_widths: self.x_widths.clone(),
+            y_coords: self.y_coords.clone(),
+            y_widths: self.y_widths.clone(),
+        }
+    }
+
     pub fn col_left(&self, col: usize) -> f32 {
         self.x_coords[col] - 0.5 * self.x_widths[col]
     }
@@ -1897,10 +1955,24 @@ impl Table {
     }
 
     pub fn row_top(&self, row: usize) -> f32 {
+        if let Some(seg) = self.row_segment(row)
+            && let Some(local) = seg.local_row(row)
+            && local + 1 < seg.y_coords.len()
+            && local + 1 < seg.y_widths.len()
+        {
+            return seg.row_top(local);
+        }
         self.y_coords[row] + 0.5 * self.y_widths[row]
     }
 
     pub fn row_bottom(&self, row: usize) -> f32 {
+        if let Some(seg) = self.row_segment(row)
+            && let Some(local) = seg.local_row(row)
+            && local + 1 < seg.y_coords.len()
+            && local + 1 < seg.y_widths.len()
+        {
+            return seg.row_bottom(local);
+        }
         self.y_coords[row + 1] - 0.5 * self.y_widths[row + 1]
     }
 
@@ -1956,6 +2028,34 @@ impl Table {
         }
     }
 
+    pub fn verify_geometry(&self) -> bool {
+        let row_count = self.rows.len();
+        if self.x_coords.len() != self.col_count + 1
+            || self.x_widths.len() != self.x_coords.len()
+            || self.y_coords.len() != row_count + 1
+            || self.y_widths.len() != self.y_coords.len()
+        {
+            return false;
+        }
+        if self.page_segments.is_empty() {
+            return true;
+        }
+        let mut expected_row = 0usize;
+        for seg in &self.page_segments {
+            if seg.start_row != expected_row
+                || seg.row_count == 0
+                || seg.x_coords.len() != self.col_count + 1
+                || seg.x_widths.len() != seg.x_coords.len()
+                || seg.y_coords.len() != seg.row_count + 1
+                || seg.y_widths.len() != seg.y_coords.len()
+            {
+                return false;
+            }
+            expected_row += seg.row_count;
+        }
+        expected_row == row_count
+    }
+
     pub fn verify_topology(&self) -> bool {
         let row_count = self.rows.len();
         if row_count == 0 || self.col_count == 0 {
@@ -1989,7 +2089,7 @@ impl Table {
                 }
             }
         }
-        true
+        self.verify_geometry()
     }
 
     pub fn recalculate_coords_from_cells(&mut self) {
@@ -2105,6 +2205,7 @@ impl Table {
             x_widths: Vec::new(),
             y_coords: Vec::new(),
             y_widths: Vec::new(),
+            page_segments: Vec::new(),
             rows,
             cells,
             is_borderless: false,

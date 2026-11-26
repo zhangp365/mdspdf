@@ -1220,6 +1220,7 @@ fn assemble_table(
         y_widths: vec![0.0; y_coords.len()],
         x_coords,
         y_coords,
+        page_segments: Vec::new(),
         rows,
         cells,
         is_borderless,

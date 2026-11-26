@@ -106,7 +106,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         caption::process_captions(nodes);
     }
     list::check_neighbor_lists(&mut page_nodes);
-    table::bordered::check_neighbor_tables(&mut page_nodes);
+    table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     for nodes in &mut page_nodes {
         let owned = std::mem::take(nodes);
         *nodes = list::nest_lists_below_bullet_lines(owned, &mut next_id);
@@ -120,11 +120,11 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
+    table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     if config.merge_continuation_tables {
-        table::bordered::check_neighbor_tables(&mut page_nodes);
         table::bordered::merge_neighbor_tables(&mut page_nodes);
-        sanitize_document_references(&mut page_nodes);
     }
+    sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
     LayoutDocument {
