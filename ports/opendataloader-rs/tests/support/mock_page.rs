@@ -1,8 +1,8 @@
 use opendataloader_rs::model::{
-    BBox, FilledRect, FontFlags, FontSize, HeaderFooter, HeaderFooterKind, Heading, HeadingLevel,
-    ImageBox, ImageNode, LayoutNode, LineArtNode, LineOrientation, LinkAnnot, PageIndex, PageStats,
-    PaintOrder, Paragraph, Pt, RawDocument, RawPage, Rgba, RotationDeg, StyledSpan, TextFormat,
-    TextLine, TextRenderMode, TextSpan, VectorLine,
+    BBox, FillGeometry, FilledRect, FontFlags, FontSize, HeaderFooter, HeaderFooterKind, Heading,
+    HeadingLevel, ImageBox, ImageNode, LayoutNode, LineArtNode, LineOrientation, LinkAnnot,
+    PageIndex, PageStats, PaintOrder, Paragraph, Pt, RawDocument, RawPage, Rgba, RotationDeg,
+    StyledSpan, TextFormat, TextLine, TextRenderMode, TextSpan, VectorLine,
 };
 
 pub fn make_styled_span(
@@ -250,6 +250,8 @@ pub fn make_filled_rect(
         paint_order: PaintOrder::default(),
         is_exact_rect: true,
         color_uncertain: fill_color.a < 255,
+        geometry: FillGeometry::ExactRect,
+        is_clipped_non_rect: false,
     }
 }
 

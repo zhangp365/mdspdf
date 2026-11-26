@@ -6,7 +6,7 @@ use opendataloader_rs::{
 };
 use opendataloader_rs::{
     layout::{
-        self, analyze_document, analyze_page, filter, header_footer, heading,
+        self, analyze_document, analyze_page, filter, header_footer, heading, reading_order,
         text_utils::{self, HyphenAction, HyphenationPolicy},
     },
     model::{
@@ -16,8 +16,8 @@ use opendataloader_rs::{
 };
 use std::collections::{HashMap, HashSet};
 use support::mock_page::{
-    make_filled_rect, make_horizontal_line, make_raw_document, make_raw_page, make_raw_span,
-    make_styled_span, make_text_line,
+    make_filled_rect, make_horizontal_line, make_line_art_node, make_line_node, make_raw_document,
+    make_raw_page, make_raw_span, make_styled_span, make_text_line,
 };
 #[cfg(feature = "pdfium")]
 use support::pdf_builder::{PageSpec, PdfBuilder};
@@ -483,4 +483,145 @@ fn f02_f03_f04_f05_pdfium_end_to_end_regressions() {
     assert!(text.contains("Stroke outline"), "{text}");
     assert!(text.contains("Faux bold heading"), "{text}");
     assert!(!text.contains("Covered secret"), "{text}");
+}
+
+#[test]
+fn r02_default_cross_layout_detector_and_guards() {
+    let header_case = vec![
+        make_line_node("Header", 10.0, 85.0, 190.0, 95.0),
+        make_line_node("Left", 10.0, 45.0, 70.0, 75.0),
+        make_line_node("Right", 120.0, 45.0, 190.0, 75.0),
+    ];
+    assert_eq!(
+        reading_order::identify_cross_layout_indices(&header_case, reading_order::DEFAULT_BETA),
+        vec![0]
+    );
+
+    let single_column = vec![
+        make_line_node("Title", 164.0, 761.0, 425.0, 778.0),
+        make_line_node("Year", 256.0, 737.0, 340.0, 747.0),
+        make_line_node("Section", 90.0, 691.0, 143.0, 700.0),
+        make_line_node("Body", 90.0, 594.0, 463.0, 663.0),
+    ];
+    assert!(
+        reading_order::identify_cross_layout_indices(&single_column, reading_order::DEFAULT_BETA)
+            .is_empty()
+    );
+    let ordered_single: Vec<String> = reading_order::sort(single_column)
+        .into_iter()
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(ordered_single, vec!["Title", "Year", "Section", "Body"]);
+
+    let asymmetric = vec![
+        make_line_node("SidebarA", 63.0, 505.0, 226.0, 562.0),
+        make_line_node("SidebarB", 63.0, 454.0, 226.0, 500.0),
+        make_line_node("MainA", 243.0, 552.0, 551.0, 578.0),
+        make_line_node("MainB", 243.0, 447.0, 551.0, 548.0),
+        make_line_node("SubL", 243.0, 380.0, 360.0, 400.0),
+        make_line_node("SubR", 420.0, 380.0, 551.0, 400.0),
+    ];
+    assert!(
+        reading_order::identify_cross_layout_indices(&asymmetric, reading_order::DEFAULT_BETA)
+            .is_empty()
+    );
+}
+
+#[test]
+fn r02_spread_reads_entire_left_page_before_right_page() {
+    let nodes = vec![
+        make_line_node("L1", 62.7, 235.6, 422.3, 623.6),
+        make_line_node("L2", 62.7, 199.6, 421.7, 227.6),
+        make_line_node("L3", 62.7, 91.6, 422.0, 191.6),
+        make_line_node("R1", 570.1, 397.6, 929.4, 623.6),
+        make_line_node("R2", 570.3, 235.6, 929.4, 317.6),
+        make_line_node("R3", 570.0, 91.6, 929.3, 227.6),
+        make_line_art_node(62.4, 84.7, 134.1, 85.7),
+        make_line_node("Footnote", 63.0, 63.1, 929.3, 83.6),
+        make_line_art_node(60.8, 32.9, 61.1, 54.9),
+        make_line_art_node(930.9, 32.9, 931.2, 54.9),
+        make_line_node("Footer", 43.0, 37.2, 948.5, 49.1),
+    ];
+    let with_art: Vec<String> = reading_order::sort(nodes.clone())
+        .into_iter()
+        .filter(|n| !matches!(n, LayoutNode::LineArt(_)))
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(
+        with_art,
+        vec!["L1", "L2", "L3", "R1", "R2", "R3", "Footnote", "Footer"]
+    );
+
+    let without_art_input: Vec<LayoutNode> = nodes
+        .into_iter()
+        .filter(|n| !matches!(n, LayoutNode::LineArt(_)))
+        .collect();
+    let without_art: Vec<String> = reading_order::sort(without_art_input)
+        .into_iter()
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(
+        without_art,
+        vec!["L1", "L2", "L3", "R1", "R2", "R3", "Footnote", "Footer"]
+    );
+}
+
+#[cfg(feature = "pdfium")]
+#[test]
+fn r01_pdfium_triangle_hole_and_clipped_rect_visibility() {
+    let mut tri_pdf = PdfBuilder::new();
+    tri_pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .raw_op("1 g 0 0 600 800 re f 0 g 40 680 m 240 680 l 40 740 l h f")
+            .text("F1", 12.0, 155.0, 720.0, "Visible corner")
+            .text("F1", 10.0, 50.0, 686.0, "Hidden inside"),
+    );
+    let tri_raw = PdfiumExtractor
+        .extract_bytes(&tri_pdf.build(), None)
+        .unwrap();
+    let tri_doc = analyze_document(&tri_raw, &LayoutConfig::default());
+    let tri_text = collect_page_text(&tri_doc.pages[0].nodes);
+    assert!(tri_text.contains("Visible corner"), "{tri_text}");
+    assert!(!tri_text.contains("Hidden inside"), "{tri_text}");
+
+    let mut hole_pdf = PdfBuilder::new();
+    hole_pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .text("F1", 12.0, 60.0, 700.0, "Visible through hole")
+            .raw_op("1 g 40 680 240 60 re 50 690 220 40 re f*")
+            .raw_op("0 g")
+            .text("F1", 12.0, 60.0, 550.0, "Visible winding hole")
+            .raw_op(
+                "1 g 40 530 m 280 530 l 280 590 l 40 590 l h \
+                 50 540 m 50 580 l 270 580 l 270 540 l h f",
+            ),
+    );
+    let hole_raw = PdfiumExtractor
+        .extract_bytes(&hole_pdf.build(), None)
+        .unwrap();
+    let hole_doc = analyze_document(&hole_raw, &LayoutConfig::default());
+    let hole_text = collect_page_text(&hole_doc.pages[0].nodes);
+    assert!(hole_text.contains("Visible through hole"), "{hole_text}");
+    assert!(hole_text.contains("Visible winding hole"), "{hole_text}");
+
+    let mut clip_pdf = PdfBuilder::new();
+    clip_pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .text("F1", 12.0, 60.0, 700.0, "Visible outside clip")
+            .raw_op("q 0 0 20 20 re W n 1 g 40 680 240 60 re f Q")
+            .raw_op("0 g")
+            .text("F1", 12.0, 60.0, 600.0, "Visible outside cm clip")
+            .raw_op("q 1 0 0 1 10 10 cm 0 0 20 20 re W n 1 g 40 580 240 60 re f Q")
+            .raw_op("0 g")
+            .text("F1", 12.0, 155.0, 520.0, "Visible non-rect clip")
+            .raw_op("q 40 480 m 240 480 l 40 540 l h W n 1 g 40 480 240 60 re f Q"),
+    );
+    let clip_raw = PdfiumExtractor
+        .extract_bytes(&clip_pdf.build(), None)
+        .unwrap();
+    let clip_doc = analyze_document(&clip_raw, &LayoutConfig::default());
+    let clip_text = collect_page_text(&clip_doc.pages[0].nodes);
+    assert!(clip_text.contains("Visible outside clip"), "{clip_text}");
+    assert!(clip_text.contains("Visible outside cm clip"), "{clip_text}");
+    assert!(clip_text.contains("Visible non-rect clip"), "{clip_text}");
 }

@@ -17,6 +17,8 @@ pub const FPDF_SEGMENT_BEZIERTO: c_int = 1;
 pub const FPDF_SEGMENT_MOVETO: c_int = 2;
 
 pub const FPDF_FILLMODE_NONE: c_int = 0;
+pub const FPDF_FILLMODE_ALTERNATE: c_int = 1;
+pub const FPDF_FILLMODE_WINDING: c_int = 2;
 
 pub const PDFACTION_URI: c_ulong = 3;
 
@@ -159,6 +161,14 @@ unsafe extern "C" {
         top: *mut f32,
     ) -> c_int;
     pub fn FPDFPageObj_GetMatrix(page_object: *mut c_void, matrix: *mut FsMatrix) -> c_int;
+    pub fn FPDFPageObj_GetClipPath(page_object: *mut c_void) -> *mut c_void;
+    pub fn FPDFClipPath_CountPaths(clip_path: *mut c_void) -> c_int;
+    pub fn FPDFClipPath_CountPathSegments(clip_path: *mut c_void, path_index: c_int) -> c_int;
+    pub fn FPDFClipPath_GetPathSegment(
+        clip_path: *mut c_void,
+        path_index: c_int,
+        segment_index: c_int,
+    ) -> *const c_void;
     pub fn FPDFPageObj_HasTransparency(page_object: *mut c_void) -> c_int;
     pub fn FPDFPageObj_GetFillColor(
         page_object: *mut c_void,

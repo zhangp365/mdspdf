@@ -3,7 +3,10 @@ use super::{
     geom::{Affine2D, PageGeometry, bbox_from_points},
     handles::Page,
 };
-use crate::model::{BBox, FilledRect, ImageBox, LineOrientation, PaintOrder, Pt, Rgba, VectorLine};
+use crate::model::{
+    BBox, FillGeometry, FillRule, FilledRect, ImageBox, LineOrientation, PaintOrder, PolygonPath,
+    Pt, Rgba, VectorLine,
+};
 use std::{
     collections::HashMap,
     ffi::{c_int, c_uint, c_ulong, c_void},
@@ -32,6 +35,63 @@ impl ExtractedObjects {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ClipRegion {
+    rect: Option<BBox>,
+    non_rect: bool,
+    is_empty: bool,
+}
+
+impl ClipRegion {
+    fn intersect_rect(&mut self, bbox: BBox) {
+        if self.is_empty {
+            return;
+        }
+        match self.rect {
+            Some(cur) => match cur.intersect(bbox) {
+                Some(inter) => self.rect = Some(inter),
+                None => self.is_empty = true,
+            },
+            None => self.rect = Some(bbox),
+        }
+    }
+
+    fn apply_bbox(self, bbox: BBox) -> Option<BBox> {
+        if self.is_empty {
+            return None;
+        }
+        match self.rect {
+            Some(clip) => bbox.intersect(clip),
+            None => Some(bbox),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PathDrawStyle {
+    filled: bool,
+    stroked: bool,
+    fill_rule: FillRule,
+    fill_color: Rgba,
+    stroke_color: Rgba,
+    stroke_width: f32,
+    is_dashed: bool,
+    paint_order: PaintOrder,
+}
+
+struct PathSegmentSample {
+    kind: c_int,
+    point: (f32, f32),
+    closes: bool,
+}
+
+struct SubpathRecord {
+    points: Vec<(f32, f32)>,
+    bbox: BBox,
+    closed: bool,
+    has_curve: bool,
+}
+
 pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> ExtractedObjects {
     let mut out = ExtractedObjects {
         lines: Vec::new(),
@@ -42,23 +102,20 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
         next_paint_order: 0,
     };
     let page_handle = page.handle.as_ptr();
-    // SAFETY: page 在会话锁内有效。
     let count = unsafe { ffi::FPDFPage_CountObjects(page_handle) };
     if count <= 0 {
         return out;
     }
     let page_area = geometry.effective_box().area();
-    let mut subpath = Vec::with_capacity(8);
     for index in 0..count {
-        // SAFETY: index 处于 0..count 有效范围内。
         let obj = unsafe { ffi::FPDFPage_GetObject(page_handle, index) };
         visit_object(
             obj,
             Affine2D::IDENTITY,
+            ClipRegion::default(),
             0,
             geometry,
             page_area,
-            &mut subpath,
             &mut out,
         );
     }
@@ -68,16 +125,15 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
 fn visit_object(
     obj: *mut c_void,
     parent_ctm: Affine2D,
+    inherited_clip: ClipRegion,
     depth: usize,
     geometry: &PageGeometry,
     page_area: f32,
-    subpath: &mut Vec<(f32, f32)>,
     out: &mut ExtractedObjects,
 ) {
     if obj.is_null() || depth > MAX_FORM_DEPTH || !is_object_active(obj) {
         return;
     }
-    // SAFETY: obj 非空且属于活动页面。
     match unsafe { ffi::FPDFPageObj_GetType(obj) } {
         ffi::FPDF_PAGEOBJ_TEXT => {
             let order = out.next_order();
@@ -85,34 +141,43 @@ fn visit_object(
         }
         ffi::FPDF_PAGEOBJ_PATH => {
             let order = out.next_order();
-            extract_path_object(obj, parent_ctm, geometry, order, subpath, out);
+            let clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
+            if !clip.is_empty {
+                extract_path_object(obj, parent_ctm, clip, geometry, order, out);
+            }
         }
         ffi::FPDF_PAGEOBJ_IMAGE => {
             let order = out.next_order();
-            if let Some(image) = extract_image_object(obj, parent_ctm, geometry, page_area, order) {
+            let clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
+            if !clip.is_empty
+                && let Some(image) =
+                    extract_image_object(obj, parent_ctm, clip, geometry, page_area, order)
+            {
                 out.images.push(image);
             }
         }
         ffi::FPDF_PAGEOBJ_SHADING => {
             let order = out.next_order();
-            if let Some(rect) = extract_shading_object(obj, parent_ctm, geometry, order) {
+            let clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
+            if !clip.is_empty
+                && let Some(rect) = extract_shading_object(obj, parent_ctm, clip, geometry, order)
+            {
                 out.rects.push(rect);
             }
         }
         ffi::FPDF_PAGEOBJ_FORM => {
+            let form_clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
             let form_ctm = parent_ctm.concat(read_object_matrix(obj));
-            // SAFETY: obj 为有效的 FORM 对象。
             let count = unsafe { ffi::FPDFFormObj_CountObjects(obj) };
             for index in 0..count.max(0) {
-                // SAFETY: index 处于表单对象有效范围内。
                 let child = unsafe { ffi::FPDFFormObj_GetObject(obj, index as c_ulong) };
                 visit_object(
                     child,
                     form_ctm,
+                    form_clip,
                     depth + 1,
                     geometry,
                     page_area,
-                    subpath,
                     out,
                 );
             }
@@ -123,7 +188,6 @@ fn visit_object(
 
 fn is_object_active(obj: *mut c_void) -> bool {
     let mut active: c_int = 1;
-    // SAFETY: obj 非空且处于会话锁内。
     if unsafe { ffi::FPDFPageObj_GetIsActive(obj, &mut active) } == 0 {
         return true;
     }
@@ -132,7 +196,6 @@ fn is_object_active(obj: *mut c_void) -> bool {
 
 fn read_object_matrix(obj: *mut c_void) -> Affine2D {
     let mut matrix = ffi::FsMatrix::default();
-    // SAFETY: obj 非空且 matrix 指针合法。
     if unsafe { ffi::FPDFPageObj_GetMatrix(obj, &mut matrix) } != 0 {
         Affine2D::from_fs(matrix)
     } else {
@@ -140,29 +203,108 @@ fn read_object_matrix(obj: *mut c_void) -> Affine2D {
     }
 }
 
+fn resolve_object_clip(
+    obj: *mut c_void,
+    parent_ctm: Affine2D,
+    mut region: ClipRegion,
+    geometry: &PageGeometry,
+) -> ClipRegion {
+    if region.is_empty {
+        return region;
+    }
+    let clip_path = unsafe { ffi::FPDFPageObj_GetClipPath(obj) };
+    if clip_path.is_null() {
+        return region;
+    }
+    let path_count = unsafe { ffi::FPDFClipPath_CountPaths(clip_path) };
+    if path_count <= 0 {
+        return region;
+    }
+    for path_idx in 0..path_count {
+        let subpaths = collect_clip_path_subpaths(clip_path, path_idx, parent_ctm, geometry);
+        if subpaths.is_empty() {
+            continue;
+        }
+        let Some(path_bbox) = union_subpath_bboxes(&subpaths) else {
+            region.is_empty = true;
+            return region;
+        };
+        region.intersect_rect(path_bbox);
+        if region.is_empty {
+            return region;
+        }
+        let exact_rect = subpaths.len() == 1
+            && is_axis_aligned_rect(
+                &subpaths[0].points,
+                subpaths[0].closed,
+                subpaths[0].has_curve,
+            );
+        if !exact_rect {
+            region.non_rect = true;
+        }
+    }
+    region
+}
+
+fn collect_clip_path_subpaths(
+    clip_path: *mut c_void,
+    path_idx: c_int,
+    ctm: Affine2D,
+    geometry: &PageGeometry,
+) -> Vec<SubpathRecord> {
+    let seg_count = unsafe { ffi::FPDFClipPath_CountPathSegments(clip_path, path_idx) };
+    if seg_count <= 0 {
+        return Vec::new();
+    }
+    let mut subpaths = Vec::new();
+    let mut points = Vec::with_capacity(8);
+    let mut has_curve = false;
+    let mut closed = false;
+    for seg_idx in 0..seg_count {
+        let seg = unsafe { ffi::FPDFClipPath_GetPathSegment(clip_path, path_idx, seg_idx) };
+        let Some(sample) = decode_segment(seg, ctm) else {
+            continue;
+        };
+        if sample.kind == ffi::FPDF_SEGMENT_MOVETO {
+            push_subpath_record(&mut points, closed, has_curve, geometry, &mut subpaths);
+            has_curve = false;
+            closed = false;
+            points.push(sample.point);
+        } else {
+            if sample.kind == ffi::FPDF_SEGMENT_BEZIERTO {
+                has_curve = true;
+            }
+            points.push(sample.point);
+        }
+        if sample.closes {
+            closed = true;
+        }
+    }
+    push_subpath_record(&mut points, closed, has_curve, geometry, &mut subpaths);
+    subpaths
+}
+
 fn extract_image_object(
     obj: *mut c_void,
     parent_ctm: Affine2D,
+    clip: ClipRegion,
     geometry: &PageGeometry,
     page_area: f32,
     paint_order: PaintOrder,
 ) -> Option<ImageBox> {
     let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-    // SAFETY: obj 为图像对象，四个输出指针独立合法。
     if unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) } == 0
     {
         return None;
     }
-    let local = BBox::new(left, bottom, right, top);
-    let page_space = parent_ctm.transform_bbox(local);
-    let bbox = geometry.map_bbox(page_space);
+    let page_space = parent_ctm.transform_bbox(BBox::new(left, bottom, right, top));
+    let mapped = geometry.map_bbox(page_space);
+    let bbox = clip.apply_bbox(mapped)?;
     if bbox.is_empty() {
         return None;
     }
     let (mut pixel_width, mut pixel_height) = (0_u32, 0_u32);
-    // SAFETY: obj 为图像对象，输出指针独立合法。
     unsafe { ffi::FPDFImageObj_GetImagePixelSize(obj, &mut pixel_width, &mut pixel_height) };
-    // SAFETY: obj 在会话锁内有效。
     let has_transparency = unsafe { ffi::FPDFPageObj_HasTransparency(obj) } != 0;
     let visible_area = bbox.overlap_area(geometry.effective_box());
     let area_ratio = if page_area > 0.0 {
@@ -183,6 +325,7 @@ fn extract_image_object(
 fn extract_shading_object(
     obj: *mut c_void,
     parent_ctm: Affine2D,
+    clip: ClipRegion,
     geometry: &PageGeometry,
     paint_order: PaintOrder,
 ) -> Option<FilledRect> {
@@ -191,7 +334,8 @@ fn extract_shading_object(
     {
         return None;
     }
-    let bbox = geometry.map_bbox(parent_ctm.transform_bbox(BBox::new(left, bottom, right, top)));
+    let mapped = geometry.map_bbox(parent_ctm.transform_bbox(BBox::new(left, bottom, right, top)));
+    let bbox = clip.apply_bbox(mapped)?;
     if bbox.is_empty() {
         return None;
     }
@@ -201,19 +345,20 @@ fn extract_shading_object(
         paint_order,
         is_exact_rect: false,
         color_uncertain: true,
+        geometry: FillGeometry::OpaqueApprox,
+        is_clipped_non_rect: clip.non_rect,
     })
 }
 
 fn extract_path_object(
     obj: *mut c_void,
     parent_ctm: Affine2D,
+    clip: ClipRegion,
     geometry: &PageGeometry,
     paint_order: PaintOrder,
-    subpath: &mut Vec<(f32, f32)>,
     out: &mut ExtractedObjects,
 ) {
     let (mut fill_mode, mut stroke_flag) = (0_i32, 0_i32);
-    // SAFETY: obj 为路径对象，输出指针独立合法。
     if unsafe { ffi::FPDFPath_GetDrawMode(obj, &mut fill_mode, &mut stroke_flag) } == 0 {
         return;
     }
@@ -222,7 +367,6 @@ fn extract_path_object(
     if !filled && !stroked {
         return;
     }
-    // SAFETY: obj 为路径对象。
     let seg_count = unsafe { ffi::FPDFPath_CountSegments(obj) };
     if seg_count <= 0 {
         return;
@@ -236,15 +380,20 @@ fn extract_path_object(
     let (stroke_color, stroke_width, is_dashed) = if stroked {
         let color = read_obj_rgba(obj, ffi::FPDFPageObj_GetStrokeColor).unwrap_or(Rgba::BLACK);
         let width = read_stroke_width(obj);
-        // SAFETY: obj 为路径对象。
         let dashed = unsafe { ffi::FPDFPageObj_GetDashCount(obj) } > 0;
         (color, width, dashed)
     } else {
         (Rgba::TRANSPARENT, 0.0, false)
     };
+    let fill_rule = match fill_mode {
+        ffi::FPDF_FILLMODE_ALTERNATE => FillRule::EvenOdd,
+        ffi::FPDF_FILLMODE_WINDING => FillRule::Winding,
+        _ => FillRule::Winding,
+    };
     let style = PathDrawStyle {
         filled: filled && !fill_color.is_transparent(),
         stroked: stroked && !stroke_color.is_transparent(),
+        fill_rule,
         fill_color,
         stroke_color,
         stroke_width,
@@ -254,40 +403,19 @@ fn extract_path_object(
     if !style.filled && !style.stroked {
         return;
     }
-    walk_path_segments(obj, seg_count, full_ctm, geometry, style, subpath, out);
+    let subpaths = collect_path_subpaths(obj, seg_count, full_ctm, clip, geometry, style, out);
+    emit_path_subpaths(&subpaths, clip, geometry, style, out);
 }
 
-#[derive(Clone, Copy)]
-struct PathDrawStyle {
-    filled: bool,
-    stroked: bool,
-    fill_color: Rgba,
-    stroke_color: Rgba,
-    stroke_width: f32,
-    is_dashed: bool,
-    paint_order: PaintOrder,
-}
-
-struct PathSegmentSample {
-    kind: c_int,
-    point: (f32, f32),
-    closes: bool,
-}
-
-fn read_path_segment(obj: *mut c_void, index: c_int, ctm: Affine2D) -> Option<PathSegmentSample> {
-    // SAFETY: index 处于 0..seg_count。
-    let seg = unsafe { ffi::FPDFPath_GetPathSegment(obj, index) };
+fn decode_segment(seg: *const c_void, ctm: Affine2D) -> Option<PathSegmentSample> {
     if seg.is_null() {
         return None;
     }
-    // SAFETY: seg 非空且属于有效路径。
     let kind = unsafe { ffi::FPDFPathSegment_GetType(seg) };
     let (mut raw_x, mut raw_y) = (0.0_f32, 0.0_f32);
-    // SAFETY: seg 非空且输出指针独立合法。
     if unsafe { ffi::FPDFPathSegment_GetPoint(seg, &mut raw_x, &mut raw_y) } == 0 {
         return None;
     }
-    // SAFETY: seg 非空。
     let closes = unsafe { ffi::FPDFPathSegment_GetClose(seg) } != 0;
     Some(PathSegmentSample {
         kind,
@@ -296,163 +424,284 @@ fn read_path_segment(obj: *mut c_void, index: c_int, ctm: Affine2D) -> Option<Pa
     })
 }
 
-fn walk_path_segments(
+fn collect_path_subpaths(
     obj: *mut c_void,
     seg_count: c_int,
     ctm: Affine2D,
+    clip: ClipRegion,
     geometry: &PageGeometry,
     style: PathDrawStyle,
-    subpath: &mut Vec<(f32, f32)>,
     out: &mut ExtractedObjects,
-) {
-    subpath.clear();
-    let mut subpath_has_curve = false;
-    let mut subpath_closed = false;
+) -> Vec<SubpathRecord> {
+    let mut subpaths = Vec::new();
+    let mut points = Vec::with_capacity(8);
+    let mut has_curve = false;
+    let mut closed = false;
     for index in 0..seg_count {
-        let Some(seg) = read_path_segment(obj, index, ctm) else {
+        let seg = unsafe { ffi::FPDFPath_GetPathSegment(obj, index) };
+        let Some(sample) = decode_segment(seg, ctm) else {
             continue;
         };
-        if seg.kind == ffi::FPDF_SEGMENT_MOVETO {
-            flush_subpath(
-                subpath,
-                subpath_closed,
-                subpath_has_curve,
-                geometry,
-                style,
-                out,
-            );
-            subpath.clear();
-            subpath_has_curve = false;
-            subpath_closed = false;
-            subpath.push(seg.point);
-        } else if seg.kind == ffi::FPDF_SEGMENT_LINETO {
-            if let Some(&prev) = subpath.last()
+        if sample.kind == ffi::FPDF_SEGMENT_MOVETO {
+            push_subpath_record(&mut points, closed, has_curve, geometry, &mut subpaths);
+            has_curve = false;
+            closed = false;
+            points.push(sample.point);
+        } else if sample.kind == ffi::FPDF_SEGMENT_LINETO {
+            if let Some(&prev) = points.last()
                 && style.stroked
             {
-                push_stroked_segment(prev, seg.point, ctm, geometry, style, out);
+                push_stroked_segment(prev, sample.point, ctm, clip, geometry, style, out);
             }
-            subpath.push(seg.point);
-        } else if seg.kind == ffi::FPDF_SEGMENT_BEZIERTO {
-            subpath_has_curve = true;
-            subpath.push(seg.point);
+            points.push(sample.point);
+        } else if sample.kind == ffi::FPDF_SEGMENT_BEZIERTO {
+            has_curve = true;
+            points.push(sample.point);
         }
-        if seg.closes {
+        if sample.closes {
             if style.stroked
-                && subpath.len() >= 2
-                && let (Some(&last), Some(&first)) = (subpath.last(), subpath.first())
+                && points.len() >= 2
+                && let (Some(&last), Some(&first)) = (points.last(), points.first())
             {
-                push_stroked_segment(last, first, ctm, geometry, style, out);
+                push_stroked_segment(last, first, ctm, clip, geometry, style, out);
             }
-            subpath_closed = true;
+            closed = true;
         }
     }
-    flush_subpath(
-        subpath,
-        subpath_closed,
-        subpath_has_curve,
-        geometry,
-        style,
-        out,
-    );
+    push_subpath_record(&mut points, closed, has_curve, geometry, &mut subpaths);
+    subpaths
 }
 
-fn flush_subpath(
-    subpath: &[(f32, f32)],
+fn push_subpath_record(
+    points: &mut Vec<(f32, f32)>,
     closed: bool,
     has_curve: bool,
+    geometry: &PageGeometry,
+    out: &mut Vec<SubpathRecord>,
+) {
+    if points.len() < 3 {
+        points.clear();
+        return;
+    }
+    let bbox = geometry.map_bbox(bbox_from_points(points));
+    if bbox.is_empty() {
+        points.clear();
+        return;
+    }
+    out.push(SubpathRecord {
+        points: std::mem::take(points),
+        bbox,
+        closed,
+        has_curve,
+    });
+}
+
+fn union_subpath_bboxes(subpaths: &[SubpathRecord]) -> Option<BBox> {
+    let mut iter = subpaths.iter().map(|s| s.bbox);
+    let first = iter.next()?;
+    let merged = iter.fold(first, BBox::union);
+    (!merged.is_empty()).then_some(merged)
+}
+
+fn emit_path_subpaths(
+    subpaths: &[SubpathRecord],
+    clip: ClipRegion,
     geometry: &PageGeometry,
     style: PathDrawStyle,
     out: &mut ExtractedObjects,
 ) {
-    if subpath.len() < 3 {
+    if subpaths.is_empty() {
         return;
     }
-    let raw_bbox = bbox_from_points(subpath);
-    let bbox = geometry.map_bbox(raw_bbox);
-    if bbox.is_empty() {
-        return;
-    }
-    let width = bbox.width().0;
-    let height = bbox.height().0;
-    let is_small_bullet_art = width >= MIN_LINE_LENGTH
-        && height >= MIN_LINE_LENGTH
-        && width <= MAX_BULLET_ART_PT
-        && height <= MAX_BULLET_ART_PT;
     if !style.filled {
-        if style.stroked
-            && (is_small_bullet_art
-                || (has_curve && (width > MAX_BULLET_ART_PT || height > MAX_BULLET_ART_PT)))
-        {
-            out.line_arts.push(bbox);
+        for sp in subpaths {
+            let Some(bbox) = clip.apply_bbox(sp.bbox) else {
+                continue;
+            };
+            let is_bullet = is_small_bullet_bbox(bbox);
+            let is_large_curve = sp.has_curve
+                && (bbox.width().0 > MAX_BULLET_ART_PT || bbox.height().0 > MAX_BULLET_ART_PT);
+            if style.stroked && (is_bullet || is_large_curve) {
+                out.line_arts.push(bbox);
+            }
         }
         return;
     }
-    push_filled_subpath(
-        subpath,
-        closed,
-        has_curve,
-        bbox,
-        is_small_bullet_art,
-        style,
-        out,
-    );
+    for group in group_overlapping_subpaths(subpaths) {
+        if group.len() == 1 {
+            push_single_filled_subpath(&subpaths[group[0]], clip, geometry, style, out);
+        } else {
+            push_compound_filled_subpaths(subpaths, &group, clip, geometry, style, out);
+        }
+    }
 }
 
-fn push_filled_subpath(
-    subpath: &[(f32, f32)],
-    closed: bool,
-    has_curve: bool,
-    bbox: BBox,
-    is_small_bullet_art: bool,
+fn group_overlapping_subpaths(subpaths: &[SubpathRecord]) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; subpaths.len()];
+    let mut groups = Vec::new();
+    for start in 0..subpaths.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut queue = vec![start];
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let cur = queue[cursor];
+            cursor += 1;
+            for (other, rec) in subpaths.iter().enumerate() {
+                if !visited[other] && subpaths[cur].bbox.overlaps(rec.bbox) {
+                    visited[other] = true;
+                    queue.push(other);
+                }
+            }
+        }
+        groups.push(queue);
+    }
+    groups
+}
+
+fn is_small_bullet_bbox(bbox: BBox) -> bool {
+    let width = bbox.width().0;
+    let height = bbox.height().0;
+    width >= MIN_LINE_LENGTH
+        && height >= MIN_LINE_LENGTH
+        && width <= MAX_BULLET_ART_PT
+        && height <= MAX_BULLET_ART_PT
+}
+
+fn push_single_filled_subpath(
+    sp: &SubpathRecord,
+    clip: ClipRegion,
+    geometry: &PageGeometry,
     style: PathDrawStyle,
     out: &mut ExtractedObjects,
 ) {
+    let Some(bbox) = clip.apply_bbox(sp.bbox) else {
+        return;
+    };
+    if !sp.has_curve && try_push_filled_line(bbox, style.fill_color, &mut out.lines) {
+        return;
+    }
     let width = bbox.width().0;
     let height = bbox.height().0;
-    if !has_curve
-        && height <= MAX_FILLED_LINE_THICKNESS
-        && width >= MIN_LINE_LENGTH
-        && width >= height * 2.0
-    {
-        let mid_y = (bbox.bottom.0 + bbox.top.0) * 0.5;
-        out.lines.push(VectorLine {
-            start: (bbox.left, Pt(mid_y)),
-            end: (bbox.right, Pt(mid_y)),
-            thickness: Pt(height.max(0.1)),
-            orientation: LineOrientation::Horizontal,
-            color: style.fill_color,
-            is_dashed: false,
-            is_stroked: false,
-        });
-    } else if !has_curve
-        && width <= MAX_FILLED_LINE_THICKNESS
-        && height >= MIN_LINE_LENGTH
-        && height >= width * 2.0
-    {
-        let mid_x = (bbox.left.0 + bbox.right.0) * 0.5;
-        out.lines.push(VectorLine {
-            start: (Pt(mid_x), bbox.bottom),
-            end: (Pt(mid_x), bbox.top),
-            thickness: Pt(width.max(0.1)),
-            orientation: LineOrientation::Vertical,
-            color: style.fill_color,
-            is_dashed: false,
-            is_stroked: false,
-        });
-    } else if width > MAX_FILLED_LINE_THICKNESS && height > MAX_FILLED_LINE_THICKNESS {
+    let is_bullet = is_small_bullet_bbox(bbox);
+    if width > MAX_FILLED_LINE_THICKNESS && height > MAX_FILLED_LINE_THICKNESS {
+        let exact = is_axis_aligned_rect(&sp.points, sp.closed, sp.has_curve);
+        let fill_geom = if exact {
+            FillGeometry::ExactRect
+        } else if sp.has_curve {
+            FillGeometry::OpaqueApprox
+        } else {
+            FillGeometry::Polygon(PolygonPath {
+                subpaths: vec![map_subpath_points(&sp.points, geometry)],
+                fill_rule: style.fill_rule,
+            })
+        };
         out.rects.push(FilledRect {
             bbox,
             fill_color: style.fill_color,
             paint_order: style.paint_order,
-            is_exact_rect: is_axis_aligned_rect(subpath, closed, has_curve),
+            is_exact_rect: exact && !clip.non_rect,
             color_uncertain: style.fill_color.a < 255,
+            geometry: fill_geom,
+            is_clipped_non_rect: clip.non_rect,
         });
-        if is_small_bullet_art {
+        if is_bullet {
             out.line_arts.push(bbox);
         }
-    } else if is_small_bullet_art {
+    } else if is_bullet {
         out.line_arts.push(bbox);
     }
+}
+
+fn try_push_filled_line(bbox: BBox, color: Rgba, lines: &mut Vec<VectorLine>) -> bool {
+    let width = bbox.width().0;
+    let height = bbox.height().0;
+    if height <= MAX_FILLED_LINE_THICKNESS && width >= MIN_LINE_LENGTH && width >= height * 2.0 {
+        let mid_y = (bbox.bottom.0 + bbox.top.0) * 0.5;
+        lines.push(VectorLine {
+            start: (bbox.left, Pt(mid_y)),
+            end: (bbox.right, Pt(mid_y)),
+            thickness: Pt(height.max(0.1)),
+            orientation: LineOrientation::Horizontal,
+            color,
+            is_dashed: false,
+            is_stroked: false,
+        });
+        return true;
+    }
+    if width <= MAX_FILLED_LINE_THICKNESS && height >= MIN_LINE_LENGTH && height >= width * 2.0 {
+        let mid_x = (bbox.left.0 + bbox.right.0) * 0.5;
+        lines.push(VectorLine {
+            start: (Pt(mid_x), bbox.bottom),
+            end: (Pt(mid_x), bbox.top),
+            thickness: Pt(width.max(0.1)),
+            orientation: LineOrientation::Vertical,
+            color,
+            is_dashed: false,
+            is_stroked: false,
+        });
+        return true;
+    }
+    false
+}
+
+fn push_compound_filled_subpaths(
+    subpaths: &[SubpathRecord],
+    group: &[usize],
+    clip: ClipRegion,
+    geometry: &PageGeometry,
+    style: PathDrawStyle,
+    out: &mut ExtractedObjects,
+) {
+    let mut merged = subpaths[group[0]].bbox;
+    let mut any_curve = false;
+    for &idx in group {
+        merged = merged.union(subpaths[idx].bbox);
+        any_curve |= subpaths[idx].has_curve;
+    }
+    let Some(bbox) = clip.apply_bbox(merged) else {
+        return;
+    };
+    let is_bullet = is_small_bullet_bbox(bbox);
+    if bbox.width().0 <= MAX_FILLED_LINE_THICKNESS || bbox.height().0 <= MAX_FILLED_LINE_THICKNESS {
+        if is_bullet {
+            out.line_arts.push(bbox);
+        }
+        return;
+    }
+    let fill_geom = if any_curve {
+        FillGeometry::OpaqueApprox
+    } else {
+        let mapped = group
+            .iter()
+            .map(|&idx| map_subpath_points(&subpaths[idx].points, geometry))
+            .collect();
+        FillGeometry::Polygon(PolygonPath {
+            subpaths: mapped,
+            fill_rule: style.fill_rule,
+        })
+    };
+    out.rects.push(FilledRect {
+        bbox,
+        fill_color: style.fill_color,
+        paint_order: style.paint_order,
+        is_exact_rect: false,
+        color_uncertain: style.fill_color.a < 255,
+        geometry: fill_geom,
+        is_clipped_non_rect: clip.non_rect,
+    });
+    if is_bullet {
+        out.line_arts.push(bbox);
+    }
+}
+
+fn map_subpath_points(points: &[(f32, f32)], geometry: &PageGeometry) -> Vec<(Pt, Pt)> {
+    points
+        .iter()
+        .map(|&(x, y)| geometry.map_point(x, y))
+        .collect()
 }
 
 fn is_axis_aligned_rect(subpath: &[(f32, f32)], closed: bool, has_curve: bool) -> bool {
@@ -496,6 +745,7 @@ fn push_stroked_segment(
     p0: (f32, f32),
     p1: (f32, f32),
     ctm: Affine2D,
+    clip: ClipRegion,
     geometry: &PageGeometry,
     style: PathDrawStyle,
     out: &mut ExtractedObjects,
@@ -516,7 +766,7 @@ fn push_stroked_segment(
         } else {
             ctm.scale_for_horizontal()
         };
-        out.lines.push(VectorLine {
+        let line = VectorLine {
             start: (x0, mid_y),
             end: (x1, mid_y),
             thickness: Pt((style.stroke_width * scale).max(0.1)),
@@ -524,7 +774,10 @@ fn push_stroked_segment(
             color: style.stroke_color,
             is_dashed: style.is_dashed,
             is_stroked: true,
-        });
+        };
+        if clip.apply_bbox(line.bbox()).is_some() {
+            out.lines.push(line);
+        }
     } else if dy >= MIN_LINE_LENGTH && dx <= AXIS_TOLERANCE && dx <= dy * AXIS_SLOPE_RATIO {
         let (y0, y1) = if a.1.0 <= b.1.0 {
             (a.1, b.1)
@@ -537,7 +790,7 @@ fn push_stroked_segment(
         } else {
             ctm.scale_for_vertical()
         };
-        out.lines.push(VectorLine {
+        let line = VectorLine {
             start: (mid_x, y0),
             end: (mid_x, y1),
             thickness: Pt((style.stroke_width * scale).max(0.1)),
@@ -545,7 +798,10 @@ fn push_stroked_segment(
             color: style.stroke_color,
             is_dashed: style.is_dashed,
             is_stroked: true,
-        });
+        };
+        if clip.apply_bbox(line.bbox()).is_some() {
+            out.lines.push(line);
+        }
     }
 }
 
@@ -560,14 +816,12 @@ fn read_obj_rgba(
     ) -> c_int,
 ) -> Option<Rgba> {
     let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
-    // SAFETY: obj 非空，输出指针独立合法。
     let ok = unsafe { getter(obj, &mut r, &mut g, &mut b, &mut a) };
     (ok != 0).then(|| Rgba::from_u32_clamped(r, g, b, a))
 }
 
 fn read_stroke_width(obj: *mut c_void) -> f32 {
     let mut width = 1.0_f32;
-    // SAFETY: obj 为路径对象，width 指针合法。
     if unsafe { ffi::FPDFPageObj_GetStrokeWidth(obj, &mut width) } != 0
         && width.is_finite()
         && width > 0.0

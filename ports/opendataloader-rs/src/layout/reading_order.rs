@@ -2,7 +2,7 @@ use crate::model::{
     BBox, Bounded, HeaderFooterKind, LayoutNode, LineArtNode, LineOrientation, VectorLine,
 };
 
-pub const DEFAULT_BETA: f32 = 2.0;
+pub const DEFAULT_BETA: f32 = 1.3;
 pub const DEFAULT_DENSITY_THRESHOLD: f32 = 0.9;
 pub const OVERLAP_THRESHOLD: f32 = 0.1;
 pub const MIN_OVERLAP_COUNT: usize = 2;
@@ -12,6 +12,8 @@ pub const MAX_GAP_BETWEEN_PARAGRAPHS: f32 = 2.0;
 pub const MAX_RULE_WIDTH: f32 = 2.0;
 pub const RULE_TOUCH_TOLERANCE: f32 = 1.0;
 pub const MAX_RULES_OF_LINE_ART: usize = 16;
+const MIN_CROSS_LAYOUT_REGION_WIDTH_RATIO: f32 = 0.55;
+const BAND_DIVIDER_VERTICAL_TOLERANCE: f32 = 1.0;
 const GUTTER_EDGE_TOLERANCE: f32 = 1e-6;
 
 #[derive(Clone, Copy, Debug)]
@@ -127,13 +129,139 @@ fn sort_body(nodes: Vec<LayoutNode>, beta: f32, density_threshold: f32) -> Vec<L
     }
     let ordered_item_indices = if remaining_indices.is_empty() {
         sort_indices_by_y_then_x((0..items.len()).collect(), &items)
-    } else {
+    } else if cross_indices.is_empty() {
         let density = compute_items_density_ratio(&remaining_indices, &items);
         let prefer_horizontal = density > density_threshold;
-        let sorted_main = recursive_segment(remaining_indices, &items, prefer_horizontal);
-        merge_cross_layout_indices(sorted_main, cross_indices, &items)
+        recursive_segment(remaining_indices, &items, prefer_horizontal)
+    } else {
+        sort_with_cross_layout_bands(remaining_indices, cross_indices, &items, density_threshold)
     };
     reconstruct_nodes(nodes, &items, &ordered_item_indices)
+}
+
+struct CrossBand {
+    top: f32,
+    bottom: f32,
+    indices: Vec<usize>,
+}
+
+impl CrossBand {
+    fn center_y(&self) -> f32 {
+        (self.top + self.bottom) * 0.5
+    }
+}
+
+fn sort_with_cross_layout_bands(
+    remaining: Vec<usize>,
+    cross: Vec<usize>,
+    items: &[SortItem],
+    density_threshold: f32,
+) -> Vec<usize> {
+    let mut dividers = Vec::new();
+    let mut floating = Vec::new();
+    for idx in cross {
+        if is_clean_horizontal_band_divider(idx, &remaining, items) {
+            dividers.push(idx);
+        } else {
+            floating.push(idx);
+        }
+    }
+    if dividers.is_empty() {
+        let density = compute_items_density_ratio(&remaining, items);
+        let sorted_main = recursive_segment(remaining, items, density > density_threshold);
+        return merge_cross_layout_indices(sorted_main, floating, items);
+    }
+    let mut bands = group_cross_bands(dividers, items);
+    let mut sections: Vec<Vec<usize>> = (0..=bands.len()).map(|_| Vec::new()).collect();
+    for idx in remaining {
+        let cy = items[idx].center_y();
+        if let Some(band) = bands.iter_mut().find(|band| {
+            cy <= band.top + BAND_DIVIDER_VERTICAL_TOLERANCE
+                && cy >= band.bottom - BAND_DIVIDER_VERTICAL_TOLERANCE
+        }) {
+            band.indices.push(idx);
+        } else {
+            let slot = bands
+                .iter()
+                .position(|band| cy > band.center_y())
+                .unwrap_or(bands.len());
+            sections[slot].push(idx);
+        }
+    }
+    let mut ordered = Vec::with_capacity(items.len());
+    for (slot, section) in sections.into_iter().enumerate() {
+        if !section.is_empty() {
+            let density = compute_items_density_ratio(&section, items);
+            ordered.extend(recursive_segment(
+                section,
+                items,
+                density > density_threshold,
+            ));
+        }
+        if let Some(band) = bands.get(slot) {
+            ordered.extend(sort_indices_by_y_then_x(band.indices.clone(), items));
+        }
+    }
+    merge_cross_layout_indices(ordered, floating, items)
+}
+
+fn is_clean_horizontal_band_divider(
+    cross_idx: usize,
+    remaining: &[usize],
+    items: &[SortItem],
+) -> bool {
+    let c = items[cross_idx].bbox;
+    let mut enclosed = Vec::new();
+    for &idx in remaining {
+        let item = items[idx];
+        if item.is_line_art {
+            continue;
+        }
+        let r = item.bbox;
+        if r.top.0 > c.top.0 + BAND_DIVIDER_VERTICAL_TOLERANCE
+            && r.bottom.0 < c.bottom.0 - BAND_DIVIDER_VERTICAL_TOLERANCE
+        {
+            return false;
+        }
+        let cy = item.center_y();
+        if cy <= c.top.0 + BAND_DIVIDER_VERTICAL_TOLERANCE
+            && cy >= c.bottom.0 - BAND_DIVIDER_VERTICAL_TOLERANCE
+        {
+            enclosed.push(r);
+        }
+    }
+    for i in 0..enclosed.len() {
+        for other in &enclosed[i + 1..] {
+            if enclosed[i].bottom.0 >= other.top.0 - GUTTER_EDGE_TOLERANCE
+                || other.bottom.0 >= enclosed[i].top.0 - GUTTER_EDGE_TOLERANCE
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn group_cross_bands(dividers: Vec<usize>, items: &[SortItem]) -> Vec<CrossBand> {
+    let sorted = sort_indices_by_y_then_x(dividers, items);
+    let mut bands: Vec<CrossBand> = Vec::new();
+    for idx in sorted {
+        let bbox = items[idx].bbox;
+        if let Some(prev) = bands.last_mut()
+            && bbox.top.0 > prev.bottom - BAND_DIVIDER_VERTICAL_TOLERANCE
+        {
+            prev.top = prev.top.max(bbox.top.0);
+            prev.bottom = prev.bottom.min(bbox.bottom.0);
+            prev.indices.push(idx);
+        } else {
+            bands.push(CrossBand {
+                top: bbox.top.0,
+                bottom: bbox.bottom.0,
+                indices: vec![idx],
+            });
+        }
+    }
+    bands
 }
 
 fn expand_items(nodes: &[LayoutNode]) -> Vec<SortItem> {
@@ -229,22 +357,110 @@ pub fn identify_cross_layout_indices(nodes: &[LayoutNode], beta: f32) -> Vec<usi
 
 fn identify_cross_layout_mask(items: &[SortItem], beta: f32) -> Vec<bool> {
     let mut mask = vec![false; items.len()];
-    if items.len() < 3 {
+    if items.len() < 3 || !beta.is_finite() || beta <= 0.0 {
         return mask;
     }
-    let max_width = items
-        .iter()
-        .map(|item| item.bbox.width().0)
-        .fold(0.0_f32, f32::max);
-    let threshold = beta * max_width;
+    let all_indices: Vec<usize> = (0..items.len()).collect();
+    let Some(region) = items_bounding_region(&all_indices, items) else {
+        return mask;
+    };
+    let region_width = region.width().0;
+    if region_width <= 0.0 {
+        return mask;
+    }
+    let ref_width = reference_column_width(items, region_width);
+    if ref_width <= 0.0 {
+        return mask;
+    }
+    let threshold = (beta * ref_width).max(region_width * MIN_CROSS_LAYOUT_REGION_WIDTH_RATIO);
+    let min_neighbor_width = region_width * NARROW_ELEMENT_WIDTH_RATIO;
     for (idx, item) in items.iter().enumerate() {
         if item.bbox.width().0 >= threshold
-            && items_have_minimum_overlaps(idx, items, MIN_OVERLAP_COUNT)
+            && !has_side_by_side_neighbor(idx, items, min_neighbor_width)
+            && items_span_disjoint_columns(idx, items, MIN_OVERLAP_COUNT)
         {
             mask[idx] = true;
         }
     }
     mask
+}
+
+fn has_side_by_side_neighbor(index: usize, items: &[SortItem], min_width: f32) -> bool {
+    let target = items[index].bbox;
+    items.iter().enumerate().any(|(idx, other)| {
+        if idx == index || other.is_line_art || other.bbox.width().0 < min_width {
+            return false;
+        }
+        let b = other.bbox;
+        let horizontally_disjoint = target.right.0 <= b.left.0 + GUTTER_EDGE_TOLERANCE
+            || b.right.0 <= target.left.0 + GUTTER_EDGE_TOLERANCE;
+        let vertically_overlapping = target.bottom.0 < b.top.0 && b.bottom.0 < target.top.0;
+        horizontally_disjoint && vertically_overlapping
+    })
+}
+
+fn reference_column_width(items: &[SortItem], region_width: f32) -> f32 {
+    let min_width = region_width * NARROW_ELEMENT_WIDTH_RATIO;
+    let mut widths: Vec<f32> = items
+        .iter()
+        .filter(|item| !item.is_line_art && item.bbox.width().0 >= min_width)
+        .map(|item| item.bbox.width().0)
+        .collect();
+    if widths.is_empty() {
+        widths = items
+            .iter()
+            .map(|item| item.bbox.width().0)
+            .filter(|&w| w > 0.0)
+            .collect();
+    }
+    if widths.is_empty() {
+        return 0.0;
+    }
+    widths.sort_by(f32::total_cmp);
+    let mid = widths.len() / 2;
+    if widths.len() % 2 == 1 {
+        widths[mid]
+    } else {
+        (widths[mid - 1] + widths[mid]) * 0.5
+    }
+}
+
+fn items_span_disjoint_columns(index: usize, items: &[SortItem], min_count: usize) -> bool {
+    let target_box = items[index].bbox;
+    let mut overlapped = Vec::new();
+    for (idx, other) in items.iter().enumerate() {
+        if idx != index
+            && calculate_horizontal_overlap_ratio(target_box, other.bbox) >= OVERLAP_THRESHOLD
+        {
+            overlapped.push(idx);
+        }
+    }
+    if overlapped.len() < min_count {
+        return false;
+    }
+    let non_art: Vec<usize> = overlapped
+        .iter()
+        .copied()
+        .filter(|&idx| !items[idx].is_line_art)
+        .collect();
+    let pool = if non_art.len() >= 2 {
+        &non_art
+    } else {
+        &overlapped
+    };
+    for i in 0..pool.len() {
+        let a = items[pool[i]].bbox;
+        for &j_idx in &pool[i + 1..] {
+            let b = items[j_idx].bbox;
+            let horizontally_disjoint = a.right.0 <= b.left.0 + GUTTER_EDGE_TOLERANCE
+                || b.right.0 <= a.left.0 + GUTTER_EDGE_TOLERANCE;
+            let vertically_overlapping = a.bottom.0 < b.top.0 && b.bottom.0 < a.top.0;
+            if horizontally_disjoint && vertically_overlapping {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn has_minimum_overlaps(index: usize, nodes: &[LayoutNode], min_count: usize) -> bool {
@@ -258,23 +474,6 @@ pub fn has_minimum_overlaps(index: usize, nodes: &[LayoutNode], min_count: usize
             continue;
         }
         if calculate_horizontal_overlap_ratio(target_box, other.bbox()) >= OVERLAP_THRESHOLD {
-            count += 1;
-            if count >= min_count {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn items_have_minimum_overlaps(index: usize, items: &[SortItem], min_count: usize) -> bool {
-    let target_box = items[index].bbox;
-    let mut count = 0;
-    for (idx, other) in items.iter().enumerate() {
-        if idx == index {
-            continue;
-        }
-        if calculate_horizontal_overlap_ratio(target_box, other.bbox) >= OVERLAP_THRESHOLD {
             count += 1;
             if count >= min_count {
                 return true;
@@ -583,32 +782,71 @@ fn find_cut_that_uncovers_columns(
         }
     }
     let mid_and_bot = concat_slices(&middle, &bottom);
-    if lies_across_gutter_of_others(&top, &mid_and_bot, items) {
+    if lies_across_gutter_of_others(&top, &mid_and_bot, items, largest_cut.gap) {
         return first_gap;
     }
     let top_and_mid = concat_slices(&top, &middle);
-    if lies_across_gutter_of_others(&bottom, &top_and_mid, items) {
+    if lies_across_gutter_of_others(&bottom, &top_and_mid, items, largest_cut.gap) {
         return last_gap;
     }
     let top_and_bot = concat_slices(&top, &bottom);
-    if lies_across_gutter_of_others(&top_and_bot, &middle, items) {
+    if lies_across_gutter_of_others(&top_and_bot, &middle, items, largest_cut.gap) {
         first_gap
     } else {
         largest_cut
     }
 }
 
-fn lies_across_gutter_of_others(band: &[usize], others: &[usize], items: &[SortItem]) -> bool {
-    if band.is_empty() || others.len() < 2 || !is_line_art_with_contents(band, items) {
+fn lies_across_gutter_of_others(
+    band: &[usize],
+    others: &[usize],
+    items: &[SortItem],
+    largest_h_gap: f32,
+) -> bool {
+    if band.is_empty() || others.len() < 2 {
         return false;
     }
     let gutter = find_best_vertical_cut(others, items);
     if gutter.gap < MIN_GAP_THRESHOLD {
         return false;
     }
-    band.iter().all(|&idx| {
+    if is_line_art_with_contents(band, items) {
+        return band.iter().all(|&idx| {
+            let item = items[idx];
+            !item.is_line_art
+                || (item.bbox.right.0 > gutter.start() && item.bbox.left.0 < gutter.end())
+        });
+    }
+    gutter.gap > largest_h_gap
+        && gutter_separates_parallel_columns(others, items, gutter)
+        && band.iter().any(|&idx| {
+            let bbox = items[idx].bbox;
+            bbox.left.0 < gutter.start() && bbox.right.0 > gutter.end()
+        })
+}
+
+fn gutter_separates_parallel_columns(
+    indices: &[usize],
+    items: &[SortItem],
+    gutter: CutInfo,
+) -> bool {
+    let mut left_boxes = Vec::new();
+    let mut right_boxes = Vec::new();
+    for &idx in indices {
         let item = items[idx];
-        !item.is_line_art || (item.bbox.right.0 > gutter.start() && item.bbox.left.0 < gutter.end())
+        if item.is_line_art {
+            continue;
+        }
+        if is_left_of_gutter(item, gutter) {
+            left_boxes.push(item.bbox);
+        } else if is_right_of_gutter(item, gutter) {
+            right_boxes.push(item.bbox);
+        }
+    }
+    left_boxes.iter().any(|&a| {
+        right_boxes
+            .iter()
+            .any(|&b| a.bottom.0 < b.top.0 && b.bottom.0 < a.top.0)
     })
 }
 

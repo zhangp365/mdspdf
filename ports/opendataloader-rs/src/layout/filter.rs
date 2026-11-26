@@ -2,8 +2,9 @@ use super::text_utils::{
     are_close, are_close_eps, are_same_baseline, are_same_style, contrast_ratio,
 };
 use crate::model::{
-    BBox, FilledRect, ImageBox, LayoutConfig, LinkAnnot, PageIndex, PageStats, RawPage, Rgba,
-    StyledSpan, TextRenderMode, VectorLine, is_pdf_whitespace,
+    BBox, FillGeometry, FillRule, FilledRect, ImageBox, LayoutConfig, LinkAnnot, PageIndex,
+    PageStats, PolygonPath, Pt, RawPage, Rgba, StyledSpan, TextRenderMode, VectorLine,
+    is_pdf_whitespace,
 };
 
 const MIN_TEXT_INTERSECTION_PERCENT: f32 = 0.5;
@@ -19,7 +20,23 @@ const SPLIT_THRESHOLD_FACTOR: f32 = 0.21;
 const MIN_CONTRAST_RATIO: f32 = 1.2;
 const FAUX_BOLD_MIN_OFFSET_PT: f32 = 0.05;
 const FAUX_BOLD_MAX_OFFSET_RATIO: f32 = 0.15;
+const POLYGON_BOUNDARY_EPS_SQ: f32 = 0.25;
+const RECT_PARTIAL_OUTSIDE_RATIO: f32 = 0.1;
 const REPLACEMENT_CHAR: char = '\u{FFFD}';
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoverageEvidence {
+    Outside,
+    Uncertain,
+    ConfirmedSolid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointContainment {
+    Outside,
+    Boundary,
+    Inside,
+}
 
 #[derive(Clone, Debug)]
 pub struct FilteredPage {
@@ -547,14 +564,30 @@ fn is_low_contrast_against_background(
     if is_occluded_by_foreground_rect(span, rects) {
         return true;
     }
-    let top_rect = rects
-        .iter()
-        .filter(|rect| {
-            rect.paint_order <= span.paint_order
-                && rect.bbox.contains_center_of(span.bbox)
-                && (rect.color_uncertain || !rect.fill_color.is_transparent())
-        })
-        .max_by_key(|rect| rect.paint_order);
+    let mut top_rect: Option<(&FilledRect, CoverageEvidence)> = None;
+    for rect in rects {
+        if rect.paint_order > span.paint_order
+            || (!rect.color_uncertain && rect.fill_color.is_transparent())
+        {
+            continue;
+        }
+        let evidence = evaluate_rect_coverage(rect, span.bbox);
+        if evidence == CoverageEvidence::Outside {
+            continue;
+        }
+        let replace = match top_rect {
+            None => true,
+            Some((prev, prev_ev)) => {
+                rect.paint_order > prev.paint_order
+                    || (rect.paint_order == prev.paint_order
+                        && evidence == CoverageEvidence::Uncertain
+                        && prev_ev != CoverageEvidence::Uncertain)
+            }
+        };
+        if replace {
+            top_rect = Some((rect, evidence));
+        }
+    }
     let top_image = images
         .iter()
         .filter(|image| {
@@ -562,26 +595,203 @@ fn is_low_contrast_against_background(
         })
         .max_by_key(|image| image.paint_order);
     match (top_rect, top_image) {
-        (Some(rect), Some(image)) if image.paint_order >= rect.paint_order => false,
-        (None, Some(_)) | (None, None) => false,
-        (Some(rect), _) => {
-            if rect.color_uncertain {
-                return false;
-            }
+        (Some((rect, _)), Some(image)) if image.paint_order >= rect.paint_order => false,
+        (None, _) => false,
+        (Some((rect, CoverageEvidence::ConfirmedSolid)), _) => {
             !has_visible_contrast(span, rect.fill_color)
         }
+        (Some((_, CoverageEvidence::Uncertain | CoverageEvidence::Outside)), _) => false,
     }
 }
 
 fn is_occluded_by_foreground_rect(span: &StyledSpan, rects: &[FilledRect]) -> bool {
     rects.iter().any(|rect| {
         rect.paint_order > span.paint_order
-            && rect.is_exact_rect
-            && !rect.color_uncertain
-            && rect.fill_color.a == 255
-            && rect.bbox.contains_center_of(span.bbox)
+            && evaluate_rect_coverage(rect, span.bbox) == CoverageEvidence::ConfirmedSolid
             && span.bbox.overlap_ratio(rect.bbox) >= 0.9
     })
+}
+
+fn evaluate_rect_coverage(rect: &FilledRect, span_bbox: BBox) -> CoverageEvidence {
+    match &rect.geometry {
+        FillGeometry::OpaqueApprox => {
+            if rect.bbox.contains_center_of(span_bbox) {
+                CoverageEvidence::Uncertain
+            } else {
+                CoverageEvidence::Outside
+            }
+        }
+        FillGeometry::ExactRect => evaluate_exact_rect_coverage(rect, span_bbox),
+        FillGeometry::Polygon(poly) => evaluate_polygon_coverage(rect, poly, span_bbox),
+    }
+}
+
+fn evaluate_exact_rect_coverage(rect: &FilledRect, span_bbox: BBox) -> CoverageEvidence {
+    if !rect.is_exact_rect {
+        return if rect.bbox.contains_center_of(span_bbox) {
+            CoverageEvidence::Uncertain
+        } else {
+            CoverageEvidence::Outside
+        };
+    }
+    if !rect.bbox.overlaps(span_bbox) {
+        return CoverageEvidence::Outside;
+    }
+    let samples = span_sample_points(span_bbox);
+    let inside_count = samples
+        .iter()
+        .filter(|&&(x, y)| rect.bbox.contains_point(x, y))
+        .count();
+    let center_inside = rect.bbox.contains_center_of(span_bbox);
+    if inside_count == 0 && span_bbox.overlap_ratio(rect.bbox) < RECT_PARTIAL_OUTSIDE_RATIO {
+        return CoverageEvidence::Outside;
+    }
+    if inside_count == samples.len() || (center_inside && span_bbox.overlap_ratio(rect.bbox) >= 0.9)
+    {
+        if rect.color_uncertain || rect.fill_color.a < 255 || rect.is_clipped_non_rect {
+            CoverageEvidence::Uncertain
+        } else {
+            CoverageEvidence::ConfirmedSolid
+        }
+    } else if center_inside {
+        CoverageEvidence::Uncertain
+    } else {
+        CoverageEvidence::Outside
+    }
+}
+
+fn evaluate_polygon_coverage(
+    rect: &FilledRect,
+    poly: &PolygonPath,
+    span_bbox: BBox,
+) -> CoverageEvidence {
+    if !rect.bbox.overlaps(span_bbox) {
+        return CoverageEvidence::Outside;
+    }
+    let samples = span_sample_points(span_bbox);
+    let mut all_outside = true;
+    let mut all_inside = true;
+    for pt in samples {
+        match classify_point_in_polygon(pt, rect.bbox, poly) {
+            PointContainment::Outside => all_inside = false,
+            PointContainment::Boundary => {
+                all_outside = false;
+                all_inside = false;
+            }
+            PointContainment::Inside => all_outside = false,
+        }
+    }
+    if all_outside {
+        CoverageEvidence::Outside
+    } else if all_inside
+        && !rect.color_uncertain
+        && rect.fill_color.a == 255
+        && !rect.is_clipped_non_rect
+    {
+        CoverageEvidence::ConfirmedSolid
+    } else {
+        CoverageEvidence::Uncertain
+    }
+}
+
+fn span_sample_points(bbox: BBox) -> [(Pt, Pt); 5] {
+    let inset_x = (bbox.width().0 * 0.1).min(0.5);
+    let inset_y = (bbox.height().0 * 0.1).min(0.5);
+    let left = Pt(bbox.left.0 + inset_x);
+    let right = Pt(bbox.right.0 - inset_x);
+    let bottom = Pt(bbox.bottom.0 + inset_y);
+    let top = Pt(bbox.top.0 - inset_y);
+    [
+        bbox.center(),
+        (left, bottom),
+        (right, bottom),
+        (left, top),
+        (right, top),
+    ]
+}
+
+fn classify_point_in_polygon(
+    pt: (Pt, Pt),
+    clip_bbox: BBox,
+    poly: &PolygonPath,
+) -> PointContainment {
+    if !clip_bbox.contains_point(pt.0, pt.1) {
+        return PointContainment::Outside;
+    }
+    let mut even_odd_inside = false;
+    let mut winding = 0_i32;
+    for subpath in &poly.subpaths {
+        let len = subpath.len();
+        if len < 3 {
+            continue;
+        }
+        for i in 0..len {
+            let a = subpath[i];
+            let b = subpath[(i + 1) % len];
+            if point_segment_dist_sq(pt, a, b) <= POLYGON_BOUNDARY_EPS_SQ {
+                return PointContainment::Boundary;
+            }
+            match poly.fill_rule {
+                FillRule::EvenOdd => {
+                    if ray_crosses_edge(pt, a, b) {
+                        even_odd_inside = !even_odd_inside;
+                    }
+                }
+                FillRule::Winding => {
+                    winding += winding_delta(pt, a, b);
+                }
+            }
+        }
+    }
+    let inside = match poly.fill_rule {
+        FillRule::EvenOdd => even_odd_inside,
+        FillRule::Winding => winding != 0,
+    };
+    if inside {
+        PointContainment::Inside
+    } else {
+        PointContainment::Outside
+    }
+}
+
+fn point_segment_dist_sq(pt: (Pt, Pt), a: (Pt, Pt), b: (Pt, Pt)) -> f32 {
+    let dx = b.0.0 - a.0.0;
+    let dy = b.1.0 - a.1.0;
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq > 1e-12 {
+        (((pt.0.0 - a.0.0) * dx + (pt.1.0 - a.1.0) * dy) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let proj_x = a.0.0 + t * dx;
+    let proj_y = a.1.0 + t * dy;
+    let ex = pt.0.0 - proj_x;
+    let ey = pt.1.0 - proj_y;
+    ex * ex + ey * ey
+}
+
+fn ray_crosses_edge(pt: (Pt, Pt), a: (Pt, Pt), b: (Pt, Pt)) -> bool {
+    let py = pt.1.0;
+    let (ay, by) = (a.1.0, b.1.0);
+    if (ay > py) == (by > py) {
+        return false;
+    }
+    let x_intersect = a.0.0 + (py - ay) * (b.0.0 - a.0.0) / (by - ay);
+    pt.0.0 < x_intersect
+}
+
+fn winding_delta(pt: (Pt, Pt), a: (Pt, Pt), b: (Pt, Pt)) -> i32 {
+    let (px, py) = (pt.0.0, pt.1.0);
+    let (ax, ay) = (a.0.0, a.1.0);
+    let (bx, by) = (b.0.0, b.1.0);
+    let cross = (bx - ax) * (py - ay) - (px - ax) * (by - ay);
+    if ay <= py {
+        if by > py && cross > 0.0 { 1 } else { 0 }
+    } else if by <= py && cross < 0.0 {
+        -1
+    } else {
+        0
+    }
 }
 
 fn has_visible_contrast(span: &StyledSpan, bg: Rgba) -> bool {

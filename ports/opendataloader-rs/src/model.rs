@@ -506,13 +506,36 @@ impl VectorLine {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FillRule {
+    #[default]
+    Winding,
+    EvenOdd,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolygonPath {
+    pub subpaths: Vec<Vec<(Pt, Pt)>>,
+    pub fill_rule: FillRule,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum FillGeometry {
+    #[default]
+    ExactRect,
+    Polygon(PolygonPath),
+    OpaqueApprox,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct FilledRect {
     pub bbox: BBox,
     pub fill_color: Rgba,
     pub paint_order: PaintOrder,
     pub is_exact_rect: bool,
     pub color_uncertain: bool,
+    pub geometry: FillGeometry,
+    pub is_clipped_non_rect: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
