@@ -43,6 +43,7 @@ struct SortItem {
     font_size: Option<f32>,
     is_heading: bool,
     is_line_art: bool,
+    is_image: bool,
     origin: usize,
 }
 
@@ -53,6 +54,7 @@ impl SortItem {
             font_size: node.font_size().map(|f| f.0),
             is_heading: matches!(node, LayoutNode::Heading(_)),
             is_line_art: matches!(node, LayoutNode::LineArt(_)),
+            is_image: matches!(node, LayoutNode::Image(_)),
             origin,
         }
     }
@@ -63,6 +65,7 @@ impl SortItem {
             font_size: None,
             is_heading: false,
             is_line_art: true,
+            is_image: false,
             origin,
         }
     }
@@ -577,7 +580,7 @@ fn recursive_segment(
     } else if has_v {
         false
     } else {
-        return sort_indices_by_y_then_x(indices, items);
+        return segment_when_blocked(indices, items, prefer_horizontal);
     };
 
     let groups = if use_horizontal {
@@ -593,6 +596,178 @@ fn recursive_segment(
         out.extend(recursive_segment(group, items, prefer_horizontal));
     }
     out
+}
+
+fn segment_when_blocked(
+    indices: Vec<usize>,
+    items: &[SortItem],
+    prefer_horizontal: bool,
+) -> Vec<usize> {
+    if indices.len() < 4 {
+        return sort_indices_by_y_then_x(indices, items);
+    }
+    if let Some((foreground, containers)) = extract_background_containers(&indices, items) {
+        let sorted_fg = recursive_segment(foreground, items, prefer_horizontal);
+        return merge_cross_layout_indices(sorted_fg, containers, items);
+    }
+    if let Some(h_cut) = find_small_h_cut_unlocking_columns(&indices, items) {
+        let groups = split_indices_by_horizontal_cut(&indices, items, h_cut.position);
+        if groups.len() > 1 {
+            let mut out = Vec::with_capacity(indices.len());
+            for group in groups {
+                out.extend(recursive_segment(group, items, prefer_horizontal));
+            }
+            return out;
+        }
+    }
+    if let Some((remaining, straddlers)) = extract_local_gutter_straddlers(&indices, items) {
+        return sort_with_cross_layout_bands(
+            remaining,
+            straddlers,
+            items,
+            DEFAULT_DENSITY_THRESHOLD,
+        );
+    }
+    sort_indices_by_y_then_x(indices, items)
+}
+
+fn extract_background_containers(
+    indices: &[usize],
+    items: &[SortItem],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let mut containers = Vec::new();
+    let mut foreground = Vec::new();
+    for &idx in indices {
+        if is_background_container_in_region(idx, indices, items) {
+            containers.push(idx);
+        } else {
+            foreground.push(idx);
+        }
+    }
+    if containers.is_empty() || foreground.is_empty() {
+        None
+    } else {
+        Some((foreground, containers))
+    }
+}
+
+fn is_background_container_in_region(
+    candidate: usize,
+    indices: &[usize],
+    items: &[SortItem],
+) -> bool {
+    let item = items[candidate];
+    if !item.is_image && !item.is_line_art {
+        return false;
+    }
+    let mut covered_boxes = Vec::new();
+    for &other_idx in indices {
+        if other_idx == candidate {
+            continue;
+        }
+        let other = items[other_idx];
+        if other.is_image || other.is_line_art {
+            continue;
+        }
+        if other.bbox.overlap_ratio(item.bbox) >= 0.5 {
+            covered_boxes.push(other.bbox);
+        }
+    }
+    if covered_boxes.len() < 3 {
+        return false;
+    }
+    for i in 0..covered_boxes.len() {
+        let a = covered_boxes[i];
+        for &b in &covered_boxes[i + 1..] {
+            let h_disjoint = a.right.0 <= b.left.0 || b.right.0 <= a.left.0;
+            let v_disjoint = a.top.0 <= b.bottom.0 || b.top.0 <= a.bottom.0;
+            if h_disjoint || v_disjoint {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_small_h_cut_unlocking_columns(indices: &[usize], items: &[SortItem]) -> Option<CutInfo> {
+    let mut best: Option<(f32, CutInfo)> = None;
+    for gap in find_horizontal_gaps(indices, items) {
+        if gap.gap <= 0.0 {
+            continue;
+        }
+        let groups = split_indices_by_horizontal_cut(indices, items, gap.position);
+        if groups.len() != 2 {
+            continue;
+        }
+        let score = unlocked_column_gutter_score(&groups[0], &groups[1], items)
+            .max(unlocked_column_gutter_score(&groups[1], &groups[0], items));
+        if score >= MIN_GAP_THRESHOLD && best.is_none_or(|(s, _)| score > s) {
+            best = Some((score, gap));
+        }
+    }
+    best.map(|(_, cut)| cut)
+}
+
+fn unlocked_column_gutter_score(band: &[usize], others: &[usize], items: &[SortItem]) -> f32 {
+    if band.is_empty() || others.len() < 2 {
+        return 0.0;
+    }
+    let gutter = find_best_vertical_cut(others, items);
+    if gutter.gap < MIN_GAP_THRESHOLD || !gutter_separates_parallel_columns(others, items, gutter) {
+        return 0.0;
+    }
+    let straddles = band.iter().any(|&idx| {
+        let b = items[idx].bbox;
+        b.left.0 < gutter.start() && b.right.0 > gutter.end()
+    });
+    if straddles { gutter.gap } else { 0.0 }
+}
+
+fn extract_local_gutter_straddlers(
+    indices: &[usize],
+    items: &[SortItem],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let mut right_edges: Vec<f32> = indices
+        .iter()
+        .filter(|&&i| !items[i].is_line_art)
+        .map(|&i| items[i].bbox.right.0)
+        .collect();
+    right_edges.sort_by(f32::total_cmp);
+    right_edges.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
+    let mut best: Option<(f32, Vec<usize>, Vec<usize>)> = None;
+    for &x_l in &right_edges {
+        let Some(x_r) = indices
+            .iter()
+            .filter(|&&i| !items[i].is_line_art && items[i].bbox.left.0 >= x_l + MIN_GAP_THRESHOLD)
+            .map(|&i| items[i].bbox.left.0)
+            .min_by(f32::total_cmp)
+        else {
+            continue;
+        };
+        let gutter = CutInfo {
+            position: 0.5 * (x_l + x_r),
+            gap: x_r - x_l,
+        };
+        let mut remaining = Vec::with_capacity(indices.len());
+        let mut straddlers = Vec::new();
+        for &idx in indices {
+            let b = items[idx].bbox;
+            if b.left.0 < gutter.start() && b.right.0 > gutter.end() {
+                straddlers.push(idx);
+            } else {
+                remaining.push(idx);
+            }
+        }
+        if !straddlers.is_empty()
+            && straddlers.len() <= 2
+            && remaining.len() >= 4
+            && gutter_separates_parallel_columns(&remaining, items, gutter)
+            && best.as_ref().is_none_or(|(g, _, _)| gutter.gap > *g)
+        {
+            best = Some((gutter.gap, remaining, straddlers));
+        }
+    }
+    best.map(|(_, remaining, straddlers)| (remaining, straddlers))
 }
 
 fn is_gap_between_paragraphs_of_columns(
