@@ -1,0 +1,486 @@
+mod support;
+
+#[cfg(feature = "pdfium")]
+use opendataloader_rs::{
+    layout::collect_page_text, model::PdfPrimitiveSource, pdfium::PdfiumExtractor,
+};
+use opendataloader_rs::{
+    layout::{
+        self, analyze_document, analyze_page, filter, header_footer, heading,
+        text_utils::{self, HyphenAction, HyphenationPolicy},
+    },
+    model::{
+        BBox, Caption, Heading, HeadingLevel, LayoutConfig, LayoutDocument, LayoutNode, ListBlock,
+        ListItem, NodeId, NumberingStyle, PageIndex, PaintOrder, Paragraph, Rgba, TextRenderMode,
+    },
+};
+use std::collections::{HashMap, HashSet};
+use support::mock_page::{
+    make_filled_rect, make_horizontal_line, make_raw_document, make_raw_page, make_raw_span,
+    make_styled_span, make_text_line,
+};
+#[cfg(feature = "pdfium")]
+use support::pdf_builder::{PageSpec, PdfBuilder};
+
+fn assert_valid_ast_references(doc: &LayoutDocument) {
+    let mut ids: HashMap<NodeId, &'static str> = HashMap::new();
+    let mut list_links: HashMap<NodeId, (Option<NodeId>, Option<NodeId>)> = HashMap::new();
+    let mut captions: Vec<(Option<NodeId>, Option<NodeId>)> = Vec::new();
+    for page in &doc.pages {
+        collect_ast_refs(&page.nodes, &mut ids, &mut list_links, &mut captions);
+    }
+    for (&lid, &(prev, next)) in &list_links {
+        if let Some(p) = prev {
+            assert_eq!(list_links.get(&p).and_then(|&(_, n)| n), Some(lid));
+        }
+        if let Some(n) = next {
+            assert_eq!(list_links.get(&n).and_then(|&(p, _)| p), Some(lid));
+        }
+    }
+    for (_, target) in captions {
+        if let Some(t) = target {
+            assert!(matches!(ids.get(&t), Some(&"image" | &"line_art")));
+        }
+    }
+}
+
+fn collect_ast_refs(
+    nodes: &[LayoutNode],
+    ids: &mut HashMap<NodeId, &'static str>,
+    list_links: &mut HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    captions: &mut Vec<(Option<NodeId>, Option<NodeId>)>,
+) {
+    for node in nodes {
+        if let Some(id) = node.id() {
+            let kind = match node {
+                LayoutNode::Image(_) => "image",
+                LayoutNode::LineArt(_) => "line_art",
+                LayoutNode::List(_) => "list",
+                LayoutNode::Caption(_) => "caption",
+                _ => "other",
+            };
+            ids.insert(id, kind);
+        }
+        match node {
+            LayoutNode::List(list) => {
+                if let Some(id) = list.id {
+                    list_links.insert(id, (list.previous_list_id, list.next_list_id));
+                }
+                for item in &list.items {
+                    collect_ast_refs(&item.contents, ids, list_links, captions);
+                }
+            }
+            LayoutNode::Caption(Caption {
+                id,
+                linked_content_id,
+                ..
+            }) => captions.push((*id, *linked_content_id)),
+            LayoutNode::HeaderFooter(hf) => {
+                collect_ast_refs(&hf.contents, ids, list_links, captions)
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn f02_sparse_selected_pages_preserve_page_index_and_avoid_panic() {
+    let mut hf_pages = vec![
+        vec![LayoutNode::TextLine(make_text_line(
+            2, "Report", 50.0, 760.0, 150.0, 772.0, 12.0, 760.0,
+        ))],
+        vec![LayoutNode::TextLine(make_text_line(
+            4, "Report", 50.0, 760.0, 150.0, 772.0, 12.0, 760.0,
+        ))],
+    ];
+    header_footer::process_headers_and_footers(
+        &mut hf_pages,
+        &[Some(BBox::new(0.0, 0.0, 600.0, 800.0)); 2],
+    );
+    assert_eq!(hf_pages[0][0].page(), PageIndex::from_zero_based(2));
+    assert_eq!(hf_pages[1][0].page(), PageIndex::from_zero_based(4));
+
+    let page3 = make_raw_page(
+        2,
+        600.0,
+        800.0,
+        vec![
+            make_raw_span("1. First item", 50.0, 700.0, 180.0, 712.0, 12.0, 700.0),
+            make_raw_span("2. Second item", 50.0, 680.0, 190.0, 692.0, 12.0, 680.0),
+        ],
+    );
+    let analyzed = analyze_page(&page3, &LayoutConfig::default());
+    assert_eq!(analyzed.index, PageIndex::from_zero_based(2));
+    assert!(
+        analyzed
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::List(_)))
+    );
+}
+
+#[test]
+fn f03_and_f04_stroke_unknown_bg_and_foreground_occlusion() {
+    let mut stroke_only = make_raw_span("Outline", 50.0, 700.0, 140.0, 716.0, 16.0, 700.0);
+    stroke_only.render_mode = TextRenderMode::Stroke;
+    stroke_only.fill_color = Rgba::WHITE;
+    stroke_only.stroke_color = Some(Rgba::BLACK);
+    stroke_only.paint_order = PaintOrder::new(2);
+
+    let mut white_unknown = make_raw_span("KeepWhite", 50.0, 640.0, 150.0, 652.0, 12.0, 640.0);
+    white_unknown.fill_color = Rgba::WHITE;
+    white_unknown.paint_order = PaintOrder::new(2);
+
+    let mut occluded = make_raw_span("Covered", 50.0, 560.0, 140.0, 572.0, 12.0, 560.0);
+    occluded.paint_order = PaintOrder::new(2);
+
+    let mut white_on_white = make_raw_span("Hidden", 50.0, 480.0, 140.0, 492.0, 12.0, 480.0);
+    white_on_white.fill_color = Rgba::WHITE;
+    white_on_white.paint_order = PaintOrder::new(2);
+
+    let mut page = make_raw_page(
+        0,
+        600.0,
+        800.0,
+        vec![stroke_only, white_unknown, occluded, white_on_white],
+    );
+    let mut cover = make_filled_rect(40.0, 550.0, 200.0, 585.0, Rgba::WHITE);
+    cover.paint_order = PaintOrder::new(5);
+    let mut white_bg = make_filled_rect(40.0, 470.0, 200.0, 505.0, Rgba::WHITE);
+    white_bg.paint_order = PaintOrder::new(1);
+    page.rects.push(cover);
+    page.rects.push(white_bg);
+    page.stats.visible_non_whitespace_chars = 30;
+
+    let filtered = filter::filter_page(&page, &LayoutConfig::default());
+    let texts: Vec<&str> = filtered.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, vec!["Outline", "KeepWhite"]);
+}
+
+#[test]
+fn f05_chinese_section_headings_not_swallowed_into_list() {
+    let bold = |text: &str, x: f32, y: f32, size: f32| {
+        let mut s = make_raw_span(text, x, y, x + 160.0, y + size, size, y);
+        s.is_bold = true;
+        s.font_weight = Some(700);
+        s
+    };
+    let body = |text: &str, x: f32, y: f32| make_raw_span(text, x, y, 505.0, y + 12.0, 12.0, y);
+    let page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            bold("关于风险提示性公告", 120.0, 750.0, 14.0),
+            body("主办券商持续督导发现以下重大事项需要披露。", 114.0, 700.0),
+            bold("一、 定期报告披露基本情况", 90.0, 650.0, 12.0),
+            body(
+                "公司未能按期披露半年度报告，现就相关情况说明如下。",
+                114.0,
+                626.0,
+            ),
+            body("此外公司亦未按期披露后续定期报告内容。", 90.0, 602.0),
+            bold("二、 对公司的影响", 90.0, 555.0, 12.0),
+            body(
+                "根据相关业务规则，信息披露违规将触发自律监管措施。",
+                114.0,
+                531.0,
+            ),
+            body("公司股票仍将维持每周转让一次的交易安排。", 90.0, 507.0),
+            bold("三、 主办券商提示", 90.0, 460.0, 12.0),
+            body(
+                "主办券商将持续督促公司尽快完成报告编制与披露。",
+                114.0,
+                436.0,
+            ),
+            body("特此公告。", 90.0, 412.0),
+        ],
+    );
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let headings: Vec<(u8, String)> = doc.pages[0]
+        .nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Heading(h) => Some((h.level.value(), h.paragraph.text())),
+            _ => None,
+        })
+        .collect();
+    let list_count = doc.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::List(_)))
+        .count();
+    assert_eq!(headings.len(), 4, "{headings:?}");
+    assert_eq!(list_count, 0);
+    assert_eq!(headings[0].0, 1);
+    assert_eq!(headings[1].0, 2);
+}
+
+#[test]
+fn f06_char_weighted_heading_statistics() {
+    let body = Paragraph::from_line(make_text_line(
+        0,
+        &"body text ".repeat(200),
+        50.0,
+        200.0,
+        500.0,
+        212.0,
+        10.0,
+        200.0,
+    ));
+    let mut stats = heading::TextNodeStatistics::default();
+    stats.add_paragraph(&body);
+    for i in 0..20 {
+        let label = Paragraph::from_line(make_text_line(
+            0,
+            &format!("Label {i}"),
+            50.0,
+            300.0,
+            100.0,
+            312.0,
+            12.0,
+            300.0,
+        ));
+        stats.add_paragraph(&label);
+    }
+    assert!(stats.font_size_rarity_boost(12.0) > 0.0);
+}
+
+#[test]
+fn f07_heading_levels_respect_numbering_depth() {
+    let make_h = |text: &str, y: f32| {
+        Heading::from_paragraph(
+            Paragraph::from_line(make_text_line(0, text, 50.0, y, 180.0, y + 12.0, 12.0, y)),
+            HeadingLevel::new(1).unwrap(),
+        )
+    };
+    let mut headings = vec![
+        make_h("1 Introduction", 700.0),
+        make_h("1.1 Background", 650.0),
+        make_h("1.1.1 Scope", 600.0),
+    ];
+    heading::detect_headings_levels_slice(&mut headings);
+    assert_eq!(headings[0].level.value(), 1);
+    assert_eq!(headings[1].level.value(), 2);
+    assert_eq!(headings[2].level.value(), 3);
+
+    let mut zh_headings = vec![make_h("一、总则", 700.0), make_h("（一）适用范围", 650.0)];
+    heading::detect_headings_levels_slice(&mut zh_headings);
+    assert_eq!(zh_headings[0].level.value(), 1);
+    assert_eq!(zh_headings[1].level.value(), 2);
+}
+
+#[test]
+fn f08_stale_and_asymmetric_list_links_are_pruned() {
+    let mut list = ListBlock::new(PageIndex::from_zero_based(0), NumberingStyle::Unordered);
+    list.id = Some(NodeId(123));
+    list.previous_list_id = Some(NodeId(999));
+    list.next_list_id = Some(NodeId(888));
+    list.push_item(ListItem::from_line(make_text_line(
+        0, "- item", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0,
+    )));
+    let mut pages = vec![vec![LayoutNode::List(list)]];
+    layout::assign_document_node_ids(&mut pages);
+    let LayoutNode::List(list) = &pages[0][0] else {
+        panic!("expected list");
+    };
+    assert!(list.previous_list_id.is_none());
+    assert!(list.next_list_id.is_none());
+}
+
+#[test]
+fn f09_vector_rules_and_line_art_figure_captions_survive_pipeline() {
+    let mut rule_page = make_raw_page(0, 600.0, 800.0, vec![]);
+    rule_page
+        .line_arts
+        .push(BBox::new(50.0, 400.0, 550.0, 401.0));
+    rule_page
+        .lines
+        .push(make_horizontal_line(50.0, 550.0, 400.0, 1.0));
+    let analyzed = analyze_page(&rule_page, &LayoutConfig::default());
+    assert!(
+        analyzed
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::LineArt(_)))
+    );
+
+    let mut fig_page = make_raw_page(
+        0,
+        600.0,
+        800.0,
+        vec![make_raw_span(
+            "Figure 1: Architecture diagram",
+            120.0,
+            405.0,
+            320.0,
+            417.0,
+            11.0,
+            405.0,
+        )],
+    );
+    fig_page
+        .line_arts
+        .push(BBox::new(100.0, 425.0, 340.0, 540.0));
+    let doc = analyze_document(&make_raw_document(vec![fig_page]), &LayoutConfig::default());
+    assert_valid_ast_references(&doc);
+    let has_caption = doc.pages[0]
+        .nodes
+        .iter()
+        .any(|n| matches!(n, LayoutNode::Caption(c) if c.linked_content_id.is_some()));
+    assert!(has_caption);
+}
+
+struct AlwaysKeepHyphen;
+
+impl HyphenationPolicy for AlwaysKeepHyphen {
+    fn decide(&self, _left: &str, _right: &str, _first: char, _soft: bool) -> HyphenAction {
+        HyphenAction::KeepHyphen
+    }
+}
+
+#[test]
+fn f10_f11_f12_hyphenation_partial_crop_and_non_adjacent_dedup() {
+    let compound = vec![
+        make_text_line(0, "a cost-", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0),
+        make_text_line(
+            0,
+            "effective method",
+            50.0,
+            685.0,
+            150.0,
+            697.0,
+            12.0,
+            685.0,
+        ),
+    ];
+    assert_eq!(
+        text_utils::join_lines_text(&compound),
+        "a cost-effective method"
+    );
+
+    let broken = vec![
+        make_text_line(0, "the re-", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0),
+        make_text_line(0, "search project", 50.0, 685.0, 150.0, 697.0, 12.0, 685.0),
+    ];
+    assert_eq!(text_utils::join_lines_text(&broken), "the research project");
+    assert_eq!(
+        text_utils::join_lines_text_with_policy(&broken, &AlwaysKeepHyphen),
+        "the re-search project"
+    );
+
+    let mut span = make_raw_span("HIDDENvisible", 0.0, 700.0, 130.0, 712.0, 12.0, 700.0);
+    span.symbol_ends = (0..=13).map(|i| i as f32 * 10.0).collect();
+    let mut page = make_raw_page(0, 600.0, 800.0, vec![span]);
+    page.crop_box = Some(BBox::new(60.0, 0.0, 650.0, 800.0));
+    assert_eq!(page.effective_box(), BBox::new(60.0, 0.0, 600.0, 800.0));
+    let filtered = filter::filter_page(&page, &LayoutConfig::default());
+    let joined: String = filtered.spans.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(joined, "visible");
+
+    let mut dup = vec![
+        make_styled_span("Text", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0),
+        make_styled_span("Text", 50.0, 400.0, 100.0, 412.0, 12.0, 400.0),
+        make_styled_span("Text", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0),
+    ];
+    filter::remove_same_spans(&mut dup);
+    assert_eq!(dup.len(), 2);
+    let ys: HashSet<i32> = dup.iter().map(|s| s.bbox.bottom.0.round() as i32).collect();
+    assert_eq!(ys, HashSet::from([400, 700]));
+}
+
+#[cfg(feature = "pdfium")]
+#[test]
+fn f01_pdfium_effective_font_size_handles_ctm_and_tm_scaling() {
+    let mut pdf = PdfBuilder::new();
+    pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .raw_op("q 0.05 0 0 0.05 0 0 cm BT /F1 221 Tf 1 0 0 1 1000 14000 Tm (Scaled down line one) Tj 1 0 0 1 1000 13600 Tm (Scaled down line two) Tj ET Q")
+            .raw_op("q BT /F1 1 Tf 10 0 0 10 50 600 Tm (Scaled up line) Tj ET Q"),
+    );
+    let raw = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
+    let down = raw.pages[0]
+        .texts
+        .iter()
+        .find(|s| s.text.contains("Scaled down line one"))
+        .unwrap();
+    assert!((down.raw_font_size.0 - 221.0).abs() < 0.5);
+    assert!(
+        (down.font_size.0 - 11.05).abs() < 0.2,
+        "got {}",
+        down.font_size.0
+    );
+
+    let up = raw.pages[0]
+        .texts
+        .iter()
+        .find(|s| s.text.contains("Scaled up line"))
+        .unwrap();
+    assert!((up.raw_font_size.0 - 1.0).abs() < 0.05);
+    assert!(
+        (up.font_size.0 - 10.0).abs() < 0.2,
+        "got {}",
+        up.font_size.0
+    );
+
+    let filtered = filter::filter_page(&raw.pages[0], &LayoutConfig::default());
+    let lines = layout::line::build_page_lines(filtered, &LayoutConfig::default());
+    assert!(
+        lines.len() >= 3,
+        "expected 3 distinct lines, got {}",
+        lines.len()
+    );
+}
+
+#[cfg(feature = "pdfium")]
+#[test]
+fn f02_f03_f04_f05_pdfium_end_to_end_regressions() {
+    let mut sel_pdf = PdfBuilder::new();
+    sel_pdf.add_page(PageSpec::new(600.0, 800.0).text("F1", 12.0, 50.0, 700.0, "Cover"));
+    sel_pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .text("F1", 12.0, 50.0, 700.0, "1. First selected")
+            .text("F1", 12.0, 50.0, 680.0, "2. Second selected"),
+    );
+    let raw_sel = PdfiumExtractor
+        .extract_bytes(&sel_pdf.build(), Some(&[PageIndex::from_zero_based(1)]))
+        .unwrap();
+    let doc_sel = analyze_document(&raw_sel, &LayoutConfig::default());
+    assert_eq!(doc_sel.pages[0].index, PageIndex::from_zero_based(1));
+    assert!(
+        doc_sel.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::List(_)))
+    );
+    assert_valid_ast_references(&doc_sel);
+
+    let mut vis_pdf = PdfBuilder::new();
+    vis_pdf.add_page(
+        PageSpec::new(600.0, 800.0)
+            .raw_op("1 g 0 0 600 800 re f 0 0 1 rg 40 680 m 40 675 45 670 50 670 c 200 670 l 205 670 210 675 210 680 c 210 720 l 210 725 205 730 200 730 c 50 730 l 45 730 40 725 40 720 c h f 1 g")
+            .text("F1", 12.0, 60.0, 700.0, "White pill label")
+            .raw_op("q 1 g 0 G 0.4 w BT /F1 18 Tf 1 Tr 1 0 0 1 50 620 Tm (Stroke outline) Tj ET Q")
+            .raw_op("q 0 g 0 G 0.3 w BT /F1 12 Tf 2 Tr 1 0 0 1 50 560 Tm (Faux bold heading) Tj ET Q")
+            .raw_op("0 g")
+            .text("F1", 12.0, 50.0, 500.0, "Covered secret")
+            .raw_op("1 g 40 490 200 30 re f"),
+    );
+    let raw_vis = PdfiumExtractor
+        .extract_bytes(&vis_pdf.build(), None)
+        .unwrap();
+    assert!(
+        raw_vis.pages[0]
+            .texts
+            .iter()
+            .any(|s| s.text.contains("Faux bold")
+                && s.is_bold
+                && s.effective_font_weight() >= 700.0)
+    );
+    let doc_vis = analyze_document(&raw_vis, &LayoutConfig::default());
+    let text = collect_page_text(&doc_vis.pages[0].nodes);
+    assert!(text.contains("White pill label"), "{text}");
+    assert!(text.contains("Stroke outline"), "{text}");
+    assert!(text.contains("Faux bold heading"), "{text}");
+    assert!(!text.contains("Covered secret"), "{text}");
+}
