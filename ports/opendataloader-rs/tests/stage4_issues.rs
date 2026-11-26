@@ -110,10 +110,7 @@ fn issue336_undersegmented_table_splits_to_twelve_rows_in_ast_md_and_html() {
     assert_eq!(tbl.cell_at(7, 4).unwrap().text(), "R8 C5");
 
     let md = render_gfm_table(tbl);
-    let md_rows: Vec<&str> = md
-        .lines()
-        .filter(|line| line.starts_with("|R"))
-        .collect();
+    let md_rows: Vec<&str> = md.lines().filter(|line| line.starts_with("|R")).collect();
     assert_eq!(md_rows.len(), text_rows);
     assert_eq!(md_rows[4], "|R5 C1|R5 C2|R5 C3|R5 C4|R5 C5|");
 
@@ -260,17 +257,37 @@ fn issue906_numbered_table_rows_core_scenarios() {
     let nums: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
     let mut legend = Vec::new();
     for (i, name) in I906_NAMES.iter().enumerate().take(10) {
-        legend.push(LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, true, name));
+        legend.push(LineItem::new(
+            I906_NAME_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            name,
+        ));
     }
     for (i, desc) in I906_DESCS.iter().enumerate().take(10) {
-        legend.push(LineItem::new(I906_DESC_X, I906_TOP - i as f32 * I906_ROW_DIST, false, desc));
+        legend.push(LineItem::new(
+            I906_DESC_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            desc,
+        ));
     }
     for (i, num) in nums.iter().enumerate().take(10) {
-        legend.push(LineItem::centered(I906_NUM_CENTER, I906_TOP - i as f32 * I906_ROW_DIST, true, num, I906_SIZE));
+        legend.push(LineItem::centered(
+            I906_NUM_CENTER,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            num,
+            I906_SIZE,
+        ));
     }
     assert_i906_rows(&build_i906_nodes(&legend, true), 10);
 
-    let rows_y = [I906_TOP, I906_TOP - I906_ROW_DIST, I906_TOP - 2.0 * I906_ROW_DIST - I906_LINE_DIST];
+    let rows_y = [
+        I906_TOP,
+        I906_TOP - I906_ROW_DIST,
+        I906_TOP - 2.0 * I906_ROW_DIST - I906_LINE_DIST,
+    ];
     let mut wrapped = Vec::new();
     for (&y, &name) in rows_y.iter().zip(I906_NAMES.iter()) {
         wrapped.push(LineItem::new(I906_NAME_X, y, true, name));
@@ -297,13 +314,29 @@ fn issue906_numbered_table_rows_core_scenarios() {
 
     let mut bottom_up = Vec::new();
     for (i, &desc) in I906_DESCS.iter().enumerate().take(3).rev() {
-        bottom_up.push(LineItem::new(I906_DESC_X, I906_TOP - i as f32 * I906_ROW_DIST, false, desc));
+        bottom_up.push(LineItem::new(
+            I906_DESC_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            desc,
+        ));
     }
     for (i, &name) in I906_NAMES.iter().enumerate().take(3).rev() {
-        bottom_up.push(LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, true, name));
+        bottom_up.push(LineItem::new(
+            I906_NAME_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            name,
+        ));
     }
     for (i, num) in nums.iter().enumerate().take(3).rev() {
-        bottom_up.push(LineItem::centered(I906_NUM_CENTER, I906_TOP - i as f32 * I906_ROW_DIST, true, num, I906_SIZE));
+        bottom_up.push(LineItem::centered(
+            I906_NUM_CENTER,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            num,
+            I906_SIZE,
+        ));
     }
     assert_i906_rows(&build_i906_nodes(&bottom_up, false), 3);
 
@@ -325,7 +358,13 @@ fn issue906_numbered_table_rows_core_scenarios() {
         let y = I906_TOP - i as f32 * 3.0 * I906_ROW_DIST;
         small_desc.push(LineItem::sized(I906_DESC_X, y, false, desc, 6.0));
         if i < 2 {
-            small_desc.push(LineItem::sized(I906_DESC_X, y - 7.0, false, "Then wait for the sound.", 6.0));
+            small_desc.push(LineItem::sized(
+                I906_DESC_X,
+                y - 7.0,
+                false,
+                "Then wait for the sound.",
+                6.0,
+            ));
         }
     }
     for (i, num) in nums.iter().enumerate().take(3) {
@@ -344,42 +383,81 @@ fn issue906_numbered_table_rows_core_scenarios() {
 #[test]
 fn issue906_numbered_table_rows_guards() {
     let nums = ["1", "2", "3"];
-    let mut with_header = vec![LineItem::new(I906_DESC_X, I906_TOP + I906_ROW_DIST, true, "What it does")];
+    let mut with_header = vec![LineItem::new(
+        I906_DESC_X,
+        I906_TOP + I906_ROW_DIST,
+        true,
+        "What it does",
+    )];
     for (i, &name) in I906_NAMES.iter().enumerate().take(3) {
-        with_header.push(LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, true, name));
+        with_header.push(LineItem::new(
+            I906_NAME_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            name,
+        ));
     }
     for (i, &desc) in I906_DESCS.iter().enumerate().take(3) {
-        with_header.push(LineItem::new(I906_DESC_X, I906_TOP - i as f32 * I906_ROW_DIST, false, desc));
+        with_header.push(LineItem::new(
+            I906_DESC_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            desc,
+        ));
     }
     for (i, &num) in nums.iter().enumerate() {
-        with_header.push(LineItem::centered(I906_NUM_CENTER, I906_TOP - i as f32 * I906_ROW_DIST, true, num, I906_SIZE));
+        with_header.push(LineItem::centered(
+            I906_NUM_CENTER,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            num,
+            I906_SIZE,
+        ));
     }
     let mut hc = Vec::new();
     collect_leaf_contents(&build_i906_nodes(&with_header, true), &mut hc);
     for i in 0..3 {
         let elem = hc.iter().find(|c| c.contains(I906_NAMES[i])).unwrap();
         assert!(
-            !elem.starts_with(&format!("{} {}", i + 1, I906_NAMES[i])) || elem.contains(I906_DESCS[i]),
+            !elem.starts_with(&format!("{} {}", i + 1, I906_NAMES[i]))
+                || elem.contains(I906_DESCS[i]),
             "{hc:?}"
         );
     }
 
     let mut cell_two_cols = Vec::new();
     for (i, &name) in I906_NAMES.iter().enumerate().take(3).rev() {
-        cell_two_cols.push(LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, true, name));
+        cell_two_cols.push(LineItem::new(
+            I906_NAME_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            name,
+        ));
     }
     for (i, &desc) in I906_DESCS.iter().enumerate().take(3) {
-        cell_two_cols.push(LineItem::new(I906_DESC_X, I906_TOP - i as f32 * I906_ROW_DIST, false, desc));
+        cell_two_cols.push(LineItem::new(
+            I906_DESC_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            desc,
+        ));
     }
     for (i, &num) in nums.iter().enumerate() {
-        cell_two_cols.push(LineItem::centered(I906_NUM_CENTER, I906_TOP - i as f32 * I906_ROW_DIST, true, num, I906_SIZE));
+        cell_two_cols.push(LineItem::centered(
+            I906_NUM_CENTER,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            true,
+            num,
+            I906_SIZE,
+        ));
     }
     let mut c2 = Vec::new();
     collect_leaf_contents(&build_i906_nodes(&cell_two_cols, true), &mut c2);
     for i in 0..3 {
         let elem = c2.iter().find(|c| c.contains(I906_NAMES[i])).unwrap();
         assert!(
-            !elem.starts_with(&format!("{} {}", i + 1, I906_NAMES[i])) || elem.contains(I906_DESCS[i]),
+            !elem.starts_with(&format!("{} {}", i + 1, I906_NAMES[i]))
+                || elem.contains(I906_DESCS[i]),
             "{c2:?}"
         );
     }
@@ -391,7 +469,12 @@ fn issue906_numbered_table_rows_guards() {
     ];
     let mut two_col = Vec::new();
     for (i, &item) in left_items.iter().enumerate() {
-        two_col.push(LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, false, item));
+        two_col.push(LineItem::new(
+            I906_NAME_X,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            item,
+        ));
     }
     for i in -2..5_i32 {
         two_col.push(LineItem::new(
@@ -402,7 +485,13 @@ fn issue906_numbered_table_rows_guards() {
         ));
     }
     for (i, &num) in nums.iter().enumerate() {
-        two_col.push(LineItem::centered(I906_NUM_CENTER, I906_TOP - i as f32 * I906_ROW_DIST, false, num, I906_SIZE));
+        two_col.push(LineItem::centered(
+            I906_NUM_CENTER,
+            I906_TOP - i as f32 * I906_ROW_DIST,
+            false,
+            num,
+            I906_SIZE,
+        ));
     }
     let mut tc = Vec::new();
     collect_leaf_contents(&build_i906_nodes(&two_col, true), &mut tc);
@@ -419,7 +508,14 @@ fn issue906_numbered_table_rows_guards() {
     let num_list: Vec<LineItem<'_>> = list_items
         .iter()
         .enumerate()
-        .map(|(i, text)| LineItem::new(I906_NAME_X, I906_TOP - i as f32 * I906_ROW_DIST, false, text))
+        .map(|(i, text)| {
+            LineItem::new(
+                I906_NAME_X,
+                I906_TOP - i as f32 * I906_ROW_DIST,
+                false,
+                text,
+            )
+        })
         .collect();
     let list_nodes = build_i906_nodes(&num_list, true);
     let single_list = list_nodes
@@ -475,7 +571,13 @@ fn make_i936_row_lines<'a>(rows: &[I936Row<'a>], order: I936Order) -> Vec<(f32, 
             .lines
             .iter()
             .enumerate()
-            .map(|(i, &t)| (I936_TEXT_X, y + I936_FIRST_RISE - i as f32 * I936_LINE_DIST, t))
+            .map(|(i, &t)| {
+                (
+                    I936_TEXT_X,
+                    y + I936_FIRST_RISE - i as f32 * I936_LINE_DIST,
+                    t,
+                )
+            })
             .collect();
         match order {
             I936Order::RightToLeft => {
@@ -544,11 +646,31 @@ fn assert_i936_cells_keep_lines(nodes: &[LayoutNode], rows: &[I936Row<'_>]) {
 #[test]
 fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
     let rows = [
-        I936Row { number: "1", result: "Accepted", lines: &["Approve the plan of", "Pat Doe"] },
-        I936Row { number: "2", result: "Rejected", lines: &["Approve the budget"] },
-        I936Row { number: "3", result: "Deferred", lines: &["Ratify the auditor for", "the next year"] },
-        I936Row { number: "4", result: "Withdrawn", lines: &["Elect the members"] },
-        I936Row { number: "5", result: "Accepted in full", lines: &["Amend the rules of", "the committee"] },
+        I936Row {
+            number: "1",
+            result: "Accepted",
+            lines: &["Approve the plan of", "Pat Doe"],
+        },
+        I936Row {
+            number: "2",
+            result: "Rejected",
+            lines: &["Approve the budget"],
+        },
+        I936Row {
+            number: "3",
+            result: "Deferred",
+            lines: &["Ratify the auditor for", "the next year"],
+        },
+        I936Row {
+            number: "4",
+            result: "Withdrawn",
+            lines: &["Elect the members"],
+        },
+        I936Row {
+            number: "5",
+            result: "Accepted in full",
+            lines: &["Amend the rules of", "the committee"],
+        },
     ];
     for order in [
         I936Order::RightToLeft,
@@ -560,9 +682,21 @@ fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
     }
 
     let three_lines = [
-        I936Row { number: "1", result: "Accepted", lines: &["Approve the plan of", "Pat Doe and of", "Sam Roe"] },
-        I936Row { number: "2", result: "Rejected", lines: &["Approve the budget"] },
-        I936Row { number: "3", result: "Deferred", lines: &["Elect the members"] },
+        I936Row {
+            number: "1",
+            result: "Accepted",
+            lines: &["Approve the plan of", "Pat Doe and of", "Sam Roe"],
+        },
+        I936Row {
+            number: "2",
+            result: "Rejected",
+            lines: &["Approve the budget"],
+        },
+        I936Row {
+            number: "3",
+            result: "Deferred",
+            lines: &["Elect the members"],
+        },
     ];
     assert_i936_cells_keep_lines(
         &build_i936_nodes(&make_i936_row_lines(&three_lines, I936Order::RightToLeft)),
@@ -577,7 +711,11 @@ fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
         (I936_RES_X, y0, "Accepted"),
         (I936_NUM_X, y0 - I936_LINE_DIST, "number"),
         (I936_NUM_X, y0 - 2.0 * I936_LINE_DIST, "one"),
-        (I936_TEXT_X, y0 + I936_FIRST_RISE - I936_LINE_DIST, "Pat Doe"),
+        (
+            I936_TEXT_X,
+            y0 + I936_FIRST_RISE - I936_LINE_DIST,
+            "Pat Doe",
+        ),
         (I936_NUM_X, y1, "Next"),
         (I936_TEXT_X, y1 + I936_FIRST_RISE, "Approve the budget"),
         (I936_RES_X, y1, "Rejected"),
@@ -585,10 +723,20 @@ fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
     let mut c_two = Vec::new();
     collect_leaf_contents(&two_wrapped, &mut c_two);
     let t_two = c_two.join("\n");
-    assert!(c_two.iter().any(|c| c.contains("Item number one")), "{t_two}");
-    assert!(c_two.iter().any(|c| c.contains("Approve the plan of Pat Doe")), "{t_two}");
+    assert!(
+        c_two.iter().any(|c| c.contains("Item number one")),
+        "{t_two}"
+    );
+    assert!(
+        c_two
+            .iter()
+            .any(|c| c.contains("Approve the plan of Pat Doe")),
+        "{t_two}"
+    );
     let res = t_two.find("Accepted").unwrap();
-    assert!(res > t_two.find("Pat Doe").unwrap() && res < t_two.find("Approve the budget").unwrap());
+    assert!(
+        res > t_two.find("Pat Doe").unwrap() && res < t_two.find("Approve the budget").unwrap()
+    );
 
     let y1_long = y0 - 3.0 * I936_LINE_DIST - I936_LAST_TO_NEXT;
     let longer_wrapped = build_i936_nodes(&[
@@ -598,7 +746,11 @@ fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
         (I936_NUM_X, y0 - I936_LINE_DIST, "one"),
         (I936_NUM_X, y0 - 2.0 * I936_LINE_DIST, "of"),
         (I936_NUM_X, y0 - 3.0 * I936_LINE_DIST, "four"),
-        (I936_TEXT_X, y0 + I936_FIRST_RISE - I936_LINE_DIST, "Pat Doe"),
+        (
+            I936_TEXT_X,
+            y0 + I936_FIRST_RISE - I936_LINE_DIST,
+            "Pat Doe",
+        ),
         (I936_NUM_X, y1_long, "Next"),
         (I936_TEXT_X, y1_long + I936_FIRST_RISE, "Approve the budget"),
         (I936_RES_X, y1_long, "Rejected"),
@@ -606,9 +758,17 @@ fn issue936_wrapped_cell_column_word_orders_and_multiline_cases() {
     let mut c_long = Vec::new();
     collect_leaf_contents(&longer_wrapped, &mut c_long);
     let t_long = c_long.join("\n");
-    assert!(c_long.iter().any(|c| c.contains("Approve the plan of Pat Doe")), "{t_long}");
+    assert!(
+        c_long
+            .iter()
+            .any(|c| c.contains("Approve the plan of Pat Doe")),
+        "{t_long}"
+    );
     let res_long = t_long.find("Accepted").unwrap();
-    assert!(res_long > t_long.find("Pat Doe").unwrap() && res_long < t_long.find("Approve the budget").unwrap());
+    assert!(
+        res_long > t_long.find("Pat Doe").unwrap()
+            && res_long < t_long.find("Approve the budget").unwrap()
+    );
 }
 
 #[test]
@@ -632,9 +792,21 @@ fn issue936_wrapped_cell_guards() {
     assert!(second > first && wrt.find("Approve the budget").unwrap() > second);
 
     let no_wrap = [
-        I936Row { number: "1", result: "Accepted", lines: &["Approve the plan"] },
-        I936Row { number: "2", result: "Rejected", lines: &["Approve the budget"] },
-        I936Row { number: "3", result: "Deferred", lines: &["Elect the members"] },
+        I936Row {
+            number: "1",
+            result: "Accepted",
+            lines: &["Approve the plan"],
+        },
+        I936Row {
+            number: "2",
+            result: "Rejected",
+            lines: &["Approve the budget"],
+        },
+        I936Row {
+            number: "3",
+            result: "Deferred",
+            lines: &["Elect the members"],
+        },
     ];
     for order in [
         I936Order::RightToLeft,
@@ -642,17 +814,27 @@ fn issue936_wrapped_cell_guards() {
         I936Order::LeftToRight,
     ] {
         let mut contents = Vec::new();
-        collect_leaf_contents(&build_i936_nodes(&make_i936_row_lines(&no_wrap, order)), &mut contents);
+        collect_leaf_contents(
+            &build_i936_nodes(&make_i936_row_lines(&no_wrap, order)),
+            &mut contents,
+        );
         for row in &no_wrap {
             let expected = format!("{} {} {}", row.number, row.lines[0], row.result);
-            assert!(contents.contains(&expected), "missing {expected:?} in {contents:?}");
+            assert!(
+                contents.contains(&expected),
+                "missing {expected:?} in {contents:?}"
+            );
         }
     }
 
     let form_row = build_i936_nodes(&[
         (I936_TEXT_X, I936_TOP, "Name: Pat Doe"),
         (I936_RES_X, I936_TOP, "Date: 01/02/2025"),
-        (I936_TEXT_X, I936_TOP - I936_LINE_DIST, "Address: 1 Main Street"),
+        (
+            I936_TEXT_X,
+            I936_TOP - I936_LINE_DIST,
+            "Address: 1 Main Street",
+        ),
     ]);
     let mut fc = Vec::new();
     collect_leaf_contents(&form_row, &mut fc);
@@ -681,7 +863,13 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
         .stroked_line(60.0, 520.0, 360.0, 520.0, 0.8, false)
         .stroked_line(60.0, 520.0, 60.0, 560.0, 0.8, false)
         .stroked_line(360.0, 520.0, 360.0, 560.0, 0.8, false)
-        .text("F1", 10.0, 75.0, 536.0, "Boxed callout quote stays a paragraph.");
+        .text(
+            "F1",
+            10.0,
+            75.0,
+            536.0,
+            "Boxed callout quote stays a paragraph.",
+        );
 
     let mut pdf1 = PdfBuilder::new();
     pdf1.add_page(three_line);
@@ -693,7 +881,9 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
     assert_eq!(tables1[0].col_count(), 3);
     assert!(tables1[0].rows[0].is_header_row);
     assert_eq!(tables1[0].cell_at(2, 2).unwrap().text(), "19.5");
-    assert!(nodes1.iter().any(|n| matches!(n, LayoutNode::Paragraph(p) if p.text().contains("Boxed callout quote"))));
+    assert!(nodes1.iter().any(
+        |n| matches!(n, LayoutNode::Paragraph(p) if p.text().contains("Boxed callout quote"))
+    ));
 
     let draw_2col_table = |mut spec: PageSpec, rows: &[(&str, &str)]| {
         let top = 700.0_f32;
@@ -709,7 +899,9 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
         for (r, &(c0, c1)) in rows.iter().enumerate() {
             let y = top - r as f32 * row_h - 16.0;
             let font = if r == 0 { "F2" } else { "F1" };
-            spec = spec.text(font, 10.0, 70.0, y, c0).text(font, 10.0, 220.0, y, c1);
+            spec = spec
+                .text(font, 10.0, 70.0, y, c0)
+                .text(font, 10.0, 220.0, y, c1);
         }
         spec
     };
@@ -737,4 +929,68 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
     assert_eq!(tables2[0].row_count(), 5);
     assert_eq!(tables2[0].cell_at(4, 0).unwrap().text(), "A4");
     assert_eq!(tables2[0].text().matches("Code").count(), 1);
+}
+
+#[test]
+fn review_two_table_chains_across_three_pages_pdf_keeps_geometry_and_does_not_panic() {
+    let draw_grid = |mut spec: PageSpec, x: f32, y: f32, width: f32, label: &str| {
+        for r in 0..=2 {
+            let yy = y - r as f32 * 25.0;
+            spec = spec.stroked_line(x, yy, x + width, yy, 0.5, false);
+        }
+        for c in 0..=2 {
+            let xx = x + c as f32 * width / 2.0;
+            spec = spec.stroked_line(xx, y, xx, y - 50.0, 0.5, false);
+        }
+        for r in 0..2 {
+            for c in 0..2 {
+                spec = spec.text(
+                    "F1",
+                    10.0,
+                    x + 5.0 + c as f32 * width / 2.0,
+                    y - 18.0 - r as f32 * 25.0,
+                    &format!("{label}{r}{c}"),
+                );
+            }
+        }
+        spec
+    };
+    let mut pdf = PdfBuilder::new();
+    pdf.add_page(draw_grid(
+        PageSpec::new(600.0, 800.0),
+        50.0,
+        180.0,
+        200.0,
+        "A",
+    ));
+    let p2 = draw_grid(PageSpec::new(600.0, 800.0), 50.0, 720.0, 200.0, "A").text(
+        "F1",
+        12.0,
+        50.0,
+        450.0,
+        "New section",
+    );
+    pdf.add_page(draw_grid(p2, 50.0, 180.0, 300.0, "B"));
+    pdf.add_page(draw_grid(
+        PageSpec::new(600.0, 800.0),
+        50.0,
+        720.0,
+        300.0,
+        "B",
+    ));
+
+    let bytes = pdf.build();
+    let raw = PdfiumExtractor.extract_bytes(&bytes, None).unwrap();
+    let doc = analyze_document(&raw, &LayoutConfig::default());
+    assert_eq!(doc.pages.len(), 3);
+    let mut tables = Vec::new();
+    for page in &doc.pages {
+        collect_tables(&page.nodes, &mut tables);
+    }
+    assert_eq!(tables.len(), 2);
+    for tbl in tables {
+        assert!(tbl.verify_topology());
+        assert_eq!(tbl.y_coords.len(), tbl.row_count() + 1);
+        let _ = tbl.row_bottom(tbl.row_count() - 1);
+    }
 }

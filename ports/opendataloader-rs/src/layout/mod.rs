@@ -328,7 +328,12 @@ fn prune_invalid_references(
                     list_links,
                 );
                 for item in &mut list.items {
-                    prune_invalid_references(&mut item.contents, list_links, table_links, visual_ids);
+                    prune_invalid_references(
+                        &mut item.contents,
+                        list_links,
+                        table_links,
+                        visual_ids,
+                    );
                 }
             }
             LayoutNode::Table(table) => {
@@ -339,7 +344,12 @@ fn prune_invalid_references(
                     table_links,
                 );
                 for cell in &mut table.cells {
-                    prune_invalid_references(&mut cell.contents, list_links, table_links, visual_ids);
+                    prune_invalid_references(
+                        &mut cell.contents,
+                        list_links,
+                        table_links,
+                        visual_ids,
+                    );
                 }
             }
             LayoutNode::Caption(caption) => {

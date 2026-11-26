@@ -525,11 +525,19 @@ fn zh05_borderless_directory_and_weak_rule_holdings_table() {
             };
             hold_spans.push(span);
         }
-        hold_lines.push(make_horizontal_line(50.0, 500.0, 696.0 - r as f32 * 22.0, 0.5));
+        hold_lines.push(make_horizontal_line(
+            50.0,
+            500.0,
+            696.0 - r as f32 * 22.0,
+            0.5,
+        ));
     }
     let mut hold_page = make_raw_page(0, 595.0, 842.0, hold_spans);
     hold_page.lines = hold_lines;
-    let hold_doc = analyze_document(&make_raw_document(vec![hold_page]), &LayoutConfig::default());
+    let hold_doc = analyze_document(
+        &make_raw_document(vec![hold_page]),
+        &LayoutConfig::default(),
+    );
     let hold_tables = find_tables(&hold_doc.pages[0].nodes);
     assert_eq!(hold_tables.len(), 1);
     assert_eq!(hold_tables[0].row_count(), 4);
@@ -546,7 +554,15 @@ fn zh06_chinese_table_caption_and_dual_group_numeric_cells() {
         595.0,
         842.0,
         vec![
-            make_bold_raw_span("表 3 主要财务数据（单位：万元）", 150.0, 728.0, 350.0, 739.0, 10.5, 728.0),
+            make_bold_raw_span(
+                "表 3 主要财务数据（单位：万元）",
+                150.0,
+                728.0,
+                350.0,
+                739.0,
+                10.5,
+                728.0,
+            ),
             make_bold_raw_span("指标", 70.0, 702.0, 110.0, 712.0, 10.0, 702.0),
             make_bold_raw_span("本期金额", 185.0, 702.0, 240.0, 712.0, 10.0, 702.0),
             make_bold_raw_span("同比变动", 315.0, 702.0, 370.0, 712.0, 10.0, 702.0),
@@ -629,7 +645,15 @@ fn zh08_chinese_cross_page_continuation_table_deduplicates_header() {
     let build_zh_table_page = |p: u32, caption_text: &str, rows: &[(&str, &str)]| {
         let mut spans = vec![
             make_raw_span("年度财务报告", 250.0, 795.0, 340.0, 805.0, 9.0, 795.0),
-            make_raw_span(&format!("第 {} 页", p + 1), 275.0, 40.0, 320.0, 50.0, 9.0, 40.0),
+            make_raw_span(
+                &format!("第 {} 页", p + 1),
+                275.0,
+                40.0,
+                320.0,
+                50.0,
+                9.0,
+                40.0,
+            ),
             make_bold_raw_span(caption_text, 160.0, 730.0, 300.0, 741.0, 10.5, 730.0),
         ];
         let top = 716.0_f32;
@@ -637,7 +661,12 @@ fn zh08_chinese_cross_page_continuation_table_deduplicates_header() {
         let bot = top - rows.len() as f32 * row_h;
         let mut lines = Vec::new();
         for r in 0..=rows.len() {
-            lines.push(make_horizontal_line(60.0, 380.0, top - r as f32 * row_h, 0.8));
+            lines.push(make_horizontal_line(
+                60.0,
+                380.0,
+                top - r as f32 * row_h,
+                0.8,
+            ));
         }
         for x in [60.0, 220.0, 380.0] {
             lines.push(make_vertical_line(x, bot, top, 0.8));
@@ -660,7 +689,11 @@ fn zh08_chinese_cross_page_continuation_table_deduplicates_header() {
     let p1 = build_zh_table_page(
         0,
         "表 4 季度经营明细",
-        &[("科目", "金额"), ("主营业务收入", "1,200"), ("其他业务收入", "320")],
+        &[
+            ("科目", "金额"),
+            ("主营业务收入", "1,200"),
+            ("其他业务收入", "320"),
+        ],
     );
     let p2 = build_zh_table_page(
         1,
@@ -671,7 +704,10 @@ fn zh08_chinese_cross_page_continuation_table_deduplicates_header() {
     let tables_p0 = find_tables(&doc.pages[0].nodes);
     let tables_p1 = find_tables(&doc.pages[1].nodes);
     assert_eq!(tables_p0.len(), 1);
-    assert!(tables_p1.is_empty(), "continuation table should merge into page 0");
+    assert!(
+        tables_p1.is_empty(),
+        "continuation table should merge into page 0"
+    );
     let merged = tables_p0[0];
     assert_eq!(merged.page, PageIndex::from_zero_based(0));
     assert_eq!(merged.end_page, PageIndex::from_zero_based(1));
@@ -691,10 +727,34 @@ fn zh09_chinese_multiline_notes_inside_table_cells_preserved() {
             make_bold_raw_span("条款", 70.0, 702.0, 120.0, 712.0, 10.0, 702.0),
             make_bold_raw_span("详细说明", 180.0, 702.0, 260.0, 712.0, 10.0, 702.0),
             make_raw_span("第一条", 70.0, 668.0, 115.0, 678.0, 10.0, 668.0),
-            make_raw_span("本条款适用于年度预算执行情况汇报，", 180.0, 672.0, 380.0, 682.0, 10.0, 672.0),
-            make_raw_span("需附带明细科目说明与复核签字。", 180.0, 656.0, 360.0, 666.0, 10.0, 656.0),
+            make_raw_span(
+                "本条款适用于年度预算执行情况汇报，",
+                180.0,
+                672.0,
+                380.0,
+                682.0,
+                10.0,
+                672.0,
+            ),
+            make_raw_span(
+                "需附带明细科目说明与复核签字。",
+                180.0,
+                656.0,
+                360.0,
+                666.0,
+                10.0,
+                656.0,
+            ),
             make_raw_span("第二条", 70.0, 622.0, 115.0, 632.0, 10.0, 622.0),
-            make_raw_span("跨期调整事项应在季度末完成确认。", 180.0, 622.0, 380.0, 632.0, 10.0, 622.0),
+            make_raw_span(
+                "跨期调整事项应在季度末完成确认。",
+                180.0,
+                622.0,
+                380.0,
+                632.0,
+                10.0,
+                622.0,
+            ),
         ],
     );
     page.lines = vec![

@@ -407,6 +407,34 @@ pub fn extract_page_tables(
     used_lines: &mut [bool],
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
+    let mut collection = build_table_collection(filtered, used_lines, config);
+    if collection.is_empty() {
+        return Vec::new();
+    }
+    let items = pack_filtered_items(filtered);
+    let ctx = bordered::TableProcessContext {
+        page: filtered.page,
+        rects: &filtered.rects,
+        links: &filtered.links,
+        config,
+        demote_one_cell: true,
+    };
+    let output = bordered::process_table_borders(items, &mut collection, &ctx);
+    for idx in output.consumed_line_indices {
+        if let Some(slot) = used_lines.get_mut(idx) {
+            *slot = true;
+        }
+    }
+    mark_table_interior_lines(&output.emitted_nodes, &filtered.lines, used_lines);
+    unpack_remaining_items(output.remaining_items, filtered);
+    output.emitted_nodes
+}
+
+fn build_table_collection(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    config: &LayoutConfig,
+) -> TableBordersCollection {
     let grid_result = grid::detect_page_grids(
         filtered.page,
         filtered.page_box,
@@ -435,13 +463,7 @@ pub fn extract_page_tables(
         used_lines,
         &collection,
     );
-    for item in ruled {
-        collection.push_non_overlapping_entry(TableBorderEntry {
-            table: item.table,
-            double_rule_ys: item.double_rule_ys,
-            used_line_indices: item.used_line_indices,
-        });
-    }
+    push_cluster_tables(&mut collection, ruled);
     if config.table_method == TableMethod::Cluster {
         let clustered = cluster::detect_cluster_tables_with_rects(
             filtered.page,
@@ -450,34 +472,22 @@ pub fn extract_page_tables(
             &filtered.rects,
             &collection,
         );
-        for item in clustered {
-            collection.push_non_overlapping_entry(TableBorderEntry {
-                table: item.table,
-                double_rule_ys: item.double_rule_ys,
-                used_line_indices: item.used_line_indices,
-            });
-        }
+        push_cluster_tables(&mut collection, clustered);
     }
-    if collection.is_empty() {
-        return Vec::new();
+    collection
+}
+
+fn push_cluster_tables(
+    collection: &mut TableBordersCollection,
+    items: Vec<cluster::DetectedClusterTable>,
+) {
+    for item in items {
+        collection.push_non_overlapping_entry(TableBorderEntry {
+            table: item.table,
+            double_rule_ys: item.double_rule_ys,
+            used_line_indices: item.used_line_indices,
+        });
     }
-    let items = pack_filtered_items(filtered);
-    let ctx = bordered::TableProcessContext {
-        page: filtered.page,
-        rects: &filtered.rects,
-        links: &filtered.links,
-        config,
-        demote_one_cell: true,
-    };
-    let output = bordered::process_table_borders(items, &mut collection, &ctx);
-    for idx in output.consumed_line_indices {
-        if let Some(slot) = used_lines.get_mut(idx) {
-            *slot = true;
-        }
-    }
-    mark_table_interior_lines(&output.emitted_nodes, &filtered.lines, used_lines);
-    unpack_remaining_items(output.remaining_items, filtered);
-    output.emitted_nodes
 }
 
 fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputItem> {
@@ -509,11 +519,7 @@ fn unpack_remaining_items(items: Vec<bordered::TableInputItem>, filtered: &mut F
     }
 }
 
-fn mark_table_interior_lines(
-    nodes: &[LayoutNode],
-    lines: &[VectorLine],
-    used_lines: &mut [bool],
-) {
+fn mark_table_interior_lines(nodes: &[LayoutNode], lines: &[VectorLine], used_lines: &mut [bool]) {
     let table_boxes: Vec<BBox> = nodes
         .iter()
         .filter_map(|node| match node {

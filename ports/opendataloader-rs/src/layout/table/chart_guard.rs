@@ -38,8 +38,7 @@ pub(crate) fn looks_like_chart_plot_grid(
     {
         return true;
     }
-    has_chart_bar_rects(table.bbox, rects)
-        && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+    has_chart_bar_rects(table.bbox, rects) && (profile.occupied_ratio < 0.55 || profile.all_numeric)
 }
 
 pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
@@ -55,7 +54,9 @@ pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> boo
     );
     let mut bar_xs: Vec<f32> = Vec::new();
     for rect in rects {
-        if rect.color_uncertain || rect.fill_color.is_transparent() || is_near_white(rect.fill_color)
+        if rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || is_near_white(rect.fill_color)
         {
             continue;
         }
@@ -82,8 +83,8 @@ pub(crate) fn has_nearby_figure_caption(target: BBox, spans: &[StyledSpan]) -> b
             if s.is_empty() || s.is_whitespace_only() {
                 return false;
             }
-            let h_overlap = s.bbox.right.0 > target.left.0 - 30.0
-                && s.bbox.left.0 < target.right.0 + 30.0;
+            let h_overlap =
+                s.bbox.right.0 > target.left.0 - 30.0 && s.bbox.left.0 < target.right.0 + 30.0;
             if !h_overlap {
                 return false;
             }

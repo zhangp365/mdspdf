@@ -66,7 +66,11 @@ fn cell_para(page: u32, text: &str) -> LayoutNode {
     )))
 }
 
-fn make_ctx<'a>(page: u32, config: &'a LayoutConfig, demote_one_cell: bool) -> TableProcessContext<'a> {
+fn make_ctx<'a>(
+    page: u32,
+    config: &'a LayoutConfig,
+    demote_one_cell: bool,
+) -> TableProcessContext<'a> {
     TableProcessContext {
         page: PageIndex::from_zero_based(page),
         rects: &[],
@@ -95,7 +99,16 @@ fn build_grid_lines(xs: &[f32], ys: &[f32]) -> Vec<VectorLine> {
 fn table_border_processor_splits_text_across_cells_and_places_image() {
     let config = LayoutConfig::default();
     let mut col = TableBordersCollection::new();
-    col.push_table(build_regular_table(0, 10.0, 10.0, 30.0, 30.0, 2, 2, Some(1)));
+    col.push_table(build_regular_table(
+        0,
+        10.0,
+        10.0,
+        30.0,
+        30.0,
+        2,
+        2,
+        Some(1),
+    ));
 
     let items = vec![
         TableInputItem::Span(make_styled_span("test", 11.0, 21.0, 29.0, 29.0, 10.0, 21.0)),
@@ -147,14 +160,24 @@ fn table_structure_normalizer_small_undersegmented_loss_and_text_block_guards() 
     let config = LayoutConfig::default();
 
     let mut small_col = TableBordersCollection::new();
-    small_col.push_table(build_regular_table(0, 10.0, 10.0, 110.0, 70.0, 2, 2, Some(30)));
+    small_col.push_table(build_regular_table(
+        0,
+        10.0,
+        10.0,
+        110.0,
+        70.0,
+        2,
+        2,
+        Some(30),
+    ));
     let small_items = vec![
         TableInputItem::Span(make_styled_span("r1c1", 15.0, 48.0, 45.0, 58.0, 10.0, 48.0)),
         TableInputItem::Span(make_styled_span("r1c2", 65.0, 48.0, 95.0, 58.0, 10.0, 48.0)),
         TableInputItem::Span(make_styled_span("r2c1", 15.0, 22.0, 45.0, 32.0, 10.0, 22.0)),
         TableInputItem::Span(make_styled_span("r2c2", 65.0, 22.0, 95.0, 32.0, 10.0, 22.0)),
     ];
-    let small_out = process_table_borders(small_items, &mut small_col, &make_ctx(0, &config, false));
+    let small_out =
+        process_table_borders(small_items, &mut small_col, &make_ctx(0, &config, false));
     let LayoutNode::Table(small_res) = &small_out.emitted_nodes[0] else {
         panic!("expected Table");
     };
@@ -163,7 +186,16 @@ fn table_structure_normalizer_small_undersegmented_loss_and_text_block_guards() 
     assert_eq!(small_res.cell_at(1, 1).unwrap().text(), "r2c2");
 
     let mut dense_col = TableBordersCollection::new();
-    dense_col.push_table(build_regular_table(0, 10.0, 10.0, 260.0, 110.0, 2, 5, Some(40)));
+    dense_col.push_table(build_regular_table(
+        0,
+        10.0,
+        10.0,
+        260.0,
+        110.0,
+        2,
+        5,
+        Some(40),
+    ));
     let bottoms = [94.0, 84.0, 74.0, 64.0, 54.0, 44.0, 34.0, 24.0];
     let mut dense_items = Vec::new();
     for (r, &by) in bottoms.iter().enumerate() {
@@ -180,7 +212,8 @@ fn table_structure_normalizer_small_undersegmented_loss_and_text_block_guards() 
             )));
         }
     }
-    let dense_out = process_table_borders(dense_items, &mut dense_col, &make_ctx(0, &config, false));
+    let dense_out =
+        process_table_borders(dense_items, &mut dense_col, &make_ctx(0, &config, false));
     let LayoutNode::Table(dense_res) = &dense_out.emitted_nodes[0] else {
         panic!("expected rebuilt Table");
     };
@@ -193,8 +226,7 @@ fn table_structure_normalizer_small_undersegmented_loss_and_text_block_guards() 
     for r in 0..2 {
         for c in 0..5 {
             let cell = orig_five.cell_at_mut(r, c).unwrap();
-            cell.contents
-                .push(cell_para(0, &format!("orig-{r}-{c}")));
+            cell.contents.push(cell_para(0, &format!("orig-{r}-{c}")));
         }
     }
     let mut two_col_raw = Vec::new();
@@ -228,8 +260,24 @@ fn table_structure_normalizer_small_undersegmented_loss_and_text_block_guards() 
         .contents
         .push(cell_para(0, "single cell text"));
     let raw_tb = vec![
-        TableInputItem::Span(make_styled_span("single cell text", 15.0, 20.0, 90.0, 30.0, 10.0, 20.0)),
-        TableInputItem::Span(make_styled_span("more text", 15.0, 32.0, 90.0, 42.0, 10.0, 32.0)),
+        TableInputItem::Span(make_styled_span(
+            "single cell text",
+            15.0,
+            20.0,
+            90.0,
+            30.0,
+            10.0,
+            20.0,
+        )),
+        TableInputItem::Span(make_styled_span(
+            "more text",
+            15.0,
+            32.0,
+            90.0,
+            42.0,
+            10.0,
+            32.0,
+        )),
     ];
     let norm_tb = normalize_table_structure(&raw_tb, one_cell, &config);
     assert!(norm_tb.is_text_block());
@@ -272,7 +320,16 @@ fn table_header_scope_matches_upstream_rules() {
     let make_scope_table = |flags: &[&[bool]]| {
         let rows = flags.len();
         let cols = flags[0].len();
-        let mut table = build_regular_table(0, 0.0, 400.0, cols as f32 * 50.0, 520.0, rows, cols, Some(1));
+        let mut table = build_regular_table(
+            0,
+            0.0,
+            400.0,
+            cols as f32 * 50.0,
+            520.0,
+            rows,
+            cols,
+            Some(1),
+        );
         for (r, row_flags) in flags.iter().enumerate() {
             for (c, &is_hdr) in row_flags.iter().enumerate() {
                 table.cell_at_mut(r, c).unwrap().kind = if is_hdr {
@@ -308,9 +365,22 @@ fn table_header_scope_matches_upstream_rules() {
 fn special_table_processor_and_markdown_html_rendering() {
     let config = LayoutConfig::default();
     let nodes = vec![
-        LayoutNode::TextLine(make_text_line(1, "수신", 10.0, 30.0, 40.0, 40.0, 10.0, 30.0)),
-        LayoutNode::TextLine(make_text_line(1, "경유", 10.0, 20.0, 40.0, 30.0, 10.0, 20.0)),
-        LayoutNode::TextLine(make_text_line(1, "제목: 테스트", 10.0, 10.0, 90.0, 20.0, 10.0, 10.0)),
+        LayoutNode::TextLine(make_text_line(
+            1, "수신", 10.0, 30.0, 40.0, 40.0, 10.0, 30.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            1, "경유", 10.0, 20.0, 40.0, 30.0, 10.0, 20.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            1,
+            "제목: 테스트",
+            10.0,
+            10.0,
+            90.0,
+            20.0,
+            10.0,
+            10.0,
+        )),
     ];
     let detected = detect_special_tables(nodes, &config);
     assert_eq!(detected.len(), 1);
@@ -368,10 +438,26 @@ fn special_table_processor_and_markdown_html_rendering() {
     assert!(row_html.contains("<th rowspan=\"2\">A</th>"), "{row_html}");
 
     let mut simple = build_regular_table(0, 0.0, 0.0, 100.0, 40.0, 2, 2, None);
-    simple.cell_at_mut(0, 0).unwrap().contents.push(cell_para(0, "H1"));
-    simple.cell_at_mut(0, 1).unwrap().contents.push(cell_para(0, "H2"));
-    simple.cell_at_mut(1, 0).unwrap().contents.push(cell_para(0, "V1"));
-    simple.cell_at_mut(1, 1).unwrap().contents.push(cell_para(0, "V2"));
+    simple
+        .cell_at_mut(0, 0)
+        .unwrap()
+        .contents
+        .push(cell_para(0, "H1"));
+    simple
+        .cell_at_mut(0, 1)
+        .unwrap()
+        .contents
+        .push(cell_para(0, "H2"));
+    simple
+        .cell_at_mut(1, 0)
+        .unwrap()
+        .contents
+        .push(cell_para(0, "V1"));
+    simple
+        .cell_at_mut(1, 1)
+        .unwrap()
+        .contents
+        .push(cell_para(0, "V2"));
     let simple_md = render_gfm_table(&simple);
     assert_eq!(simple_md.lines().count(), 3);
     assert!(simple.is_simple_table());
@@ -407,7 +493,10 @@ fn grid_handles_open_sides_pruning_invalid_l_shape_and_page_frame() {
 
     let page_frame = build_grid_lines(&[10.0, 585.0], &[830.0, 12.0]);
     let frame_res = grid::detect_page_grids(page, page_box, &page_frame, &[false; 4]);
-    assert!(frame_res.grids.is_empty(), "full-page frame must be ignored");
+    assert!(
+        frame_res.grids.is_empty(),
+        "full-page frame must be ignored"
+    );
 }
 
 #[test]
@@ -431,17 +520,41 @@ fn header_detection_handles_shading_zebra_guard_bold_and_double_rule() {
     detect_header_rows(&mut zebra_tbl, &[], &zebra_rects);
     assert!(!zebra_tbl.rows[0].is_header_row);
     for c in 0..3 {
-        let span = make_bold_span("Col", 60.0 + c as f32 * 100.0, 585.0, 100.0 + c as f32 * 100.0, 595.0, 10.0, 585.0);
-        zebra_tbl.cell_at_mut(0, c).unwrap().contents.push(LayoutNode::Paragraph(
-            Paragraph::from_line(TextLine::from_span(PageIndex::from_zero_based(0), span)),
-        ));
+        let span = make_bold_span(
+            "Col",
+            60.0 + c as f32 * 100.0,
+            585.0,
+            100.0 + c as f32 * 100.0,
+            595.0,
+            10.0,
+            585.0,
+        );
+        zebra_tbl
+            .cell_at_mut(0, c)
+            .unwrap()
+            .contents
+            .push(LayoutNode::Paragraph(Paragraph::from_line(
+                TextLine::from_span(PageIndex::from_zero_based(0), span),
+            )));
     }
     for r in 1..5 {
         for c in 0..3 {
-            let span = make_styled_span("Val", 60.0 + c as f32 * 100.0, 585.0 - r as f32 * 20.0, 100.0 + c as f32 * 100.0, 595.0 - r as f32 * 20.0, 10.0, 585.0 - r as f32 * 20.0);
-            zebra_tbl.cell_at_mut(r, c).unwrap().contents.push(LayoutNode::Paragraph(
-                Paragraph::from_line(TextLine::from_span(PageIndex::from_zero_based(0), span)),
-            ));
+            let span = make_styled_span(
+                "Val",
+                60.0 + c as f32 * 100.0,
+                585.0 - r as f32 * 20.0,
+                100.0 + c as f32 * 100.0,
+                595.0 - r as f32 * 20.0,
+                10.0,
+                585.0 - r as f32 * 20.0,
+            );
+            zebra_tbl
+                .cell_at_mut(r, c)
+                .unwrap()
+                .contents
+                .push(LayoutNode::Paragraph(Paragraph::from_line(
+                    TextLine::from_span(PageIndex::from_zero_based(0), span),
+                )));
         }
     }
     detect_header_rows(&mut zebra_tbl, &[], &zebra_rects);
@@ -452,13 +565,33 @@ fn header_detection_handles_shading_zebra_guard_bold_and_double_rule() {
     for r in 0..4 {
         for c in 0..2 {
             let span = if r < 2 {
-                make_bold_span("Header", 60.0, 585.0 - r as f32 * 20.0, 120.0, 595.0 - r as f32 * 20.0, 10.0, 585.0 - r as f32 * 20.0)
+                make_bold_span(
+                    "Header",
+                    60.0,
+                    585.0 - r as f32 * 20.0,
+                    120.0,
+                    595.0 - r as f32 * 20.0,
+                    10.0,
+                    585.0 - r as f32 * 20.0,
+                )
             } else {
-                make_styled_span("Value", 60.0, 585.0 - r as f32 * 20.0, 120.0, 595.0 - r as f32 * 20.0, 10.0, 585.0 - r as f32 * 20.0)
+                make_styled_span(
+                    "Value",
+                    60.0,
+                    585.0 - r as f32 * 20.0,
+                    120.0,
+                    595.0 - r as f32 * 20.0,
+                    10.0,
+                    585.0 - r as f32 * 20.0,
+                )
             };
-            bold_tbl.cell_at_mut(r, c).unwrap().contents.push(LayoutNode::Paragraph(
-                Paragraph::from_line(TextLine::from_span(PageIndex::from_zero_based(0), span)),
-            ));
+            bold_tbl
+                .cell_at_mut(r, c)
+                .unwrap()
+                .contents
+                .push(LayoutNode::Paragraph(Paragraph::from_line(
+                    TextLine::from_span(PageIndex::from_zero_based(0), span),
+                )));
         }
     }
     detect_header_rows(&mut bold_tbl, &[], &[]);
@@ -478,9 +611,33 @@ fn decorative_one_cell_box_is_demoted_to_body_paragraph() {
         595.0,
         842.0,
         vec![
-            make_raw_span("Intro paragraph above box.", 72.0, 740.0, 260.0, 751.0, 11.0, 740.0),
-            make_raw_span("Important callout note inside a border box.", 84.0, 680.0, 340.0, 691.0, 11.0, 680.0),
-            make_raw_span("Trailing paragraph below box.", 72.0, 620.0, 260.0, 631.0, 11.0, 620.0),
+            make_raw_span(
+                "Intro paragraph above box.",
+                72.0,
+                740.0,
+                260.0,
+                751.0,
+                11.0,
+                740.0,
+            ),
+            make_raw_span(
+                "Important callout note inside a border box.",
+                84.0,
+                680.0,
+                340.0,
+                691.0,
+                11.0,
+                680.0,
+            ),
+            make_raw_span(
+                "Trailing paragraph below box.",
+                72.0,
+                620.0,
+                260.0,
+                631.0,
+                11.0,
+                620.0,
+            ),
         ],
     );
     page.lines = build_grid_lines(&[72.0, 380.0], &[705.0, 665.0]);
@@ -488,7 +645,11 @@ fn decorative_one_cell_box_is_demoted_to_body_paragraph() {
     let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
     let nodes = &doc.pages[0].nodes;
     assert!(!nodes.iter().any(|n| matches!(n, LayoutNode::Table(_))));
-    assert!(nodes.iter().any(|n| n.text().contains("Important callout note")));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.text().contains("Important callout note"))
+    );
 }
 
 #[test]
@@ -601,13 +762,28 @@ fn three_line_table_and_borderless_cluster_table_and_negative_guardrails() {
 #[test]
 fn cross_page_continuation_merge_deduplicates_header_across_three_pages() {
     let build_page_table = |page: u32, id: usize, rows_data: &[(&str, &str)]| {
-        let mut tbl = build_regular_table(page, 50.0, 500.0, 350.0, 620.0, rows_data.len(), 2, Some(id));
+        let mut tbl = build_regular_table(
+            page,
+            50.0,
+            500.0,
+            350.0,
+            620.0,
+            rows_data.len(),
+            2,
+            Some(id),
+        );
         tbl.rows[0].is_header_row = true;
         tbl.cell_at_mut(0, 0).unwrap().kind = TableCellKind::Header;
         tbl.cell_at_mut(0, 1).unwrap().kind = TableCellKind::Header;
         for (r, &(c0, c1)) in rows_data.iter().enumerate() {
-            tbl.cell_at_mut(r, 0).unwrap().contents.push(cell_para(page, c0));
-            tbl.cell_at_mut(r, 1).unwrap().contents.push(cell_para(page, c1));
+            tbl.cell_at_mut(r, 0)
+                .unwrap()
+                .contents
+                .push(cell_para(page, c0));
+            tbl.cell_at_mut(r, 1)
+                .unwrap()
+                .contents
+                .push(cell_para(page, c1));
         }
         tbl
     };
@@ -671,7 +847,248 @@ fn cross_page_continuation_merge_deduplicates_header_across_three_pages() {
         ],
     );
     let analyzed = analyze_document(&make_raw_document(vec![raw_page]), &cluster_cfg);
-    assert!(analyzed.pages[0].nodes.iter().any(|n| matches!(n, LayoutNode::Table(t) if t.is_borderless)));
+    assert!(
+        analyzed.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Table(t) if t.is_borderless))
+    );
     let _ = bordered::remap_table_ids;
     let _ = table::find_single_table_cell_for_bbox;
+}
+
+fn fill_two_col_rows(table: &mut Table, rows: &[(&str, &str)]) {
+    let p = table.page.zero_based();
+    for (r, &(a, b)) in rows.iter().enumerate() {
+        table
+            .cell_at_mut(r, 0)
+            .unwrap()
+            .contents
+            .push(cell_para(p, a));
+        table
+            .cell_at_mut(r, 1)
+            .unwrap()
+            .contents
+            .push(cell_para(p, b));
+    }
+}
+
+#[test]
+fn review_s01_s02_s04_s05_continuation_stability_guards_geometry_and_zero_header() {
+    let a = build_regular_table(0, 50.0, 500.0, 250.0, 560.0, 2, 2, Some(1));
+    let b = build_regular_table(1, 50.0, 650.0, 250.0, 710.0, 2, 2, Some(2));
+    let c = build_regular_table(1, 50.0, 100.0, 350.0, 160.0, 2, 2, Some(3));
+    let d = build_regular_table(2, 50.0, 650.0, 350.0, 710.0, 2, 2, Some(4));
+    let mut chain_pages = vec![
+        vec![LayoutNode::Table(a)],
+        vec![
+            LayoutNode::Table(b),
+            cell_para(1, "New section"),
+            LayoutNode::Table(c),
+        ],
+        vec![LayoutNode::Table(d)],
+    ];
+    check_neighbor_tables(&mut chain_pages);
+    merge_neighbor_tables(&mut chain_pages);
+    let LayoutNode::Table(merged_b) = &chain_pages[1][1] else {
+        panic!("expected merged second table chain");
+    };
+    assert_eq!(merged_b.row_count(), 4);
+    assert!(merged_b.verify_topology());
+    assert_eq!(merged_b.page_segments.len(), 2);
+    assert_eq!(merged_b.y_coords.len(), merged_b.row_count() + 1);
+    assert!((merged_b.row_bottom(3) - 650.0).abs() < 0.1);
+    assert_eq!(merged_b.row_page(3), Some(PageIndex::from_zero_based(2)));
+
+    let p0 = build_regular_table(0, 50.0, 500.0, 250.0, 560.0, 2, 2, Some(10));
+    let p2 = build_regular_table(2, 50.0, 600.0, 250.0, 660.0, 2, 2, Some(11));
+    let mut noncontig = vec![vec![LayoutNode::Table(p0)], vec![LayoutNode::Table(p2)]];
+    check_neighbor_tables(&mut noncontig);
+    let LayoutNode::Table(first_nc) = &noncontig[0][0] else {
+        panic!("expected table");
+    };
+    assert_eq!(first_nc.next_table_id, None);
+
+    let mut emp = build_regular_table(0, 50.0, 650.0, 250.0, 710.0, 2, 2, Some(20));
+    let mut prod = build_regular_table(1, 50.0, 650.0, 250.0, 710.0, 2, 2, Some(21));
+    fill_two_col_rows(&mut emp, &[("Employee", "Salary"), ("Alice", "100")]);
+    fill_two_col_rows(&mut prod, &[("Product", "Stock"), ("Widget", "500")]);
+    let mut unrelated = vec![vec![LayoutNode::Table(emp)], vec![LayoutNode::Table(prod)]];
+    check_neighbor_tables(&mut unrelated);
+    merge_neighbor_tables(&mut unrelated);
+    assert_eq!(unrelated[1].len(), 1);
+
+    let mut no_hdr = build_regular_table(0, 50.0, 500.0, 250.0, 560.0, 2, 2, Some(30));
+    fill_two_col_rows(&mut no_hdr, &[("A", "10"), ("B", "20")]);
+    detect_header_rows(&mut no_hdr, &[], &[]);
+    assert!(!no_hdr.rows[0].is_header_row);
+
+    let mut data_a = build_regular_table(0, 50.0, 500.0, 250.0, 560.0, 2, 2, Some(31));
+    let mut data_b = build_regular_table(1, 50.0, 600.0, 250.0, 660.0, 2, 2, Some(32));
+    fill_two_col_rows(&mut data_a, &[("A", "10"), ("B", "20")]);
+    fill_two_col_rows(&mut data_b, &[("A", "10"), ("C", "30")]);
+    let mut data_pages = vec![
+        vec![LayoutNode::Table(data_a)],
+        vec![LayoutNode::Table(data_b)],
+    ];
+    check_neighbor_tables(&mut data_pages);
+    merge_neighbor_tables(&mut data_pages);
+    let LayoutNode::Table(merged_data) = &data_pages[0][0] else {
+        panic!("expected merged data table");
+    };
+    assert_eq!(merged_data.row_count(), 4);
+}
+
+#[test]
+fn review_s03_s07_s08_cell_line_art_grouped_ruled_rows_and_chart_caption_exclusion() {
+    let config = LayoutConfig::default();
+    let mut col = TableBordersCollection::new();
+    col.push_table(build_regular_table(
+        0,
+        50.0,
+        500.0,
+        250.0,
+        560.0,
+        2,
+        2,
+        Some(1),
+    ));
+    let out = process_table_borders(
+        vec![
+            TableInputItem::Span(make_styled_span(
+                "Label", 55.0, 535.0, 80.0, 545.0, 10.0, 535.0,
+            )),
+            TableInputItem::LineArt(BBox::new(65.0, 506.0, 90.0, 521.0)),
+        ],
+        &mut col,
+        &make_ctx(0, &config, true),
+    );
+    let LayoutNode::Table(vec_tbl) = &out.emitted_nodes[0] else {
+        panic!("expected table");
+    };
+    assert!(
+        vec_tbl
+            .cells
+            .iter()
+            .flat_map(|c| &c.contents)
+            .any(|n| matches!(n, LayoutNode::LineArt(_)))
+    );
+
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_raw_span(
+                "图表 9：年度汇总指标",
+                50.0,
+                742.0,
+                220.0,
+                752.0,
+                10.0,
+                742.0,
+            ),
+            make_raw_span("区域", 55.0, 718.0, 80.0, 728.0, 10.0, 718.0),
+            make_raw_span("指标名称", 130.0, 718.0, 185.0, 728.0, 10.0, 718.0),
+            make_raw_span("本期总额(万元)", 240.0, 718.0, 320.0, 728.0, 10.0, 718.0),
+            make_raw_span("华东", 55.0, 686.0, 80.0, 696.0, 10.0, 686.0),
+            make_raw_span("营业收入", 130.0, 694.0, 175.0, 704.0, 10.0, 694.0),
+            make_raw_span("7,655", 268.0, 694.0, 298.0, 704.0, 10.0, 694.0),
+            make_raw_span("YOY(%)", 130.0, 676.0, 172.0, 686.0, 10.0, 676.0),
+            make_raw_span("16.3", 272.0, 676.0, 295.0, 686.0, 10.0, 676.0),
+            make_raw_span("华北", 55.0, 650.0, 80.0, 660.0, 10.0, 650.0),
+            make_raw_span("归母净利", 130.0, 650.0, 175.0, 660.0, 10.0, 650.0),
+            make_raw_span("2,188", 268.0, 650.0, 298.0, 660.0, 10.0, 650.0),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(45.0, 340.0, 758.0, 0.8),
+        make_horizontal_line(45.0, 340.0, 735.0, 0.8),
+        make_horizontal_line(45.0, 340.0, 712.0, 0.8),
+        make_horizontal_line(45.0, 340.0, 668.0, 0.8),
+        make_horizontal_line(45.0, 340.0, 642.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &config);
+    let tbl = doc.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("expected grouped ruled table");
+    assert_eq!((tbl.row_count(), tbl.col_count()), (4, 3));
+    assert!(!tbl.text().contains("图表 9"));
+    assert_eq!(tbl.cell_at(0, 2).unwrap().text(), "本期总额(万元)");
+    assert_eq!(tbl.cell_at(1, 0).unwrap().row_span, 2);
+    assert_eq!(tbl.cell_at(1, 0).unwrap().text(), "华东");
+    assert_eq!(tbl.cell_at(2, 1).unwrap().text(), "YOY(%)");
+}
+
+#[test]
+fn review_s06_plot_grid_and_bar_chart_labels_are_not_tables() {
+    let mut plot_page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_raw_span("0", 79.0, 538.0, 82.0, 545.0, 6.0, 538.0),
+            make_raw_span("1", 119.0, 538.0, 122.0, 545.0, 6.0, 538.0),
+            make_raw_span("2", 159.0, 538.0, 162.0, 545.0, 6.0, 538.0),
+            make_raw_span("3", 199.0, 538.0, 202.0, 545.0, 6.0, 538.0),
+            make_raw_span("IRA K=128", 145.0, 695.0, 195.0, 702.0, 6.0, 695.0),
+            make_raw_span(
+                "Fig. 4. Simulation results.",
+                80.0,
+                515.0,
+                210.0,
+                524.0,
+                8.0,
+                515.0,
+            ),
+        ],
+    );
+    plot_page.lines = build_grid_lines(&[80.0, 120.0, 160.0, 200.0], &[710.0, 650.0, 590.0, 550.0]);
+    let plot_doc = analyze_document(
+        &make_raw_document(vec![plot_page]),
+        &LayoutConfig::default(),
+    );
+    assert!(
+        !plot_doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Table(_)))
+    );
+
+    let mut bar_page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_raw_span("图23：季度交易数量", 40.0, 610.0, 180.0, 620.0, 10.0, 610.0),
+            make_raw_span("31", 140.0, 540.0, 152.0, 550.0, 10.0, 540.0),
+            make_raw_span("33", 280.0, 540.0, 292.0, 550.0, 10.0, 540.0),
+            make_raw_span("15", 210.0, 505.0, 222.0, 515.0, 10.0, 505.0),
+            make_raw_span("22", 360.0, 505.0, 372.0, 515.0, 10.0, 505.0),
+        ],
+    );
+    bar_page.lines = vec![
+        make_horizontal_line(40.0, 480.0, 560.0, 0.5),
+        make_horizontal_line(40.0, 480.0, 525.0, 0.5),
+        make_horizontal_line(40.0, 480.0, 490.0, 0.5),
+    ];
+    let blue = Rgba::new(70, 130, 180, 255);
+    bar_page.rects = vec![
+        make_filled_rect(138.0, 460.0, 154.0, 580.0, blue),
+        make_filled_rect(208.0, 460.0, 224.0, 580.0, blue),
+        make_filled_rect(278.0, 460.0, 294.0, 580.0, blue),
+        make_filled_rect(358.0, 460.0, 374.0, 580.0, blue),
+    ];
+    let bar_doc = analyze_document(&make_raw_document(vec![bar_page]), &LayoutConfig::default());
+    assert!(
+        !bar_doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Table(_)))
+    );
 }

@@ -422,7 +422,10 @@ pub(crate) fn is_figure_caption_text(trimmed: &str) -> bool {
     }
     let word_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     let lower = trimmed[..word_end].to_ascii_lowercase();
-    if matches!(lower.as_str(), "figure" | "fig." | "fig" | "chart" | "image") {
+    if matches!(
+        lower.as_str(),
+        "figure" | "fig." | "fig" | "chart" | "image"
+    ) {
         let rest = trimmed[word_end..].trim_start();
         if rest.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
             return true;
@@ -452,7 +455,15 @@ pub(crate) fn is_caption_or_note_text(trimmed: &str) -> bool {
         }
     }
     const CN_NOTES: &[&str] = &[
-        "注：", "注:", "备注：", "备注:", "来源：", "来源:", "资料来源", "数据来源", "单位：",
+        "注：",
+        "注:",
+        "备注：",
+        "备注:",
+        "来源：",
+        "来源:",
+        "资料来源",
+        "数据来源",
+        "单位：",
         "单位:",
     ];
     if CN_NOTES.iter().any(|p| trimmed.starts_with(p)) {

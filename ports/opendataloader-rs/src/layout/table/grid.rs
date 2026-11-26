@@ -61,8 +61,12 @@ impl AxisSegment {
     fn bbox(&self) -> BBox {
         let half = self.half_thickness();
         match self.orientation {
-            LineOrientation::Horizontal => BBox::new(self.lo, self.axis - half, self.hi, self.axis + half),
-            LineOrientation::Vertical => BBox::new(self.axis - half, self.lo, self.axis + half, self.hi),
+            LineOrientation::Horizontal => {
+                BBox::new(self.lo, self.axis - half, self.hi, self.axis + half)
+            }
+            LineOrientation::Vertical => {
+                BBox::new(self.axis - half, self.lo, self.axis + half, self.hi)
+            }
         }
     }
 
@@ -252,7 +256,11 @@ fn merge_collinear_segments(mut segments: Vec<AxisSegment>) -> Vec<AxisSegment> 
     if segments.len() <= 1 {
         return segments;
     }
-    segments.sort_by(|a, b| a.axis.total_cmp(&b.axis).then_with(|| a.lo.total_cmp(&b.lo)));
+    segments.sort_by(|a, b| {
+        a.axis
+            .total_cmp(&b.axis)
+            .then_with(|| a.lo.total_cmp(&b.lo))
+    });
     let mut groups: Vec<Vec<AxisSegment>> = Vec::new();
     for seg in segments {
         let same_group = groups.last().is_some_and(|group| {
@@ -317,7 +325,11 @@ fn collapse_double_rules(
     if segments.len() <= 1 {
         return (segments, Vec::new());
     }
-    segments.sort_by(|a, b| a.axis.total_cmp(&b.axis).then_with(|| a.lo.total_cmp(&b.lo)));
+    segments.sort_by(|a, b| {
+        a.axis
+            .total_cmp(&b.axis)
+            .then_with(|| a.lo.total_cmp(&b.lo))
+    });
     let mut consumed = vec![false; segments.len()];
     let mut out = Vec::with_capacity(segments.len());
     let mut hints = Vec::new();
@@ -489,7 +501,9 @@ fn build_detected_grid(
     if row_count == 1 && col_count == 1 && is_page_border_frame(page_box, comp.bbox) {
         return None;
     }
-    let walls = populate_grid_walls(comp, row_count, col_count, &x_coords, &x_widths, &y_coords, &y_widths);
+    let walls = populate_grid_walls(
+        comp, row_count, col_count, &x_coords, &x_widths, &y_coords, &y_widths,
+    );
     let matrix = resolve_merged_cells(&walls, row_count, col_count)?;
     let (final_rows, final_cols, final_matrix) = prune_redundant_rows_and_cols(
         matrix,
@@ -789,7 +803,13 @@ fn prune_redundant_rows_and_cols(
     if redundant_rows.is_empty() && redundant_cols.is_empty() {
         return (row_count, col_count, matrix);
     }
-    shrink_spans_for_pruned(&mut matrix, row_count, col_count, &redundant_rows, &redundant_cols);
+    shrink_spans_for_pruned(
+        &mut matrix,
+        row_count,
+        col_count,
+        &redundant_rows,
+        &redundant_cols,
+    );
     for &c in redundant_cols.iter().rev() {
         x_coords.remove(c);
         x_widths.remove(c);
@@ -845,7 +865,11 @@ fn partition_cols(
     let mut redundant = Vec::new();
     let mut useful = Vec::new();
     for c in 0..col_count {
-        if matrix.iter().take(row_count).all(|row| row[c].origin_c != c) {
+        if matrix
+            .iter()
+            .take(row_count)
+            .all(|row| row[c].origin_c != c)
+        {
             redundant.push(c);
         } else {
             useful.push(c);
@@ -956,7 +980,12 @@ fn materialize_table(
         .map(|(r, cell_ids)| TableRow {
             id: None,
             row_index: r,
-            bbox: BBox::new(x_coords[0], y_coords[r + 1], x_coords[col_count], y_coords[r]),
+            bbox: BBox::new(
+                x_coords[0],
+                y_coords[r + 1],
+                x_coords[col_count],
+                y_coords[r],
+            ),
             cell_ids,
             is_header_row: false,
         })
@@ -1003,7 +1032,14 @@ fn build_materialized_cells(
                     x_coords[c + meta.col_span],
                     y_coords[r],
                 );
-                cells.push(TableCell::new(page, r, c, meta.row_span, meta.col_span, bbox));
+                cells.push(TableCell::new(
+                    page,
+                    r,
+                    c,
+                    meta.row_span,
+                    meta.col_span,
+                    bbox,
+                ));
                 for grid_row in cell_id_grid.iter_mut().skip(r).take(meta.row_span) {
                     for slot in grid_row.iter_mut().skip(c).take(meta.col_span) {
                         *slot = id;
@@ -1020,7 +1056,8 @@ fn collect_table_double_rules(double_rules: &[DoubleRuleHint], table_bbox: BBox)
     let table_w = table_bbox.width().0.max(1.0);
     for rule in double_rules {
         if rule.y <= table_bbox.top.0 + 2.0 && rule.y >= table_bbox.bottom.0 - 2.0 {
-            let overlap = (rule.right.min(table_bbox.right.0) - rule.left.max(table_bbox.left.0)).max(0.0);
+            let overlap =
+                (rule.right.min(table_bbox.right.0) - rule.left.max(table_bbox.left.0)).max(0.0);
             if overlap >= table_w * 0.6 {
                 ys.push(rule.y);
             }

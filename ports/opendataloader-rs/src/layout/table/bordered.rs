@@ -1,9 +1,9 @@
 use super::{TableBordersCollection, find_table_cells_for_bbox};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
-    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
-    LinkAnnot, NodeId, PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind,
-    TablePageSegment, TableRow, TextLine, VectorLine, is_pdf_whitespace,
+    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
+    NodeId, PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TablePageSegment,
+    TableRow, TextLine, VectorLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
@@ -125,7 +125,8 @@ fn process_table_borders_with_depth(
             consumed_line_indices: Vec::new(),
         };
     }
-    let extracted = extract_touched_entries(collection, &touched_order, cell_buckets, table_raw_items);
+    let extracted =
+        extract_touched_entries(collection, &touched_order, cell_buckets, table_raw_items);
     let mut emitted_nodes = Vec::with_capacity(extracted.len());
     let mut consumed_line_indices = Vec::new();
     for entry in extracted {
@@ -437,9 +438,7 @@ pub(crate) fn insert_by_vertical_center(nodes: &mut Vec<LayoutNode>, item: Layou
     let mid = item_box.center().1.0;
     let last_above_overlapping = nodes.iter().rposition(|existing| {
         let eb = existing.bbox();
-        eb.center().1.0 >= mid
-            && eb.right.0 > item_box.left.0
-            && item_box.right.0 > eb.left.0
+        eb.center().1.0 >= mid && eb.right.0 > item_box.left.0 && item_box.right.0 > eb.left.0
     });
     let pos = match last_above_overlapping {
         Some(idx) => idx + 1,
@@ -495,10 +494,7 @@ fn layout_node_to_input_item(node: &LayoutNode) -> Option<TableInputItem> {
         LayoutNode::TextLine(line) => Some(TableInputItem::TextLine(line.clone())),
         LayoutNode::Image(img) => Some(TableInputItem::Image(img.clone())),
         LayoutNode::LineArt(art) => Some(TableInputItem::LineArt(art.bbox)),
-        LayoutNode::Paragraph(para) => para
-            .first_line()
-            .cloned()
-            .map(TableInputItem::TextLine),
+        LayoutNode::Paragraph(para) => para.first_line().cloned().map(TableInputItem::TextLine),
         _ => None,
     }
 }
@@ -704,8 +700,8 @@ fn collect_row_bands(table: &Table, snapshots: &[ColumnSnapshot]) -> Vec<RowBand
 
 fn find_matching_row_band(bands: &[RowBand], bbox: BBox) -> Option<usize> {
     bands.iter().position(|band| {
-        let eps = MIN_ROW_BAND_EPSILON
-            .max(band.avg_height.min(bbox.height().0) * ROW_BAND_EPSILON_RATIO);
+        let eps =
+            MIN_ROW_BAND_EPSILON.max(band.avg_height.min(bbox.height().0) * ROW_BAND_EPSILON_RATIO);
         (band.center_y - bbox.center().1.0).abs() <= eps || band.has_vertical_overlap(bbox)
     })
 }
@@ -817,8 +813,7 @@ fn is_replacement_quality_better(
     {
         return false;
     }
-    if count_non_empty_cols(rebuilt, rebuilt_buckets)
-        < count_non_empty_cols(original, orig_buckets)
+    if count_non_empty_cols(rebuilt, rebuilt_buckets) < count_non_empty_cols(original, orig_buckets)
     {
         return false;
     }
@@ -937,11 +932,7 @@ fn sort_input_items(items: &mut [TableInputItem]) {
     });
 }
 
-pub fn detect_header_rows(
-    table: &mut Table,
-    double_rule_ys: &[f32],
-    rects: &[FilledRect],
-) {
+pub fn detect_header_rows(table: &mut Table, double_rule_ys: &[f32], rects: &[FilledRect]) {
     let row_count = table.row_count();
     if row_count == 0 {
         return;
@@ -1089,18 +1080,17 @@ fn is_numeric_value(text: &str) -> bool {
     for ch in text.chars() {
         if ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch) {
             has_digit = true;
-        } else if !matches!(ch, '.' | ',' | '-' | '+' | '%' | '¥' | '$' | '€' | ' ' | '(' | ')') {
+        } else if !matches!(
+            ch,
+            '.' | ',' | '-' | '+' | '%' | '¥' | '$' | '€' | ' ' | '(' | ')'
+        ) {
             return false;
         }
     }
     has_digit
 }
 
-fn header_rows_from_shading(
-    table: &Table,
-    rects: &[FilledRect],
-    max_scan: usize,
-) -> Option<usize> {
+fn header_rows_from_shading(table: &Table, rects: &[FilledRect], max_scan: usize) -> Option<usize> {
     if rects.is_empty() {
         return None;
     }
@@ -1127,7 +1117,9 @@ fn dominant_row_fill_color(row_bbox: BBox, rects: &[FilledRect]) -> Option<Rgba>
     }
     let mut best: Option<(Rgba, f32)> = None;
     for rect in rects {
-        if rect.color_uncertain || rect.fill_color.is_transparent() || is_near_white(rect.fill_color)
+        if rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || is_near_white(rect.fill_color)
         {
             continue;
         }
@@ -1212,10 +1204,7 @@ fn apply_header_range(table: &mut Table, header_end: usize) {
     }
 }
 
-pub fn detect_special_tables(
-    nodes: Vec<LayoutNode>,
-    config: &LayoutConfig,
-) -> Vec<LayoutNode> {
+pub fn detect_special_tables(nodes: Vec<LayoutNode>, config: &LayoutConfig) -> Vec<LayoutNode> {
     let mut result = Vec::with_capacity(nodes.len());
     let mut run: Vec<TextLine> = Vec::new();
     for node in nodes {

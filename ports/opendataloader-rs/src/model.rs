@@ -327,11 +327,7 @@ impl BBox {
             .min(other.height().0)
             .min(self.top.0 - other.bottom.0)
             .min(other.top.0 - self.bottom.0);
-        if y_inter <= 0.0 {
-            0.0
-        } else {
-            y_inter / h
-        }
+        if y_inter <= 0.0 { 0.0 } else { y_inter / h }
     }
 
     pub fn horizontal_overlap(self, other: Self) -> f32 {

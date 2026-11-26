@@ -105,7 +105,13 @@ pub fn detect_horizontal_rule_tables(
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
     detect_horizontal_rule_tables_with_rects(
-        page, page_box, spans, lines, &[], used_lines, existing,
+        page,
+        page_box,
+        spans,
+        lines,
+        &[],
+        used_lines,
+        existing,
     )
 }
 
@@ -222,10 +228,7 @@ fn collect_candidate_horizontal_rules(
 }
 
 fn merge_collinear_and_double_rules(mut rules: Vec<HorizontalRule>) -> Vec<HorizontalRule> {
-    rules.sort_by(|a, b| {
-        b.y.total_cmp(&a.y)
-            .then_with(|| a.left.total_cmp(&b.left))
-    });
+    rules.sort_by(|a, b| b.y.total_cmp(&a.y).then_with(|| a.left.total_cmp(&b.left)));
     let mut merged: Vec<HorizontalRule> = Vec::new();
     for rule in rules {
         if let Some(last) = merged.last_mut()
@@ -269,7 +272,10 @@ fn rules_horizontally_aligned(a: &HorizontalRule, b: &HorizontalRule) -> bool {
 }
 
 fn group_aligned_full_rules(rules: &[HorizontalRule]) -> Vec<Vec<HorizontalRule>> {
-    let full: Vec<&HorizontalRule> = rules.iter().filter(|r| r.width() >= MIN_RULE_WIDTH).collect();
+    let full: Vec<&HorizontalRule> = rules
+        .iter()
+        .filter(|r| r.width() >= MIN_RULE_WIDTH)
+        .collect();
     let mut groups: Vec<Vec<HorizontalRule>> = Vec::new();
     for rule in full {
         if let Some(group) = groups
@@ -409,46 +415,21 @@ fn build_ruled_table_from_segment(
     spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> Option<DetectedClusterTable> {
-    let top_rule = segment.first()?;
-    let bot_rule = segment.last()?;
-    let left = segment.iter().map(|r| r.left).fold(f32::INFINITY, f32::min);
-    let right = segment
-        .iter()
-        .map(|r| r.right)
-        .fold(f32::NEG_INFINITY, f32::max);
-
-    let inside_spans =
-        collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, top_rule.y);
-    let mut bands = build_row_bands(&inside_spans);
-    let mut top_y = top_rule.y;
-    let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
-    if segment.len() == 2
-        && !first_band_looks_like_header(&bands)
-        && let Some(above) =
-            find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
-    {
-        header_divider_y = Some(top_rule.y);
-        top_y = above.top_y + 2.0;
-        bands.insert(0, above);
-    }
-    if bands.len() < 2 {
-        return None;
-    }
-
+    let (bands, table_bounds, header_divider_y) = collect_segment_initial_bands(segment, spans)?;
     let raw_header_rows = count_header_bands(&bands, header_divider_y);
-    let raw_body = if raw_header_rows > 0 && raw_header_rows < bands.len() {
-        &bands[raw_header_rows..]
+    let (raw_header, raw_body) = if raw_header_rows > 0 && raw_header_rows < bands.len() {
+        (&bands[..raw_header_rows], &bands[raw_header_rows..])
     } else {
-        &bands[..]
+        (&bands[..0], &bands[..])
     };
-    let cols = extract_column_intervals(raw_body, &bands);
+    let mut cols = extract_column_intervals(raw_body, &bands);
     if cols.len() < 2 {
         return None;
     }
+    refine_cols_with_header_runs(&mut cols, raw_header);
 
     let (grouped_bands, row_ys, header_rows, group_spans) =
         group_segment_bands(segment, sub_rules, bands, &cols, header_divider_y);
-    let table_bounds = BBox::new(left, bot_rule.y, right, top_y);
     if grouped_bands.len() < 2
         || !passes_table_guardrails(&grouped_bands, &cols, page_width, true)
         || looks_like_chart_candidate(table_bounds, &grouped_bands, &cols, spans, rects)
@@ -472,6 +453,38 @@ fn build_ruled_table_from_segment(
         double_rule_ys,
         used_line_indices,
     })
+}
+
+fn collect_segment_initial_bands(
+    segment: &[HorizontalRule],
+    spans: &[StyledSpan],
+) -> Option<(Vec<RowBand>, BBox, Option<f32>)> {
+    let top_rule = segment.first()?;
+    let bot_rule = segment.last()?;
+    let left = segment.iter().map(|r| r.left).fold(f32::INFINITY, f32::min);
+    let right = segment
+        .iter()
+        .map(|r| r.right)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let inside_spans =
+        collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, top_rule.y);
+    let mut bands = build_row_bands(&inside_spans);
+    let mut top_y = top_rule.y;
+    let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
+    if segment.len() == 2
+        && !first_band_looks_like_header(&bands)
+        && let Some(above) =
+            find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
+    {
+        header_divider_y = Some(top_rule.y);
+        top_y = above.top_y + 2.0;
+        bands.insert(0, above);
+    }
+    (bands.len() >= 2).then_some((
+        bands,
+        BBox::new(left, bot_rule.y, right, top_y),
+        header_divider_y,
+    ))
 }
 
 fn first_band_looks_like_header(bands: &[RowBand]) -> bool {
@@ -528,7 +541,11 @@ fn collect_segment_metadata(
     let mut used_line_indices: Vec<usize> = segment
         .iter()
         .flat_map(|r| r.line_indices.iter().copied())
-        .chain(sub_rules.iter().flat_map(|r| r.line_indices.iter().copied()))
+        .chain(
+            sub_rules
+                .iter()
+                .flat_map(|r| r.line_indices.iter().copied()),
+        )
         .collect();
     used_line_indices.sort_unstable();
     used_line_indices.dedup();
@@ -692,10 +709,10 @@ fn split_grouped_slot(
     }
     let mut group_spans = Vec::new();
     let mut label_cols = Vec::new();
-    for col in 0..cols.len() {
+    for (col, &col_interval) in cols.iter().enumerate() {
         let prim_hits = primary
             .iter()
-            .filter(|b| band_occupies_col(b, cols[col]))
+            .filter(|b| band_occupies_col(b, col_interval))
             .count();
         let single_hits = singles.iter().filter(|&&(c, _)| c == col).count();
         if prim_hits == 0 && single_hits == 1 {
@@ -738,7 +755,7 @@ fn band_occupies_col(band: &RowBand, col: ColInterval) -> bool {
         .any(|r| r.bbox.right.0 >= col.left - 1.0 && r.bbox.left.0 <= col.right + 1.0)
 }
 
-fn find_owner_record_above<'a>(records: &'a mut [RowBand], baseline: f32) -> Option<&'a mut RowBand> {
+fn find_owner_record_above(records: &mut [RowBand], baseline: f32) -> Option<&mut RowBand> {
     let idx = records
         .iter()
         .rposition(|r| r.baseline >= baseline)
@@ -779,8 +796,14 @@ fn append_owned_slot_records(
 }
 
 fn merge_row_band_slice(slice: &[&RowBand]) -> RowBand {
-    let top_y = slice.iter().map(|b| b.top_y).fold(f32::NEG_INFINITY, f32::max);
-    let bottom_y = slice.iter().map(|b| b.bottom_y).fold(f32::INFINITY, f32::min);
+    let top_y = slice
+        .iter()
+        .map(|b| b.top_y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom_y = slice
+        .iter()
+        .map(|b| b.bottom_y)
+        .fold(f32::INFINITY, f32::min);
     let baseline = slice.first().map_or(bottom_y, |b| b.baseline);
     let font_size = slice.first().map_or(10.0, |b| b.font_size);
     let mut runs = Vec::new();
@@ -924,8 +947,15 @@ fn build_borderless_table_from_block(
     if block.len() < 2 {
         return None;
     }
-    let body_slice = if block.len() >= 3 { &block[1..] } else { block };
-    let cols = extract_column_intervals(body_slice, block);
+    let (header_slice, body_slice) = if block.len() >= 3 {
+        (&block[..1], &block[1..])
+    } else {
+        (&block[..0], block)
+    };
+    let mut cols = extract_column_intervals(body_slice, block);
+    if cols.len() >= 2 {
+        refine_cols_with_header_runs(&mut cols, header_slice);
+    }
     if !passes_table_guardrails(block, &cols, page_width, false) {
         return None;
     }
@@ -972,7 +1002,8 @@ fn expand_spans_by_wide_gaps(
 ) -> Vec<StyledSpan> {
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
-        if span.is_empty() || span.is_whitespace_only() || overlaps_collection(span.bbox, existing) {
+        if span.is_empty() || span.is_whitespace_only() || overlaps_collection(span.bbox, existing)
+        {
             continue;
         }
         split_span_by_wide_gaps(span, &mut out);
@@ -999,7 +1030,9 @@ fn split_span_by_wide_gaps(span: &StyledSpan, out: &mut Vec<StyledSpan>) {
             let ws_len = i - ws_start;
             let x_start = span.symbol_boundary_x(ws_start).unwrap_or(0.0);
             let x_end = span.symbol_boundary_x(i).unwrap_or(x_start);
-            if ws_start > seg_start && i < chars.len() && (ws_len >= 3 || x_end - x_start >= min_gap)
+            if ws_start > seg_start
+                && i < chars.len()
+                && (ws_len >= 3 || x_end - x_start >= min_gap)
             {
                 split_ranges.push((seg_start, ws_start));
                 seg_start = i;
@@ -1131,6 +1164,29 @@ fn extract_column_intervals(primary_bands: &[RowBand], all_bands: &[RowBand]) ->
     merge_x_intervals(intervals)
 }
 
+fn refine_cols_with_header_runs(cols: &mut [ColInterval], header_bands: &[RowBand]) {
+    if cols.len() < 2 || header_bands.is_empty() {
+        return;
+    }
+    for band in header_bands {
+        for run in &band.runs {
+            let cx = run.bbox.center().0.0;
+            let Some((best_idx, _)) = cols.iter().enumerate().min_by(|(_, a), (_, b)| {
+                (cx - a.center()).abs().total_cmp(&(cx - b.center()).abs())
+            }) else {
+                continue;
+            };
+            let clear_left = best_idx == 0 || run.bbox.left.0 > cols[best_idx - 1].right + 1.0;
+            let clear_right =
+                best_idx + 1 == cols.len() || run.bbox.right.0 < cols[best_idx + 1].left - 1.0;
+            if clear_left && clear_right {
+                cols[best_idx].left = cols[best_idx].left.min(run.bbox.left.0);
+                cols[best_idx].right = cols[best_idx].right.max(run.bbox.right.0);
+            }
+        }
+    }
+}
+
 fn merge_x_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<ColInterval> {
     if intervals.is_empty() {
         return Vec::new();
@@ -1184,7 +1240,9 @@ fn passes_table_guardrails(
     if all_bands_numeric(bands) && (bands.len() <= 2 || !has_column_alignment(bands, cols)) {
         return false;
     }
-    if !has_horizontal_rules && (cell_fill_ratio(bands, cols) < 0.5 || !has_column_alignment(bands, cols)) {
+    if !has_horizontal_rules
+        && (cell_fill_ratio(bands, cols) < 0.5 || !has_column_alignment(bands, cols))
+    {
         return false;
     }
     if has_horizontal_rules
@@ -1351,9 +1409,9 @@ fn has_tabular_two_col_signal(bands: &[RowBand], cols: &[ColInterval]) -> bool {
     let col1_numeric = bands[1..]
         .iter()
         .filter(|b| {
-            b.runs
-                .iter()
-                .any(|r| r.bbox.center().0.0 >= cols[1].left - 2.0 && looks_numeric_cell(r.text.trim()))
+            b.runs.iter().any(|r| {
+                r.bbox.center().0.0 >= cols[1].left - 2.0 && looks_numeric_cell(r.text.trim())
+            })
         })
         .count();
     col1_numeric * 2 >= bands.len().saturating_sub(1)
@@ -1417,7 +1475,12 @@ fn best_alignment_ratio(values: &[f32], tol: f32) -> f32 {
     }
     let best_count = values
         .iter()
-        .map(|&anchor| values.iter().filter(|&&v| (v - anchor).abs() <= tol).count())
+        .map(|&anchor| {
+            values
+                .iter()
+                .filter(|&&v| (v - anchor).abs() <= tol)
+                .count()
+        })
         .max()
         .unwrap_or(0);
     best_count as f32 / values.len() as f32
@@ -1463,9 +1526,32 @@ fn build_table_from_bands(
             &mut grid,
         );
     }
-    populate_group_row_spans(page, group_spans, &x_coords, &y_coords, &mut cells, &mut grid);
-    fill_remaining_grid_cells(page, header_rows, &x_coords, &y_coords, &mut cells, &mut grid);
-    assemble_table(page, col_count, x_coords, y_coords, cells, &grid, header_rows, is_borderless)
+    populate_group_row_spans(
+        page,
+        group_spans,
+        &x_coords,
+        &y_coords,
+        &mut cells,
+        &mut grid,
+    );
+    fill_remaining_grid_cells(
+        page,
+        header_rows,
+        &x_coords,
+        &y_coords,
+        &mut cells,
+        &mut grid,
+    );
+    assemble_table(
+        page,
+        col_count,
+        x_coords,
+        y_coords,
+        cells,
+        &grid,
+        header_rows,
+        is_borderless,
+    )
 }
 
 fn populate_group_row_spans(
@@ -1479,9 +1565,7 @@ fn populate_group_row_spans(
     let row_count = grid.len();
     let col_count = grid.first().map_or(0, Vec::len);
     for span in group_spans {
-        if span.row_span < 2
-            || span.col >= col_count
-            || span.start_row + span.row_span > row_count
+        if span.row_span < 2 || span.col >= col_count || span.start_row + span.row_span > row_count
         {
             continue;
         }
@@ -1496,7 +1580,14 @@ fn populate_group_row_spans(
             x_coords[span.col + 1],
             y_coords[span.start_row],
         );
-        cells.push(TableCell::new(page, span.start_row, span.col, span.row_span, 1, bbox));
+        cells.push(TableCell::new(
+            page,
+            span.start_row,
+            span.col,
+            span.row_span,
+            1,
+            bbox,
+        ));
         for row in grid.iter_mut().skip(span.start_row).take(span.row_span) {
             row[span.col] = Some(cid);
         }
@@ -1552,7 +1643,12 @@ fn assemble_table(
         .map(|r| TableRow {
             id: None,
             row_index: r,
-            bbox: BBox::new(x_coords[0], y_coords[r + 1], x_coords[col_count], y_coords[r]),
+            bbox: BBox::new(
+                x_coords[0],
+                y_coords[r + 1],
+                x_coords[col_count],
+                y_coords[r],
+            ),
             cell_ids: grid[r].iter().map(|id| id.unwrap()).collect(),
             is_header_row: r < header_rows,
         })
@@ -1588,10 +1684,9 @@ fn assemble_table(
 fn compute_x_coords(cols: &[ColInterval], outer: Option<(f32, f32)>) -> Vec<f32> {
     let mut xs = Vec::with_capacity(cols.len() + 1);
     let left_edge = outer.map_or(cols[0].left - 2.0, |(l, _)| l.min(cols[0].left - 1.0));
-    let right_edge = outer.map_or(
-        cols[cols.len() - 1].right + 2.0,
-        |(_, r)| r.max(cols[cols.len() - 1].right + 1.0),
-    );
+    let right_edge = outer.map_or(cols[cols.len() - 1].right + 2.0, |(_, r)| {
+        r.max(cols[cols.len() - 1].right + 1.0)
+    });
     xs.push(left_edge);
     for pair in cols.windows(2) {
         xs.push(0.5 * (pair[0].right + pair[1].left));
@@ -1644,8 +1739,6 @@ fn populate_spanning_header_cells(
     cells: &mut Vec<TableCell>,
     grid: &mut [Vec<Option<CellId>>],
 ) {
-    let header_rows = header_bands.len();
-    let col_count = cols.len();
     for (r, band) in header_bands.iter().enumerate() {
         for run in &band.runs {
             let Some((c_start, c_end)) =
@@ -1663,7 +1756,12 @@ fn populate_spanning_header_cells(
                 c_start,
                 1,
                 c_end - c_start + 1,
-                BBox::new(x_coords[c_start], y_coords[r + 1], x_coords[c_end + 1], y_coords[r]),
+                BBox::new(
+                    x_coords[c_start],
+                    y_coords[r + 1],
+                    x_coords[c_end + 1],
+                    y_coords[r],
+                ),
             );
             cell.kind = TableCellKind::Header;
             cells.push(cell);
@@ -1672,13 +1770,36 @@ fn populate_spanning_header_cells(
             }
         }
     }
+    populate_vertical_header_spans(
+        page,
+        header_bands,
+        cols.len(),
+        x_coords,
+        y_coords,
+        cells,
+        grid,
+    );
+}
+
+fn populate_vertical_header_spans(
+    page: PageIndex,
+    header_bands: &[RowBand],
+    col_count: usize,
+    x_coords: &[f32],
+    y_coords: &[f32],
+    cells: &mut Vec<TableCell>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let header_rows = header_bands.len();
     for c in 0..col_count {
         if grid[0][c].is_some() {
             continue;
         }
         let col_has_top = band_has_run_in_col(&header_bands[0], x_coords[c], x_coords[c + 1]);
-        let below_empty = (1..header_rows)
-            .all(|r| grid[r][c].is_none() && !band_has_run_in_col(&header_bands[r], x_coords[c], x_coords[c + 1]));
+        let below_empty = (1..header_rows).all(|r| {
+            grid[r][c].is_none()
+                && !band_has_run_in_col(&header_bands[r], x_coords[c], x_coords[c + 1])
+        });
         if col_has_top && below_empty {
             let cid = CellId::new(cells.len());
             let mut cell = TableCell::new(
@@ -1687,7 +1808,12 @@ fn populate_spanning_header_cells(
                 c,
                 header_rows,
                 1,
-                BBox::new(x_coords[c], y_coords[header_rows], x_coords[c + 1], y_coords[0]),
+                BBox::new(
+                    x_coords[c],
+                    y_coords[header_rows],
+                    x_coords[c + 1],
+                    y_coords[0],
+                ),
             );
             cell.kind = TableCellKind::Header;
             cells.push(cell);
