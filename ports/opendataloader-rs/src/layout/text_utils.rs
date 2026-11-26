@@ -30,11 +30,151 @@ const POSSIBLE_BULLET_CHARS: &str = "∘*+-.=‐‑‒–—―•‣․‧※�
 \u{F046}\u{F06C}\u{F06D}\u{F06E}\u{F06F}\u{F070}\u{F071}\u{F072}\u{F073}\u{F074}\u{F075}\u{F076}\u{F077}\u{F09E}\u{F09F}\u{F0A0}\u{F0A1}\u{F0A2}\u{F0A3}\u{F0A4}\u{F0A5}\u{F0A6}\u{F0A7}\u{F0A8}\u{F0A9}\u{F0AA}\u{F0AB}\u{F0AC}\u{F0AD}\u{F0AE}\u{F0AF}\u{F0B2}\u{F0B6}\u{F0D8}\u{F0DC}\u{F0E0}\u{F0E8}\u{F0FC}\u{F0FE}\
 \u{F007E}\u{F02EA}\u{F02EB}\u{F02EC}\u{F02ED}\u{F02EE}\u{F02EF}\u{F02F0}\u{F02F1}\u{F02F2}\u{F02F3}\u{F02F4}\u{F02F5}\u{F02F6}\u{F02F7}\u{F02F8}\u{F02F9}\u{F02FA}\u{F02FB}\u{F02FC}";
 
-const COMPOUND_HYPHEN_PREFIXES: &[&str] = &[
-    "self", "well", "non", "anti", "multi", "cross", "mid", "high", "low", "full", "half", "open",
-    "real", "long", "short", "two", "three", "four", "five", "co", "sub", "pre", "post", "re",
-    "ex", "e", "x",
+const STANDALONE_HYPHEN_PREFIXES: &[&str] = &[
+    "self", "well", "non", "anti", "cross", "half", "full", "part", "high", "low", "long", "short",
+    "real", "open", "two", "three", "four", "five", "ex", "quasi", "vice",
 ];
+
+const COMPOUND_SUFFIX_WORDS: &[&str] = &[
+    "effective",
+    "known",
+    "based",
+    "driven",
+    "oriented",
+    "free",
+    "level",
+    "scale",
+    "term",
+    "time",
+    "wide",
+    "wise",
+    "style",
+    "type",
+    "like",
+    "proof",
+    "ready",
+    "friendly",
+    "related",
+    "specific",
+    "bound",
+    "safe",
+    "native",
+    "aware",
+    "rich",
+    "heavy",
+    "light",
+    "only",
+    "first",
+    "class",
+    "grade",
+    "order",
+    "stage",
+    "phase",
+    "step",
+    "fold",
+    "side",
+    "rate",
+    "size",
+    "cost",
+    "value",
+    "quality",
+    "density",
+    "speed",
+    "power",
+    "range",
+    "point",
+    "space",
+    "layer",
+    "frame",
+    "model",
+    "state",
+    "made",
+    "built",
+];
+
+const BOUND_LATIN_PREFIXES: &[&str] = &[
+    "re", "de", "co", "in", "un", "im", "il", "ir", "en", "em", "dis", "mis", "pre", "pro", "sub",
+    "sup", "com", "con", "col", "cor", "per", "par", "inter", "intra", "intro", "trans", "super",
+    "hyper", "under", "counter", "extra", "ultra", "circum", "contra",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HyphenAction {
+    RemoveHyphen,
+    KeepHyphen,
+    SpaceAfter,
+}
+
+pub trait HyphenationPolicy {
+    fn decide(
+        &self,
+        left_stem: &str,
+        right_word: &str,
+        first_char: char,
+        has_explicit_soft_hyphen: bool,
+    ) -> HyphenAction;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultHyphenationPolicy;
+
+impl HyphenationPolicy for DefaultHyphenationPolicy {
+    fn decide(
+        &self,
+        left_stem: &str,
+        right_word: &str,
+        first_char: char,
+        has_explicit_soft_hyphen: bool,
+    ) -> HyphenAction {
+        if has_explicit_soft_hyphen {
+            return HyphenAction::RemoveHyphen;
+        }
+        if !first_char.is_alphanumeric() {
+            return HyphenAction::SpaceAfter;
+        }
+        if left_stem.is_empty() {
+            return HyphenAction::SpaceAfter;
+        }
+        let lower_left = left_stem.to_ascii_lowercase();
+        let is_url = lower_left.starts_with("http://")
+            || lower_left.starts_with("https://")
+            || lower_left.starts_with("www.");
+        if left_stem.contains('-')
+            || is_url
+            || first_char.is_ascii_uppercase()
+            || first_char.is_ascii_digit()
+        {
+            return HyphenAction::KeepHyphen;
+        }
+        if !first_char.is_ascii_lowercase() || !left_stem.chars().all(|c| c.is_ascii_alphabetic()) {
+            return HyphenAction::SpaceAfter;
+        }
+        if left_stem.len() == 1 {
+            return HyphenAction::KeepHyphen;
+        }
+        let lower_right = right_word.to_ascii_lowercase();
+        if is_likely_hyphenated_compound(&lower_left, &lower_right) {
+            HyphenAction::KeepHyphen
+        } else {
+            HyphenAction::RemoveHyphen
+        }
+    }
+}
+
+fn is_likely_hyphenated_compound(left: &str, right: &str) -> bool {
+    if STANDALONE_HYPHEN_PREFIXES.contains(&left) {
+        return true;
+    }
+    if matches!(left, "re" | "co" | "de" | "pre")
+        && let Some(last) = left.chars().last()
+        && right.starts_with(last)
+    {
+        return true;
+    }
+    left.len() >= 3
+        && !BOUND_LATIN_PREFIXES.contains(&left)
+        && COMPOUND_SUFFIX_WORDS.contains(&right)
+}
 
 const CHINESE_NUMERAL_CHARS: &str = "一二三四五六七八九十百千万零〇";
 
@@ -176,6 +316,10 @@ fn is_numeric_glue(prev: &StyledSpan, left: char, right: char) -> bool {
 }
 
 pub fn join_lines_text(lines: &[TextLine]) -> String {
+    join_lines_text_with_policy(lines, &DefaultHyphenationPolicy)
+}
+
+pub fn join_lines_text_with_policy(lines: &[TextLine], policy: &dyn HyphenationPolicy) -> String {
     if lines.is_empty() {
         return String::new();
     }
@@ -187,7 +331,7 @@ pub fn join_lines_text(lines: &[TextLine]) -> String {
             continue;
         }
         if idx > 0 && !out.is_empty() {
-            append_joined_line(&mut out, trimmed);
+            append_joined_line(&mut out, trimmed, policy);
         } else {
             out.push_str(trimmed);
         }
@@ -195,7 +339,7 @@ pub fn join_lines_text(lines: &[TextLine]) -> String {
     out
 }
 
-fn append_joined_line(out: &mut String, next: &str) {
+fn append_joined_line(out: &mut String, next: &str, policy: &dyn HyphenationPolicy) {
     let Some(last_char) = out.chars().last() else {
         out.push_str(next);
         return;
@@ -208,14 +352,22 @@ fn append_joined_line(out: &mut String, next: &str) {
         out.push_str(next);
         return;
     }
-    if last_char == '-' && should_dehyphenate(out, next, first_char) {
-        out.pop();
-        out.push_str(next);
-        return;
-    }
-    if last_char == '-' && keep_hyphen_without_space(out, first_char) {
-        out.push_str(next);
-        return;
+    if last_char == '-' {
+        let token = last_word_token(out);
+        let stem = token.strip_suffix('-').unwrap_or("");
+        let right_word = leading_alpha_word(next);
+        match policy.decide(stem, right_word, first_char, false) {
+            HyphenAction::RemoveHyphen => {
+                out.pop();
+                out.push_str(next);
+                return;
+            }
+            HyphenAction::KeepHyphen => {
+                out.push_str(next);
+                return;
+            }
+            HyphenAction::SpaceAfter => {}
+        }
     }
     if should_join_without_space(last_char, first_char) {
         out.push_str(next);
@@ -225,40 +377,18 @@ fn append_joined_line(out: &mut String, next: &str) {
     }
 }
 
-fn should_dehyphenate(out: &str, _next: &str, first_char: char) -> bool {
-    if !first_char.is_ascii_lowercase() {
-        return false;
-    }
-    let token = last_word_token(out);
-    let stem = token.strip_suffix('-').unwrap_or("");
-    if stem.len() < 2 || !stem.chars().all(|c| c.is_ascii_alphabetic()) {
-        return false;
-    }
-    let lower = stem.to_ascii_lowercase();
-    !COMPOUND_HYPHEN_PREFIXES.contains(&lower.as_str())
-}
-
-fn keep_hyphen_without_space(out: &str, first_char: char) -> bool {
-    if !first_char.is_alphanumeric() {
-        return false;
-    }
-    let token = last_word_token(out);
-    let stem = token.strip_suffix('-').unwrap_or("");
-    if stem.is_empty() {
-        return false;
-    }
-    let lower = stem.to_ascii_lowercase();
-    stem.contains('-')
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("www.")
-        || COMPOUND_HYPHEN_PREFIXES.contains(&lower.as_str())
-        || first_char.is_ascii_uppercase()
-        || first_char.is_ascii_digit()
+fn leading_alpha_word(text: &str) -> &str {
+    let end = text
+        .char_indices()
+        .find(|&(_, ch)| !ch.is_ascii_alphabetic())
+        .map_or(text.len(), |(idx, _)| idx);
+    &text[..end]
 }
 
 fn last_word_token(text: &str) -> &str {
-    text.rsplit(|c: char| c.is_whitespace()).next().unwrap_or("")
+    text.rsplit(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or("")
 }
 
 fn should_join_without_space(last_char: char, first_char: char) -> bool {
@@ -291,10 +421,7 @@ pub fn are_same_baseline(a: &StyledSpan, b: &StyledSpan) -> bool {
     )
 }
 
-pub fn count_one_line_probability(
-    prev_line: &mut TextLine,
-    next_span: &mut StyledSpan,
-) -> f32 {
+pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut StyledSpan) -> f32 {
     let Some(last) = prev_line.last_span() else {
         return 0.0;
     };
@@ -316,7 +443,8 @@ pub fn count_one_line_probability(
     let normal_base = baseline_diff.abs().min(centers_diff);
     let normal_prob = normal_text_probability(normal_base, font_size_diff.abs());
 
-    if let Some((prob, format)) = best_script_match(baseline_diff, font_size_diff, true, normal_prob)
+    if let Some((prob, format)) =
+        best_script_match(baseline_diff, font_size_diff, true, normal_prob)
     {
         next_span.format = format;
         return prob;
@@ -354,8 +482,18 @@ fn best_script_match(
                 && baseline_diff < -SUBSCRIPT_BASELINE_THRESHOLD,
         )
     };
-    let sup = script_probability(sup_cond, baseline_diff.abs(), font_size_diff.abs(), SUPERSCRIPT_PARAMS);
-    let sub = script_probability(sub_cond, baseline_diff.abs(), font_size_diff.abs(), SUBSCRIPT_PARAMS);
+    let sup = script_probability(
+        sup_cond,
+        baseline_diff.abs(),
+        font_size_diff.abs(),
+        SUPERSCRIPT_PARAMS,
+    );
+    let sub = script_probability(
+        sub_cond,
+        baseline_diff.abs(),
+        font_size_diff.abs(),
+        SUBSCRIPT_PARAMS,
+    );
     let best = sup.max(sub);
     if best > TO_LINE_PROBABILITY_THRESHOLD.max(normal_prob) {
         let format = if sup > sub {
@@ -627,7 +765,19 @@ fn is_korean_list_label(text: &str) -> bool {
     let second = chars.next();
     if matches!(
         first,
-        'ㄱ' | 'ㄴ' | 'ㄷ' | 'ㄹ' | 'ㅁ' | 'ㅂ' | 'ㅅ' | 'ㅇ' | 'ㅈ' | 'ㅊ' | 'ㅋ' | 'ㅌ' | 'ㅍ' | 'ㅎ'
+        'ㄱ' | 'ㄴ'
+            | 'ㄷ'
+            | 'ㄹ'
+            | 'ㅁ'
+            | 'ㅂ'
+            | 'ㅅ'
+            | 'ㅇ'
+            | 'ㅈ'
+            | 'ㅊ'
+            | 'ㅋ'
+            | 'ㅌ'
+            | 'ㅍ'
+            | 'ㅎ'
     ) && matches!(second, Some('.' | ')' | ']' | '>'))
     {
         return true;
@@ -701,8 +851,7 @@ fn is_page_label_part(part: &str) -> bool {
     if part.chars().count() == 1 || part.chars().any(|c| c.is_ascii_digit()) {
         return true;
     }
-    let single_case =
-        part == part.to_ascii_lowercase() || part == part.to_ascii_uppercase();
+    let single_case = part == part.to_ascii_lowercase() || part == part.to_ascii_uppercase();
     single_case && is_roman_numeral(part)
 }
 
@@ -913,7 +1062,19 @@ fn classify_korean_or_symbol_label(text: &str) -> Option<BulletLabelKind> {
     let second = chars.next();
     if matches!(
         first,
-        'ㄱ' | 'ㄴ' | 'ㄷ' | 'ㄹ' | 'ㅁ' | 'ㅂ' | 'ㅅ' | 'ㅇ' | 'ㅈ' | 'ㅊ' | 'ㅋ' | 'ㅌ' | 'ㅍ' | 'ㅎ'
+        'ㄱ' | 'ㄴ'
+            | 'ㄷ'
+            | 'ㄹ'
+            | 'ㅁ'
+            | 'ㅂ'
+            | 'ㅅ'
+            | 'ㅇ'
+            | 'ㅈ'
+            | 'ㅊ'
+            | 'ㅋ'
+            | 'ㅌ'
+            | 'ㅍ'
+            | 'ㅎ'
     ) && matches!(second, Some('.' | ')' | ']' | '>'))
     {
         return Some(BulletLabelKind::KoreanJamo);
@@ -976,7 +1137,10 @@ pub fn is_heading_numbering_prefix(text: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     for kw in ["chapter ", "section ", "appendix ", "part "] {
         if let Some(rest) = lower.strip_prefix(kw)
-            && rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
         {
             return true;
         }

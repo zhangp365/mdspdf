@@ -127,9 +127,10 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
     let page = Page::load(document, raw_index)?;
     let geometry = PageGeometry::read(&page);
-    let text_page = TextPage::load(&page)?;
-    let (texts, char_counts) = text::extract_text_page(&text_page, &geometry);
     let extracted_objects = objects::extract_page_objects(&page, &geometry);
+    let text_page = TextPage::load(&page)?;
+    let (texts, char_counts) =
+        text::extract_text_page(&text_page, &geometry, &extracted_objects.text_paint_orders);
     let page_links = links::extract_links(document, &page, &geometry);
     let stats = evaluate_page_stats(
         geometry.effective_box(),

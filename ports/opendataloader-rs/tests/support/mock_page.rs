@@ -1,8 +1,8 @@
 use opendataloader_rs::model::{
     BBox, FilledRect, FontFlags, FontSize, HeaderFooter, HeaderFooterKind, Heading, HeadingLevel,
     ImageBox, ImageNode, LayoutNode, LineArtNode, LineOrientation, LinkAnnot, PageIndex, PageStats,
-    Paragraph, Pt, RawDocument, RawPage, Rgba, RotationDeg, StyledSpan, TextFormat, TextLine,
-    TextRenderMode, TextSpan, VectorLine,
+    PaintOrder, Paragraph, Pt, RawDocument, RawPage, Rgba, RotationDeg, StyledSpan, TextFormat,
+    TextLine, TextRenderMode, TextSpan, VectorLine,
 };
 
 pub fn make_styled_span(
@@ -26,6 +26,9 @@ pub fn make_styled_span(
         is_monospace: false,
         rotation: RotationDeg::ZERO,
         fill_color: Rgba::BLACK,
+        stroke_color: None,
+        render_mode: TextRenderMode::Fill,
+        paint_order: PaintOrder::default(),
         format: TextFormat::Normal,
         is_strikethrough: false,
         is_underlined: false,
@@ -34,6 +37,7 @@ pub fn make_styled_span(
         symbol_ends: Vec::new(),
         preceded_by_space: false,
         followed_by_space: false,
+        ends_with_pdf_hyphen: false,
     }
 }
 
@@ -70,14 +74,10 @@ pub fn make_text_line(
     )
 }
 
-pub fn make_line_node(
-    text: &str,
-    left: f32,
-    bottom: f32,
-    right: f32,
-    top: f32,
-) -> LayoutNode {
-    LayoutNode::TextLine(make_text_line(0, text, left, bottom, right, top, 10.0, bottom))
+pub fn make_line_node(text: &str, left: f32, bottom: f32, right: f32, top: f32) -> LayoutNode {
+    LayoutNode::TextLine(make_text_line(
+        0, text, left, bottom, right, top, 10.0, bottom,
+    ))
 }
 
 pub fn make_line_node_sized(
@@ -88,7 +88,9 @@ pub fn make_line_node_sized(
     top: f32,
     font_size: f32,
 ) -> LayoutNode {
-    LayoutNode::TextLine(make_text_line(0, text, left, bottom, right, top, font_size, bottom))
+    LayoutNode::TextLine(make_text_line(
+        0, text, left, bottom, right, top, font_size, bottom,
+    ))
 }
 
 pub fn make_heading_node(
@@ -146,6 +148,7 @@ pub fn make_image_node(left: f32, bottom: f32, right: f32, top: f32) -> LayoutNo
             pixel_height: 100,
             area_ratio: 0.05,
             has_transparency: false,
+            paint_order: PaintOrder::default(),
         },
     })
 }
@@ -190,6 +193,7 @@ pub fn make_raw_span(
         loose_bbox: bbox,
         origin: (Pt(left), Pt(baseline)),
         font_name: "Helvetica".to_string(),
+        raw_font_size: FontSize::new(font_size),
         font_size: FontSize::new(font_size),
         font_weight: Some(400),
         font_flags: FontFlags::default(),
@@ -199,20 +203,17 @@ pub fn make_raw_span(
         fill_color: Rgba::BLACK,
         stroke_color: None,
         render_mode: TextRenderMode::Fill,
+        paint_order: PaintOrder::default(),
         has_unicode_map_error: false,
         is_generated: false,
         char_count: text.chars().count(),
         symbol_ends: Vec::new(),
         followed_by_space: false,
+        ends_with_pdf_hyphen: false,
     }
 }
 
-pub fn make_raw_page(
-    page: u32,
-    width: f32,
-    height: f32,
-    texts: Vec<TextSpan>,
-) -> RawPage {
+pub fn make_raw_page(page: u32, width: f32, height: f32, texts: Vec<TextSpan>) -> RawPage {
     RawPage {
         index: PageIndex::from_zero_based(page),
         media_box: BBox::new(0.0, 0.0, width, height),
@@ -236,10 +237,19 @@ pub fn make_raw_document(pages: Vec<RawPage>) -> RawDocument {
     }
 }
 
-pub fn make_filled_rect(left: f32, bottom: f32, right: f32, top: f32, fill_color: Rgba) -> FilledRect {
+pub fn make_filled_rect(
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32,
+    fill_color: Rgba,
+) -> FilledRect {
     FilledRect {
         bbox: BBox::new(left, bottom, right, top),
         fill_color,
+        paint_order: PaintOrder::default(),
+        is_exact_rect: true,
+        color_uncertain: fill_color.a < 255,
     }
 }
 

@@ -10,13 +10,73 @@ pub mod reading_order;
 pub mod text_utils;
 
 use crate::model::{
-    BBox, HeaderFooter, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage, NodeId, RawDocument,
-    RawPage,
+    BBox, HeaderFooter, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage, NodeId, PageIndex,
+    RawDocument, RawPage, SelectedPageSlot,
 };
-use std::{collections::HashMap, sync::mpsc, thread};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+    thread,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct PageSlotMap {
+    slot_to_page: Vec<PageIndex>,
+    page_to_slot: HashMap<PageIndex, SelectedPageSlot>,
+}
+
+impl PageSlotMap {
+    pub fn from_raw_pages(raw_pages: &[RawPage]) -> Self {
+        let mut slot_to_page = Vec::with_capacity(raw_pages.len());
+        let mut page_to_slot = HashMap::with_capacity(raw_pages.len());
+        for (idx, page) in raw_pages.iter().enumerate() {
+            let slot = SelectedPageSlot::new(idx);
+            slot_to_page.push(page.index);
+            page_to_slot.entry(page.index).or_insert(slot);
+        }
+        Self {
+            slot_to_page,
+            page_to_slot,
+        }
+    }
+
+    pub fn from_pages(pages: &[Vec<LayoutNode>]) -> Self {
+        let mut slot_to_page = Vec::with_capacity(pages.len());
+        let mut page_to_slot = HashMap::with_capacity(pages.len());
+        for (idx, nodes) in pages.iter().enumerate() {
+            let page = nodes
+                .first()
+                .map_or_else(|| PageIndex::from_zero_based(idx as u32), LayoutNode::page);
+            let slot = SelectedPageSlot::new(idx);
+            slot_to_page.push(page);
+            page_to_slot.entry(page).or_insert(slot);
+        }
+        Self {
+            slot_to_page,
+            page_to_slot,
+        }
+    }
+
+    pub fn slot_of(&self, page: PageIndex) -> Option<SelectedPageSlot> {
+        self.page_to_slot.get(&page).copied()
+    }
+
+    pub fn page_of(&self, slot: SelectedPageSlot) -> Option<PageIndex> {
+        self.slot_to_page.get(slot.index()).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.slot_to_page.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slot_to_page.is_empty()
+    }
+}
 
 pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocument {
     let workers = resolve_worker_count(config.threads, doc.pages.len());
+    let slot_map = PageSlotMap::from_raw_pages(&doc.pages);
     let mut page_nodes = map_pages_parallel(&doc.pages, workers, |page| {
         let filtered = filter::filter_page(page, config);
         line::build_page_lines(filtered, config)
@@ -27,27 +87,29 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         .map(|page| Some(page.effective_box()))
         .collect();
 
-    header_footer::process_headers_and_footers(&mut page_nodes, &page_boxes);
-    list::process_lists(&mut page_nodes, false);
+    header_footer::process_headers_and_footers_with_slots(&mut page_nodes, &page_boxes, &slot_map);
+    list::process_lists_with_slots(&mut page_nodes, &slot_map, false);
 
-    let mut page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
+    let page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
         let nodes = paragraph::process_page_paragraphs(nodes);
-        let mut nodes = list::process_lists_from_text_nodes(nodes);
-        heading::process_headings(&mut nodes, false);
+        list::process_lists_from_text_nodes(nodes)
+    });
+    let doc_stats = build_document_text_statistics(&page_nodes, workers);
+    let mut page_nodes = map_owned_parallel(page_nodes, workers, |mut nodes| {
+        heading::process_headings_with_stats(&mut nodes, &doc_stats, false);
         nodes
     });
 
     let mut next_id = assign_document_node_ids(&mut page_nodes);
-
     for nodes in &mut page_nodes {
         caption::process_captions(nodes);
     }
-
     list::check_neighbor_lists(&mut page_nodes);
     for nodes in &mut page_nodes {
         let owned = std::mem::take(nodes);
         *nodes = list::nest_lists_below_bullet_lines(owned, &mut next_id);
     }
+    sanitize_document_references(&mut page_nodes);
     heading::detect_headings_levels(&mut page_nodes);
     heading::detect_levels(&mut page_nodes);
 
@@ -56,13 +118,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
-
-    let pages = doc
-        .pages
-        .iter()
-        .zip(page_nodes)
-        .map(|(raw, nodes)| finalize_layout_page(raw, nodes, config.include_header_footer))
-        .collect();
+    let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
     LayoutDocument {
         page_count: doc.page_count,
@@ -71,9 +127,47 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     }
 }
 
+fn build_document_text_statistics(
+    page_nodes: &[Vec<LayoutNode>],
+    workers: usize,
+) -> heading::TextNodeStatistics {
+    let page_stats = map_pages_parallel(page_nodes, workers, |nodes| {
+        heading::collect_page_statistics(nodes)
+    });
+    let mut doc_stats = heading::TextNodeStatistics::default();
+    for stats in &page_stats {
+        doc_stats.merge(stats);
+    }
+    doc_stats.finalize();
+    doc_stats
+}
+
+fn finalize_document_pages(
+    raw_pages: &[RawPage],
+    page_nodes: Vec<Vec<LayoutNode>>,
+    include_header_footer: bool,
+) -> Vec<LayoutPage> {
+    let mut pages: Vec<LayoutPage> = raw_pages
+        .iter()
+        .zip(page_nodes)
+        .map(|(raw, nodes)| finalize_layout_page(raw, nodes, include_header_footer))
+        .collect();
+    if !include_header_footer {
+        let mut body_pages: Vec<Vec<LayoutNode>> = pages
+            .iter_mut()
+            .map(|p| std::mem::take(&mut p.nodes))
+            .collect();
+        sanitize_document_references(&mut body_pages);
+        for (page, nodes) in pages.iter_mut().zip(body_pages) {
+            page.nodes = nodes;
+        }
+    }
+    pages
+}
+
 pub fn analyze_page(raw: &RawPage, config: &LayoutConfig) -> LayoutPage {
     let doc = RawDocument {
-        page_count: 1,
+        page_count: raw.index.one_based().max(1),
         pages: vec![raw.clone()],
         has_encoding_issues: raw.stats.has_encoding_issues,
     };
@@ -117,10 +211,95 @@ pub fn assign_document_node_ids(pages: &mut [Vec<LayoutNode>]) -> usize {
     for page in pages.iter_mut() {
         assign_ids_in_slice(page, &mut next_id, &mut old_to_new);
     }
-    if !old_to_new.is_empty() {
-        list::remap_list_ids(pages, &old_to_new);
-    }
+    list::remap_list_ids(pages, &old_to_new);
+    sanitize_document_references(pages);
     next_id
+}
+
+pub fn sanitize_document_references(pages: &mut [Vec<LayoutNode>]) {
+    let mut list_links: HashMap<NodeId, (Option<NodeId>, Option<NodeId>)> = HashMap::new();
+    let mut visual_ids: HashSet<NodeId> = HashSet::new();
+    for page in pages.iter() {
+        collect_reference_targets(page, &mut list_links, &mut visual_ids);
+    }
+    for page in pages.iter_mut() {
+        prune_invalid_references(page, &list_links, &visual_ids);
+    }
+}
+
+fn collect_reference_targets(
+    nodes: &[LayoutNode],
+    list_links: &mut HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    visual_ids: &mut HashSet<NodeId>,
+) {
+    for node in nodes {
+        match node {
+            LayoutNode::List(list) => {
+                if let Some(id) = list.id {
+                    list_links.insert(id, (list.previous_list_id, list.next_list_id));
+                }
+                for item in &list.items {
+                    collect_reference_targets(&item.contents, list_links, visual_ids);
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => {
+                collect_reference_targets(&hf.contents, list_links, visual_ids);
+            }
+            LayoutNode::Image(img) => {
+                if let Some(id) = img.id {
+                    visual_ids.insert(id);
+                }
+            }
+            LayoutNode::LineArt(art) => {
+                if let Some(id) = art.id {
+                    visual_ids.insert(id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn prune_invalid_references(
+    nodes: &mut [LayoutNode],
+    list_links: &HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    visual_ids: &HashSet<NodeId>,
+) {
+    for node in nodes.iter_mut() {
+        match node {
+            LayoutNode::List(list) => {
+                let self_id = list.id;
+                list.previous_list_id = list.previous_list_id.filter(|&prev| {
+                    self_id.is_some_and(|cur| {
+                        prev != cur
+                            && list_links
+                                .get(&prev)
+                                .is_some_and(|&(_, next)| next == Some(cur))
+                    })
+                });
+                list.next_list_id = list.next_list_id.filter(|&next| {
+                    self_id.is_some_and(|cur| {
+                        next != cur
+                            && list_links
+                                .get(&next)
+                                .is_some_and(|&(prev, _)| prev == Some(cur))
+                    })
+                });
+                for item in &mut list.items {
+                    prune_invalid_references(&mut item.contents, list_links, visual_ids);
+                }
+            }
+            LayoutNode::Caption(caption) => {
+                caption.linked_content_id = caption
+                    .linked_content_id
+                    .filter(|id| visual_ids.contains(id));
+            }
+            LayoutNode::HeaderFooter(hf) => {
+                prune_invalid_references(&mut hf.contents, list_links, visual_ids);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn assign_ids_in_slice(

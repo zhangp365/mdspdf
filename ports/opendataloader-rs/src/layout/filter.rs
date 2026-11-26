@@ -81,7 +81,13 @@ fn build_initial_spans(raw: &RawPage) -> Vec<StyledSpan> {
     let mut spans = Vec::with_capacity(raw.texts.len());
     for raw_span in &raw.texts {
         let mut span = StyledSpan::from_raw(raw_span);
-        if !ocr_only_page && is_intrinsically_invisible(raw_span.render_mode, raw_span.fill_color) {
+        if !ocr_only_page
+            && is_intrinsically_invisible(
+                raw_span.render_mode,
+                raw_span.fill_color,
+                raw_span.stroke_color,
+            )
+        {
             span.is_hidden = true;
         }
         spans.push(span);
@@ -93,9 +99,24 @@ fn is_ocr_layered_scan(stats: &PageStats) -> bool {
     stats.visible_non_whitespace_chars < 10 && stats.invisible_non_whitespace_chars >= 20
 }
 
-fn is_intrinsically_invisible(render_mode: TextRenderMode, fill_color: Rgba) -> bool {
-    render_mode.is_invisible()
-        || (render_mode == TextRenderMode::Fill && fill_color.is_transparent())
+fn is_intrinsically_invisible(
+    render_mode: TextRenderMode,
+    fill_color: Rgba,
+    stroke_color: Option<Rgba>,
+) -> bool {
+    if render_mode.is_invisible() {
+        return true;
+    }
+    match render_mode {
+        TextRenderMode::Fill | TextRenderMode::FillClip => fill_color.is_transparent(),
+        TextRenderMode::Stroke | TextRenderMode::StrokeClip => {
+            stroke_color.is_none_or(Rgba::is_transparent)
+        }
+        TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip => {
+            fill_color.is_transparent() && stroke_color.is_none_or(Rgba::is_transparent)
+        }
+        _ => false,
+    }
 }
 
 pub fn remove_same_spans(spans: &mut Vec<StyledSpan>) {
@@ -106,17 +127,20 @@ pub fn remove_same_spans(spans: &mut Vec<StyledSpan>) {
     order.sort_by(|&a, &b| spans[a].text.cmp(&spans[b].text).then_with(|| a.cmp(&b)));
     let mut drop_flags = vec![false; spans.len()];
     let mut promote_bold = vec![false; spans.len()];
-    let mut prev_idx: Option<usize> = None;
-    for idx in order {
-        if let Some(prev) = prev_idx
-            && let Some(is_faux_bold) = classify_duplicate_span(&spans[prev], &spans[idx])
-        {
-            drop_flags[prev] = true;
-            if is_faux_bold {
-                promote_bold[idx] = true;
-            }
+    let mut group_start = 0;
+    while group_start < order.len() {
+        let text = &spans[order[group_start]].text;
+        let mut group_end = group_start + 1;
+        while group_end < order.len() && spans[order[group_end]].text == *text {
+            group_end += 1;
         }
-        prev_idx = Some(idx);
+        dedup_same_text_group(
+            spans,
+            &order[group_start..group_end],
+            &mut drop_flags,
+            &mut promote_bold,
+        );
+        group_start = group_end;
     }
     for (idx, span) in spans.iter_mut().enumerate() {
         if promote_bold[idx] {
@@ -130,6 +154,35 @@ pub fn remove_same_spans(spans: &mut Vec<StyledSpan>) {
         kept_idx += 1;
         keep
     });
+}
+
+fn dedup_same_text_group(
+    spans: &[StyledSpan],
+    group: &[usize],
+    drop_flags: &mut [bool],
+    promote_bold: &mut [bool],
+) {
+    if group.len() < 2 {
+        return;
+    }
+    let mut active: Vec<usize> = Vec::with_capacity(group.len());
+    for &idx in group {
+        let mut matched_slot = None;
+        for (slot, &prev) in active.iter().enumerate() {
+            if let Some(is_faux_bold) = classify_duplicate_span(&spans[prev], &spans[idx]) {
+                drop_flags[prev] = true;
+                if is_faux_bold || promote_bold[prev] {
+                    promote_bold[idx] = true;
+                }
+                matched_slot = Some(slot);
+                break;
+            }
+        }
+        match matched_slot {
+            Some(slot) => active[slot] = idx,
+            None => active.push(idx),
+        }
+    }
 }
 
 fn classify_duplicate_span(first: &StyledSpan, second: &StyledSpan) -> Option<bool> {
@@ -176,17 +229,19 @@ pub fn remove_text_decoration_images(spans: &[StyledSpan], images: &mut Vec<Imag
 
 pub fn is_text_decoration_image(image_box: BBox, text_box: BBox) -> bool {
     let h = text_box.height().0;
-    are_close_eps(image_box.top.0, text_box.top.0, MAX_TOP_DECORATION_IMAGE_EPSILON * h)
-        && are_close_eps(
-            image_box.bottom.0,
-            text_box.bottom.0,
-            MAX_BOTTOM_DECORATION_IMAGE_EPSILON * h,
-        )
-        && (are_close_eps(
-            image_box.left.0,
-            text_box.left.0,
-            MAX_LEFT_DECORATION_IMAGE_EPSILON * h,
-        ) || image_box.left.0 > text_box.left.0)
+    are_close_eps(
+        image_box.top.0,
+        text_box.top.0,
+        MAX_TOP_DECORATION_IMAGE_EPSILON * h,
+    ) && are_close_eps(
+        image_box.bottom.0,
+        text_box.bottom.0,
+        MAX_BOTTOM_DECORATION_IMAGE_EPSILON * h,
+    ) && (are_close_eps(
+        image_box.left.0,
+        text_box.left.0,
+        MAX_LEFT_DECORATION_IMAGE_EPSILON * h,
+    ) || image_box.left.0 > text_box.left.0)
         && (are_close_eps(
             image_box.right.0,
             text_box.right.0,
@@ -212,9 +267,82 @@ pub fn filter_out_of_page(
     if page_box.is_empty() {
         return;
     }
-    spans.retain(|span| page_box.overlaps(span.bbox));
-    images.retain(|image| page_box.overlaps(image.bbox));
-    line_arts.retain(|art| page_box.overlaps(*art));
+    let mut cropped = Vec::with_capacity(spans.len());
+    for span in spans.drain(..) {
+        crop_span_to_page(page_box, span, &mut cropped);
+    }
+    *spans = cropped;
+    images.retain(|image| page_box.intersect(image.bbox).is_some());
+    line_arts.retain(|art| box_has_visible_overlap(page_box, *art));
+}
+
+fn box_has_visible_overlap(page_box: BBox, rect: BBox) -> bool {
+    if page_box.intersect(rect).is_some() {
+        return true;
+    }
+    let zero_h = rect.height().0 <= 1e-4;
+    let zero_w = rect.width().0 <= 1e-4;
+    if zero_h && !zero_w {
+        let y = rect.bottom.0;
+        let x_overlap = rect.right.0.min(page_box.right.0) - rect.left.0.max(page_box.left.0);
+        return x_overlap > 0.0 && y > page_box.bottom.0 && y < page_box.top.0;
+    }
+    if zero_w && !zero_h {
+        let x = rect.left.0;
+        let y_overlap = rect.top.0.min(page_box.top.0) - rect.bottom.0.max(page_box.bottom.0);
+        return y_overlap > 0.0 && x > page_box.left.0 && x < page_box.right.0;
+    }
+    false
+}
+
+fn crop_span_to_page(page_box: BBox, span: StyledSpan, out: &mut Vec<StyledSpan>) {
+    if page_box.intersect(span.bbox).is_none() {
+        return;
+    }
+    if span.bbox.left.0 >= page_box.left.0 && span.bbox.right.0 <= page_box.right.0 {
+        out.push(span);
+        return;
+    }
+    let is_horizontal = span.rotation.0.to_radians().cos().abs() >= 0.7;
+    let count = span.char_len();
+    if !is_horizontal || count <= 1 {
+        let (cx, cy) = span.bbox.center();
+        if page_box.contains_point(cx, cy) {
+            out.push(span);
+        }
+        return;
+    }
+    let mut run_start: Option<usize> = None;
+    for idx in 0..count {
+        let visible = char_is_within_x_bounds(&span, idx, page_box.left.0, page_box.right.0);
+        match (run_start, visible) {
+            (None, true) => run_start = Some(idx),
+            (Some(start), false) => {
+                if let Some(part) = span.slice_chars(start, idx) {
+                    out.push(part);
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = run_start
+        && let Some(part) = span.slice_chars(start, count)
+    {
+        out.push(part);
+    }
+}
+
+fn char_is_within_x_bounds(span: &StyledSpan, idx: usize, min_x: f32, max_x: f32) -> bool {
+    let (Some(left), Some(right)) = (span.symbol_start_x(idx), span.symbol_end_x(idx)) else {
+        return true;
+    };
+    let width = right - left;
+    if width <= 1e-4 {
+        return left >= min_x && left <= max_x;
+    }
+    let overlap = right.min(max_x) - left.max(min_x);
+    overlap > 0.0 && overlap >= width * 0.5
 }
 
 pub fn merge_close_spans(spans: &mut Vec<StyledSpan>) {
@@ -223,7 +351,9 @@ pub fn merge_close_spans(spans: &mut Vec<StyledSpan>) {
     }
     let mut merged: Vec<StyledSpan> = Vec::with_capacity(spans.len());
     for span in spans.drain(..) {
-        let should_merge = merged.last().is_some_and(|prev| can_merge_close(prev, &span));
+        let should_merge = merged
+            .last()
+            .is_some_and(|prev| can_merge_close(prev, &span));
         if should_merge {
             let prev = merged.last_mut().unwrap();
             union_styled_spans(prev, &span);
@@ -253,13 +383,16 @@ fn union_styled_spans(first: &mut StyledSpan, second: &StyledSpan) {
     let have_ends =
         first.symbol_ends.len() == first_chars + 1 && second.symbol_ends.len() == second_chars + 1;
     if have_ends {
-        first.symbol_ends.extend_from_slice(&second.symbol_ends[1..]);
+        first
+            .symbol_ends
+            .extend_from_slice(&second.symbol_ends[1..]);
     } else {
         first.symbol_ends.clear();
     }
     first.text.push_str(&second.text);
     first.bbox = first.bbox.union(second.bbox);
     first.followed_by_space = second.followed_by_space;
+    first.ends_with_pdf_hyphen = second.ends_with_pdf_hyphen;
 }
 
 pub fn trim_and_compress_spans(spans: &mut [StyledSpan]) {
@@ -349,9 +482,7 @@ fn split_single_span_by_wide_whitespace(span: StyledSpan, out: &mut Vec<StyledSp
     let threshold = span.font_size.0 * SPLIT_THRESHOLD_FACTOR;
     let mut cuts: Vec<usize> = Vec::new();
     for (idx, ch) in span.text.chars().enumerate() {
-        if idx > 0
-            && is_pdf_whitespace(ch)
-            && span.symbol_width(idx).is_some_and(|w| w > threshold)
+        if idx > 0 && is_pdf_whitespace(ch) && span.symbol_width(idx).is_some_and(|w| w > threshold)
         {
             cuts.push(idx);
         }
@@ -413,20 +544,64 @@ fn is_low_contrast_against_background(
     rects: &[FilledRect],
     images: &[ImageBox],
 ) -> bool {
-    let covering_rect = rects
-        .iter()
-        .rev()
-        .find(|rect| rect.bbox.contains_center_of(span.bbox) && !rect.fill_color.is_transparent());
-    if let Some(rect) = covering_rect {
-        return contrast_ratio(span.fill_color, rect.fill_color) < MIN_CONTRAST_RATIO;
+    if is_occluded_by_foreground_rect(span, rects) {
+        return true;
     }
-    if images
+    let top_rect = rects
         .iter()
-        .any(|image| image.bbox.contains_center_of(span.bbox))
-    {
-        return false;
+        .filter(|rect| {
+            rect.paint_order <= span.paint_order
+                && rect.bbox.contains_center_of(span.bbox)
+                && (rect.color_uncertain || !rect.fill_color.is_transparent())
+        })
+        .max_by_key(|rect| rect.paint_order);
+    let top_image = images
+        .iter()
+        .filter(|image| {
+            image.paint_order <= span.paint_order && image.bbox.contains_center_of(span.bbox)
+        })
+        .max_by_key(|image| image.paint_order);
+    match (top_rect, top_image) {
+        (Some(rect), Some(image)) if image.paint_order >= rect.paint_order => false,
+        (None, Some(_)) | (None, None) => false,
+        (Some(rect), _) => {
+            if rect.color_uncertain {
+                return false;
+            }
+            !has_visible_contrast(span, rect.fill_color)
+        }
     }
-    contrast_ratio(span.fill_color, Rgba::WHITE) < MIN_CONTRAST_RATIO
+}
+
+fn is_occluded_by_foreground_rect(span: &StyledSpan, rects: &[FilledRect]) -> bool {
+    rects.iter().any(|rect| {
+        rect.paint_order > span.paint_order
+            && rect.is_exact_rect
+            && !rect.color_uncertain
+            && rect.fill_color.a == 255
+            && rect.bbox.contains_center_of(span.bbox)
+            && span.bbox.overlap_ratio(rect.bbox) >= 0.9
+    })
+}
+
+fn has_visible_contrast(span: &StyledSpan, bg: Rgba) -> bool {
+    match span.render_mode {
+        TextRenderMode::Stroke | TextRenderMode::StrokeClip => span
+            .stroke_color
+            .is_some_and(|c| !c.is_transparent() && contrast_ratio(c, bg) >= MIN_CONTRAST_RATIO),
+        TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip => {
+            let fill_ok = !span.fill_color.is_transparent()
+                && contrast_ratio(span.fill_color, bg) >= MIN_CONTRAST_RATIO;
+            let stroke_ok = span.stroke_color.is_some_and(|c| {
+                !c.is_transparent() && contrast_ratio(c, bg) >= MIN_CONTRAST_RATIO
+            });
+            fill_ok || stroke_ok
+        }
+        _ => {
+            !span.fill_color.is_transparent()
+                && contrast_ratio(span.fill_color, bg) >= MIN_CONTRAST_RATIO
+        }
+    }
 }
 
 pub fn measure_replacement_char_ratio(spans: &[StyledSpan]) -> f32 {

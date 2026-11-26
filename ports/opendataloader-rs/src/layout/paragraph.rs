@@ -74,8 +74,7 @@ impl PageLines {
             return false;
         }
         let distance = above.baseline.0 - below.baseline.0;
-        distance > EMPTY_LINE_RATIO * usual * above.font_size.0
-            && !self.is_full_line(above, below)
+        distance > EMPTY_LINE_RATIO * usual * above.font_size.0 && !self.is_full_line(above, below)
     }
 
     fn is_full_line(&self, above: &TextLine, below: &TextLine) -> bool {
@@ -260,7 +259,10 @@ fn are_left_aligned_blocks(
     if get_alignment(prev.last_line(), next.first_line()) != Some(TextAlignment::Left) {
         return false;
     }
-    let same_style = match (prev.last_line().first_span(), next.first_line().first_span()) {
+    let same_style = match (
+        prev.last_line().first_span(),
+        next.first_line().first_span(),
+    ) {
         (Some(a), Some(b)) => are_same_style(a, b),
         _ => false,
     };
@@ -496,11 +498,17 @@ fn different_lines_probability(
 }
 
 fn are_close_style(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
-    let (Some(a), Some(b)) = (prev.first_line().first_span(), next.first_line().first_span()) else {
+    let (Some(a), Some(b)) = (
+        prev.first_line().first_span(),
+        next.first_line().first_span(),
+    ) else {
         return false;
     };
-    are_close_eps(prev.paragraph.font_size().0, next.paragraph.font_size().0, 0.1)
-        && are_close_eps(a.font_weight, b.font_weight, 0.1)
+    are_close_eps(
+        prev.paragraph.font_size().0,
+        next.paragraph.font_size().0,
+        0.1,
+    ) && are_close_eps(a.font_weight, b.font_weight, 0.1)
 }
 
 fn blocks_have_same_text_size(first: &IndexedBlock, second: &IndexedBlock) -> bool {

@@ -290,7 +290,11 @@ pub fn calculate_horizontal_overlap_ratio(box1: BBox, box2: BBox) -> f32 {
         return 0.0;
     }
     let smaller = box1.width().0.min(box2.width().0);
-    if smaller > 0.0 { overlap / smaller } else { 0.0 }
+    if smaller > 0.0 {
+        overlap / smaller
+    } else {
+        0.0
+    }
 }
 
 pub fn compute_density_ratio(nodes: &[LayoutNode]) -> f32 {

@@ -86,8 +86,26 @@ fn classify_caption_step(node: &LayoutNode) -> CaptionStep {
                 is_table: false,
             })
         }
+        LayoutNode::LineArt(art) if is_captionable_line_art(art.bbox) => {
+            CaptionStep::Visual(VisualTarget {
+                id: art.id,
+                page: art.page,
+                bbox: art.bbox,
+                is_table: false,
+            })
+        }
         _ => CaptionStep::Skip,
     }
+}
+
+fn is_captionable_line_art(bbox: BBox) -> bool {
+    let w = bbox.width().0;
+    let h = bbox.height().0;
+    if w < 40.0 || h < 30.0 {
+        return false;
+    }
+    let ratio = w.min(h) / w.max(h);
+    ratio >= 0.1
 }
 
 fn is_node_not_contained(contents: &[LayoutNode], idx: usize, bbox: BBox) -> bool {
@@ -183,7 +201,11 @@ fn lines_number_caption_probability(para: &Paragraph) -> f32 {
     (1.0 - CAPTION_PARAMS[7] * extra * extra).max(0.0)
 }
 
-fn caption_vertical_probability(para: &Paragraph, target_page: PageIndex, target_bbox: BBox) -> f32 {
+fn caption_vertical_probability(
+    para: &Paragraph,
+    target_page: PageIndex,
+    target_bbox: BBox,
+) -> f32 {
     if para.page != para.last_page() || para.page != target_page {
         return 0.0;
     }
@@ -318,9 +340,7 @@ pub fn caption_content_probability(para: &Paragraph, is_table: bool) -> f32 {
 }
 
 fn match_english_caption(trimmed: &str, is_table: bool) -> f32 {
-    let word_end = trimmed
-        .find(char::is_whitespace)
-        .unwrap_or(trimmed.len());
+    let word_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     let word = &trimmed[..word_end];
     let lower = word.to_ascii_lowercase();
     let matched = if is_table {

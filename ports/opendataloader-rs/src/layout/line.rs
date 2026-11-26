@@ -6,8 +6,8 @@ use super::{
     },
 };
 use crate::model::{
-    BBox, Bounded, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineOrientation, LinkAnnot,
-    PageIndex, Paragraph, StyledSpan, TextLine, VectorLine, is_pdf_whitespace,
+    BBox, Bounded, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LineOrientation,
+    LinkAnnot, PageIndex, Paragraph, StyledSpan, TextLine, VectorLine, is_pdf_whitespace,
 };
 
 const VERTICAL_CENTER_TOLERANCE: f32 = 0.2;
@@ -62,17 +62,17 @@ pub fn apply_text_decorations(
     spans: &mut [StyledSpan],
     lines: &[VectorLine],
     detect_strikethrough: bool,
-) {
-    let rules: Vec<HorizontalRule> = lines
-        .iter()
-        .filter_map(HorizontalRule::from_vector_line)
-        .collect();
-    if rules.is_empty() || spans.is_empty() {
-        return;
+) -> Vec<bool> {
+    let mut used = vec![false; lines.len()];
+    if lines.is_empty() || spans.is_empty() {
+        return used;
     }
     let mut strike_matches = Vec::new();
     let mut underline_matches = Vec::new();
-    for rule in rules {
+    for (line_idx, line) in lines.iter().enumerate() {
+        let Some(rule) = HorizontalRule::from_vector_line(line) else {
+            continue;
+        };
         strike_matches.clear();
         underline_matches.clear();
         for (idx, span) in spans.iter().enumerate() {
@@ -87,16 +87,19 @@ pub fn apply_text_decorations(
             }
         }
         if detect_strikethrough && is_valid_decoration_match(rule, spans, &strike_matches) {
+            used[line_idx] = true;
             for &idx in &strike_matches {
                 spans[idx].is_strikethrough = true;
             }
         }
         if is_valid_decoration_match(rule, spans, &underline_matches) {
+            used[line_idx] = true;
             for &idx in &underline_matches {
                 spans[idx].is_underlined = true;
             }
         }
     }
+    used
 }
 
 pub fn is_strikethrough_line(line: &VectorLine, span: &StyledSpan) -> bool {
@@ -165,8 +168,12 @@ fn is_valid_decoration_match(
 }
 
 pub fn build_page_lines(mut filtered: FilteredPage, config: &LayoutConfig) -> Vec<LayoutNode> {
-    apply_text_decorations(&mut filtered.spans, &filtered.lines, config.detect_strikethrough);
-    let mut lines = process_text_lines(
+    let used_lines = apply_text_decorations(
+        &mut filtered.spans,
+        &filtered.lines,
+        config.detect_strikethrough,
+    );
+    let (mut lines, used_arts) = process_text_lines_with_usage(
         filtered.page,
         filtered.spans,
         &filtered.line_arts,
@@ -176,8 +183,17 @@ pub fn build_page_lines(mut filtered: FilteredPage, config: &LayoutConfig) -> Ve
     if config.include_links && !filtered.links.is_empty() {
         bind_uri_links(&mut lines, &filtered.links);
     }
+    let line_art_nodes = build_line_art_nodes(
+        filtered.page,
+        filtered.page_box,
+        &filtered.lines,
+        &used_lines,
+        &filtered.line_arts,
+        &used_arts,
+    );
     let nodes = interleave_images(filtered.page, lines, filtered.images);
-    split_two_column_blocks(nodes)
+    let nodes = split_two_column_blocks(nodes);
+    interleave_line_arts(nodes, line_art_nodes)
 }
 
 pub fn process_text_lines(
@@ -187,6 +203,16 @@ pub fn process_text_lines(
     vector_lines: &[VectorLine],
     config: &LayoutConfig,
 ) -> Vec<TextLine> {
+    process_text_lines_with_usage(page, spans, line_arts, vector_lines, config).0
+}
+
+fn process_text_lines_with_usage(
+    page: PageIndex,
+    spans: Vec<StyledSpan>,
+    line_arts: &[BBox],
+    vector_lines: &[VectorLine],
+    config: &LayoutConfig,
+) -> (Vec<TextLine>, Vec<bool>) {
     let mut lines = group_spans_into_lines(page, spans);
     keep_labels_with_their_text(&mut lines);
     for line in &mut lines {
@@ -195,8 +221,8 @@ pub fn process_text_lines(
     lines = keep_lines_of_wrapped_cells_together(lines);
     lines = join_rows_with_leaders(lines, line_arts, vector_lines);
     lines = join_rows_of_numbered_tables(lines);
-    link_connected_line_art_bullets(&mut lines, line_arts);
-    lines
+    let used_arts = link_connected_line_art_bullets(&mut lines, line_arts);
+    (lines, used_arts)
 }
 
 fn group_spans_into_lines(page: PageIndex, spans: Vec<StyledSpan>) -> Vec<TextLine> {
@@ -260,7 +286,9 @@ fn keep_labels_with_their_text(lines: &mut Vec<TextLine>) {
             i += 1;
             continue;
         }
-        let Some(text_idx) = find_text_of_label(lines, &label, sorted[far].bbox.left.0, min_gap, hidden) else {
+        let Some(text_idx) =
+            find_text_of_label(lines, &label, sorted[far].bbox.left.0, min_gap, hidden)
+        else {
             i += 1;
             continue;
         };
@@ -271,7 +299,10 @@ fn keep_labels_with_their_text(lines: &mut Vec<TextLine>) {
             i -= 1;
         }
         lines[i] = TextLine::from_spans(page, label_and_text).unwrap();
-        lines.insert(i + 1, TextLine::from_spans(page, sorted[far..].to_vec()).unwrap());
+        lines.insert(
+            i + 1,
+            TextLine::from_spans(page, sorted[far..].to_vec()).unwrap(),
+        );
         i += 1;
     }
 }
@@ -312,7 +343,8 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32) {
     if line.spans.len() <= 1 {
         return;
     }
-    line.spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    line.spans
+        .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let font_size = line.font_size.0;
     let old = std::mem::take(&mut line.spans);
     let mut spaced = Vec::with_capacity(old.len() * 2);
@@ -323,8 +355,14 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32) {
         let gap = span.bbox.left.0 - prev_end;
         let had_space = span.preceded_by_space || prev_followed;
         let prev_ref = spaced.last().unwrap();
-        if should_insert_space_between_spans(prev_ref, &span, gap, font_size, space_ratio, had_space)
-        {
+        if should_insert_space_between_spans(
+            prev_ref,
+            &span,
+            gap,
+            font_size,
+            space_ratio,
+            had_space,
+        ) {
             spaced.push(StyledSpan::space(prev_end, span.bbox.left.0, &span));
         }
         prev_end = span.bbox.right.0;
@@ -348,7 +386,8 @@ fn keep_lines_of_wrapped_cells_together(mut lines: Vec<TextLine>) -> Vec<TextLin
         let mut end = i + 1;
         let mut last_baseline = lines[i].baseline.0;
         while end < lines.len() {
-            let Some(other_part) = get_part_of_other_line(&lines[i], &parts, last_baseline, &lines[end])
+            let Some(other_part) =
+                get_part_of_other_line(&lines[i], &parts, last_baseline, &lines[end])
             else {
                 break;
             };
@@ -364,7 +403,13 @@ fn keep_lines_of_wrapped_cells_together(mut lines: Vec<TextLine>) -> Vec<TextLin
             continue;
         };
         let bottom = last_baseline.min(bottoms_of_rests[i].unwrap_or(f32::INFINITY));
-        if !is_row_of_table(&lines[i], bottom, parts[part_idx], parts[part_idx + 1], &snapshot) {
+        if !is_row_of_table(
+            &lines[i],
+            bottom,
+            parts[part_idx],
+            parts[part_idx + 1],
+            &snapshot,
+        ) {
             i += 1;
             continue;
         }
@@ -704,7 +749,8 @@ fn get_columns_of_row_numbers(numbers: &[usize], lines: &[TextLine]) -> Vec<Vec<
             last_val + 1 == value
                 && ((last.bbox.left.0 - lines[num_idx].bbox.left.0).abs() <= max_diff
                     || (last.bbox.right.0 - lines[num_idx].bbox.right.0).abs() <= max_diff
-                    || (last.bbox.center().0.0 - lines[num_idx].bbox.center().0.0).abs() <= max_diff)
+                    || (last.bbox.center().0.0 - lines[num_idx].bbox.center().0.0).abs()
+                        <= max_diff)
         });
         if let Some(run) = found {
             run.push(num_idx);
@@ -789,7 +835,9 @@ fn get_first_lines_of_row(
         {
             continue;
         }
-        if let Some(existing) = row.iter_mut().find(|(x, _)| (*x - line.bbox.left.0).abs() <= 1e-4)
+        if let Some(existing) = row
+            .iter_mut()
+            .find(|(x, _)| (*x - line.bbox.left.0).abs() <= 1e-4)
         {
             let prev_diff = (lines[existing.1].baseline.0 - number.baseline.0).abs();
             if diff < prev_diff {
@@ -823,7 +871,10 @@ fn find_numbered_table_columns(
     for x in groups {
         let rows_with = first_lines
             .iter()
-            .filter(|row| row.iter().any(|&(rx, _)| rx >= x - alignment && rx <= x + 2.0 * alignment))
+            .filter(|row| {
+                row.iter()
+                    .any(|&(rx, _)| rx >= x - alignment && rx <= x + 2.0 * alignment)
+            })
             .count();
         let one_each = first_lines.iter().all(|row| {
             row.iter()
@@ -861,8 +912,11 @@ fn column_goes_beyond_rows(
         .rfind(|&&(rx, _)| rx <= x + alignment)
         .unwrap()
         .1;
-    let max_dist =
-        MAX_CELL_LINE_DISTANCE * lines[top_idx].font_size.0.max(lines[bottom_idx].font_size.0);
+    let max_dist = MAX_CELL_LINE_DISTANCE
+        * lines[top_idx]
+            .font_size
+            .0
+            .max(lines[bottom_idx].font_size.0);
     lines.iter().any(|line| {
         !line.is_hidden
             && (line.bbox.left.0 - x).abs() <= alignment
@@ -912,8 +966,13 @@ fn build_numbered_table_rows(
             row = concat_lines_with_space(row, lines[cell_idx].clone());
             if i + 1 < numbers.len() {
                 let bottom = lines[numbers[i + 1]].baseline.0 + baseline_diff;
-                let extras =
-                    get_other_lines_of_cell(cell_idx, bottom, lines, alignment, lines[cell_idx].font_size.0);
+                let extras = get_other_lines_of_cell(
+                    cell_idx,
+                    bottom,
+                    lines,
+                    alignment,
+                    lines[cell_idx].font_size.0,
+                );
                 for extra_idx in extras {
                     members.push(extra_idx);
                     other_lines.push(lines[extra_idx].clone());
@@ -959,17 +1018,17 @@ fn get_other_lines_of_cell(
     cell
 }
 
-fn link_connected_line_art_bullets(lines: &mut [TextLine], line_arts: &[BBox]) {
-    if lines.is_empty() || line_arts.is_empty() {
-        return;
-    }
+fn link_connected_line_art_bullets(lines: &mut [TextLine], line_arts: &[BBox]) -> Vec<bool> {
     let mut used = vec![false; line_arts.len()];
+    if lines.is_empty() || line_arts.is_empty() {
+        return used;
+    }
     for line in lines.iter_mut() {
         let mut best: Option<(usize, f32)> = None;
         let max_gap = 3.0 * line.font_size.0.max(8.0);
         let v_tol = 0.35 * line.font_size.0.max(6.0);
         for (idx, &art) in line_arts.iter().enumerate() {
-            if used[idx] {
+            if used[idx] || art.width().0 > 12.0 || art.height().0 > 12.0 {
                 continue;
             }
             let gap = line.bbox.left.0 - art.right.0;
@@ -989,6 +1048,7 @@ fn link_connected_line_art_bullets(lines: &mut [TextLine], line_arts: &[BBox]) {
             line.connected_bullet = Some(line_arts[idx]);
         }
     }
+    used
 }
 
 pub fn bind_uri_links(lines: &mut [TextLine], links: &[LinkAnnot]) {
@@ -1034,7 +1094,8 @@ fn split_span_with_links(span: StyledSpan, links: &[(&BBox, &str)], out: &mut Ve
             if slot.is_some() {
                 continue;
             }
-            if let (Some(x0), Some(x1)) = (span.symbol_start_x(char_idx), span.symbol_end_x(char_idx))
+            if let (Some(x0), Some(x1)) =
+                (span.symbol_start_x(char_idx), span.symbol_end_x(char_idx))
             {
                 let centre = (x0 + x1) * 0.5;
                 if centre >= link_box.left.0 && centre < link_box.right.0 {
@@ -1128,7 +1189,121 @@ fn interleave_images(
             .iter()
             .position(|node| node.bbox().center().1.0 < img_mid)
             .unwrap_or(nodes.len());
-        nodes.insert(insert_pos, LayoutNode::Image(ImageNode { id: None, page, image }));
+        nodes.insert(
+            insert_pos,
+            LayoutNode::Image(ImageNode {
+                id: None,
+                page,
+                image,
+            }),
+        );
+    }
+    nodes
+}
+
+fn build_line_art_nodes(
+    page: PageIndex,
+    page_box: BBox,
+    vector_lines: &[VectorLine],
+    used_lines: &[bool],
+    line_arts: &[BBox],
+    used_arts: &[bool],
+) -> Vec<LineArtNode> {
+    let mut items: Vec<(BBox, Option<VectorLine>)> = Vec::new();
+    for (idx, &line) in vector_lines.iter().enumerate() {
+        if !used_lines.get(idx).copied().unwrap_or(false) && line.length().0 >= 1.0 {
+            let bbox = line.bbox();
+            if page_box.is_empty() || page_box.overlaps(bbox) {
+                items.push((bbox, Some(line)));
+            }
+        }
+    }
+    for (idx, &art) in line_arts.iter().enumerate() {
+        if !used_arts.get(idx).copied().unwrap_or(false)
+            && (art.width().0 > 12.0 || art.height().0 > 12.0)
+        {
+            items.push((art, None));
+        }
+    }
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let clusters = cluster_line_art_items(&items, 2.0);
+    let mut nodes = Vec::with_capacity(clusters.len());
+    for cluster in clusters {
+        let mut bbox = items[cluster[0]].0;
+        let mut rules = Vec::new();
+        for &idx in &cluster {
+            bbox = bbox.union(items[idx].0);
+            if let Some(line) = items[idx].1 {
+                rules.push(line);
+            }
+        }
+        if !is_page_border_frame(page_box, bbox) {
+            nodes.push(LineArtNode {
+                id: None,
+                page,
+                bbox,
+                rules,
+            });
+        }
+    }
+    nodes
+}
+
+fn cluster_line_art_items(items: &[(BBox, Option<VectorLine>)], pad: f32) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; items.len()];
+    let mut clusters = Vec::new();
+    for start in 0..items.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut queue = vec![start];
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let cur = queue[cursor];
+            cursor += 1;
+            let expanded = expand_bbox(items[cur].0, pad);
+            for (other, item) in items.iter().enumerate() {
+                if !visited[other] && expanded.overlaps(item.0) {
+                    visited[other] = true;
+                    queue.push(other);
+                }
+            }
+        }
+        clusters.push(queue);
+    }
+    clusters
+}
+
+fn expand_bbox(bbox: BBox, pad: f32) -> BBox {
+    BBox::new(
+        bbox.left.0 - pad,
+        bbox.bottom.0 - pad,
+        bbox.right.0 + pad,
+        bbox.top.0 + pad,
+    )
+}
+
+fn is_page_border_frame(page_box: BBox, bbox: BBox) -> bool {
+    let pw = page_box.width().0;
+    let ph = page_box.height().0;
+    pw > 0.0 && ph > 0.0 && bbox.width().0 > pw * 0.92 && bbox.height().0 > ph * 0.92
+}
+
+fn interleave_line_arts(mut nodes: Vec<LayoutNode>, mut arts: Vec<LineArtNode>) -> Vec<LayoutNode> {
+    if arts.is_empty() {
+        return nodes;
+    }
+    arts.sort_by(|a, b| b.bbox.top.0.total_cmp(&a.bbox.top.0));
+    for art in arts {
+        let mid = art.bbox.center().1.0;
+        let pos = nodes
+            .iter()
+            .position(|node| node.bbox().center().1.0 < mid)
+            .unwrap_or(nodes.len());
+        nodes.insert(pos, LayoutNode::LineArt(art));
     }
     nodes
 }
@@ -1272,10 +1447,16 @@ fn split_line_at(line: &TextLine, x: f32) -> Option<(TextLine, TextLine)> {
             right_spans.push(span.clone());
         }
     }
-    while left_spans.last().is_some_and(StyledSpan::is_whitespace_only) {
+    while left_spans
+        .last()
+        .is_some_and(StyledSpan::is_whitespace_only)
+    {
         left_spans.pop();
     }
-    while right_spans.first().is_some_and(StyledSpan::is_whitespace_only) {
+    while right_spans
+        .first()
+        .is_some_and(StyledSpan::is_whitespace_only)
+    {
         right_spans.remove(0);
     }
     let left = TextLine::from_spans(line.page, left_spans)?;

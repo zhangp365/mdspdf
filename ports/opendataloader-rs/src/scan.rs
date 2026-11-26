@@ -228,6 +228,7 @@ mod tests {
             pixel_height: 1000,
             area_ratio: (bbox.overlap_area(page) / page.area()).clamp(0.0, 1.0),
             has_transparency: false,
+            paint_order: crate::model::PaintOrder::default(),
         }
     }
 

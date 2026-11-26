@@ -1,19 +1,26 @@
 use super::{
-    caption, heading, list,
+    PageSlotMap, caption, heading, list,
     list_labels::{ListItemTextInfo, get_header_footer_intervals},
     paragraph,
     text_utils::{EPSILON, are_close},
 };
 use crate::model::{
-    BBox, Bounded, HeaderFooter, HeaderFooterKind, LayoutNode, PageIndex, Paragraph, TextLine,
+    BBox, Bounded, HeaderFooter, HeaderFooterKind, LayoutNode, PageIndex, Paragraph,
+    SelectedPageSlot, TextLine,
 };
 use std::collections::BTreeSet;
 
 const MAX_HEADER_FOOTER_GAP: f32 = 30.0;
 
-pub fn process_headers_and_footers(
+pub fn process_headers_and_footers(pages: &mut [Vec<LayoutNode>], page_boxes: &[Option<BBox>]) {
+    let slot_map = PageSlotMap::from_pages(pages);
+    process_headers_and_footers_with_slots(pages, page_boxes, &slot_map);
+}
+
+pub fn process_headers_and_footers_with_slots(
     pages: &mut [Vec<LayoutNode>],
     page_boxes: &[Option<BBox>],
+    slot_map: &PageSlotMap,
 ) {
     if pages.len() < 2 {
         return;
@@ -26,19 +33,20 @@ pub fn process_headers_and_footers(
     let footer_counts = detect_counts(pages, &filtered_sorted, false);
     let header_counts = detect_counts(pages, &filtered_sorted, true);
 
-    for page_idx in 0..pages.len() {
-        let page_box = page_boxes.get(page_idx).copied().flatten();
+    for slot_idx in 0..pages.len() {
+        let slot = SelectedPageSlot::new(slot_idx);
+        let page_box = page_boxes.get(slot_idx).copied().flatten();
         let header_indices = select_region_indices(
-            &pages[page_idx],
-            &filtered_sorted[page_idx],
-            header_counts[page_idx],
+            &pages[slot_idx],
+            &filtered_sorted[slot_idx],
+            header_counts[slot_idx],
             page_box,
             true,
         );
         let footer_indices = select_region_indices(
-            &pages[page_idx],
-            &filtered_sorted[page_idx],
-            footer_counts[page_idx],
+            &pages[slot_idx],
+            &filtered_sorted[slot_idx],
+            footer_counts[slot_idx],
             page_box,
             false,
         );
@@ -54,15 +62,18 @@ pub fn process_headers_and_footers(
         if taken.is_empty() {
             continue;
         }
-        let page_num = PageIndex::from_zero_based(page_idx as u32);
+        let page_num = slot_map
+            .page_of(slot)
+            .or_else(|| pages[slot_idx].first().map(LayoutNode::page))
+            .unwrap_or_else(|| PageIndex::from_zero_based(slot_idx as u32));
         let updated = rebuild_page_with_hf(
-            std::mem::take(&mut pages[page_idx]),
+            std::mem::take(&mut pages[slot_idx]),
             page_num,
             &header_indices,
             &footer_indices,
             &taken,
         );
-        pages[page_idx] = updated;
+        pages[slot_idx] = updated;
     }
 }
 
@@ -90,11 +101,7 @@ fn compare_layout_position(a: &LayoutNode, b: &LayoutNode) -> std::cmp::Ordering
         .then_with(|| ba.right.0.total_cmp(&bb.right.0))
 }
 
-fn detect_counts(
-    pages: &[Vec<LayoutNode>],
-    sorted: &[Vec<usize>],
-    is_header: bool,
-) -> Vec<usize> {
+fn detect_counts(pages: &[Vec<LayoutNode>], sorted: &[Vec<usize>], is_header: bool) -> Vec<usize> {
     let mut counts = vec![0usize; pages.len()];
     let mut current_index = 0usize;
     loop {
@@ -112,7 +119,8 @@ fn detect_counts(
             };
             let cand = pos.and_then(|idx| {
                 let node = &pages[p][list[idx]];
-                if current_index > 0 && !is_adjacent_to_previous(&pages[p], list, current_index, is_header, node)
+                if current_index > 0
+                    && !is_adjacent_to_previous(&pages[p], list, current_index, is_header, node)
                 {
                     None
                 } else {
@@ -160,19 +168,21 @@ fn is_adjacent_to_previous(
 fn matched_page_indices(candidates: &[Option<&LayoutNode>]) -> Vec<usize> {
     let mut flags = vec![false; candidates.len()];
     for p in 0..candidates.len().saturating_sub(1) {
-        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 1])
-            && are_possible_headers_or_footers(a, b, 1)
-        {
-            flags[p] = true;
-            flags[p + 1] = true;
+        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 1]) {
+            let step = page_step(a.page(), b.page(), 1);
+            if are_possible_headers_or_footers(a, b, step) {
+                flags[p] = true;
+                flags[p + 1] = true;
+            }
         }
     }
     for p in 0..candidates.len().saturating_sub(2) {
-        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 2])
-            && are_possible_headers_or_footers(a, b, 2)
-        {
-            flags[p] = true;
-            flags[p + 2] = true;
+        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 2]) {
+            let step = page_step(a.page(), b.page(), 2);
+            if are_possible_headers_or_footers(a, b, step) {
+                flags[p] = true;
+                flags[p + 2] = true;
+            }
         }
     }
     flags
@@ -180,6 +190,15 @@ fn matched_page_indices(candidates: &[Option<&LayoutNode>]) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, matched)| matched.then_some(i))
         .collect()
+}
+
+fn page_step(first: PageIndex, second: PageIndex, fallback: i32) -> i32 {
+    let diff = second.zero_based() as i64 - first.zero_based() as i64;
+    if diff > 0 && diff <= i32::MAX as i64 {
+        diff as i32
+    } else {
+        fallback
+    }
 }
 
 fn select_region_indices(

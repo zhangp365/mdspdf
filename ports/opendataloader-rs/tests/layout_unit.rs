@@ -11,7 +11,7 @@ use opendataloader_rs::{
     },
     model::{
         BBox, HeaderFooterKind, ImageBox, LayoutConfig, LayoutNode, LineArtNode, PageIndex,
-        PageStats, Rgba, TextAlignment, TextLine, TextRenderMode,
+        PageStats, PaintOrder, Rgba, TextAlignment, TextLine, TextRenderMode,
     },
 };
 use support::mock_page::{
@@ -291,10 +291,12 @@ fn xycut_moran_paper_and_issue179_termination() {
         make_line_node("666", 308.862, 77.935, 545.109, 104.629),
     ];
     let sorted = reading_order::sort(moran);
-    let img_positions: Vec<usize> = ["653", "654", "655", "657", "658", "659", "660", "661", "662"]
-        .iter()
-        .map(|id| find_pos(&sorted, id))
-        .collect();
+    let img_positions: Vec<usize> = [
+        "653", "654", "655", "657", "658", "659", "660", "661", "662",
+    ]
+    .iter()
+    .map(|id| find_pos(&sorted, id))
+    .collect();
     let min_img = *img_positions.iter().min().unwrap();
     let max_img = *img_positions.iter().max().unwrap();
     assert_eq!(max_img - min_img, 8);
@@ -315,7 +317,13 @@ fn xycut_moran_paper_and_issue179_termination() {
             let x = 50.0 + col as f32 * 180.0;
             let y = 700.0 - row as f32 * 100.0;
             let w = 50.0 + col as f32 * 30.0;
-            grid.push(make_line_node(&format!("R{row}C{col}"), x, y - 20.0, x + w, y));
+            grid.push(make_line_node(
+                &format!("R{row}C{col}"),
+                x,
+                y - 20.0,
+                x + w,
+                y,
+            ));
         }
     }
     grid.push(make_line_node("Header", 50.0, 730.0, 500.0, 750.0));
@@ -328,8 +336,14 @@ fn issue294_column_continues_below_gap_core_variants() {
     let expected_col_first = vec![
         "L1", "L2", "L3", "L4", "L5", "L6", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
     ];
-    assert_eq!(without_pn(sorted_texts(issue294_reported_page(249.687))), expected_col_first);
-    assert_eq!(without_pn(sorted_texts(issue294_reported_page(219.627))), expected_col_first);
+    assert_eq!(
+        without_pn(sorted_texts(issue294_reported_page(249.687))),
+        expected_col_first
+    );
+    assert_eq!(
+        without_pn(sorted_texts(issue294_reported_page(219.627))),
+        expected_col_first
+    );
 
     let full_order = sorted_texts(issue294_reported_page(249.687));
     assert_eq!(full_order.last().map(String::as_str), Some("PN"));
@@ -354,12 +368,17 @@ fn issue294_column_continues_below_gap_core_variants() {
     with_rm.push(make_line_node("RM", 380.0, 476.727, 395.0, 488.25));
     assert_eq!(
         without_pn(sorted_texts(with_rm)),
-        vec!["L1", "L2", "L3", "L4", "L5", "L6", "RM", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"]
+        vec![
+            "L1", "L2", "L3", "L4", "L5", "L6", "RM", "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+            "R8"
+        ]
     );
 
     assert_eq!(
         without_pn(sorted_texts(issue294_reported_page(199.627))),
-        vec!["L1", "L2", "L3", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "L4", "L5", "L6"]
+        vec![
+            "L1", "L2", "L3", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "L4", "L5", "L6"
+        ]
     );
 }
 
@@ -377,7 +396,9 @@ fn issue294_stacked_sections_key_value_and_notes_guards() {
     ];
     assert_eq!(
         sorted_texts(stacked),
-        vec!["A-L1", "A-L2", "A-R1", "A-R2", "B-L1", "B-L2", "B-R1", "B-R2"]
+        vec![
+            "A-L1", "A-L2", "A-R1", "A-R2", "B-L1", "B-L2", "B-R1", "B-R2"
+        ]
     );
 
     let lower_short_right = vec![
@@ -393,7 +414,9 @@ fn issue294_stacked_sections_key_value_and_notes_guards() {
     ];
     assert_eq!(
         sorted_texts(lower_short_right),
-        vec!["A-L1", "A-L2", "A-R1", "A-R2", "B-L1", "B-L2", "B-L3", "B-R1", "B-R2"]
+        vec![
+            "A-L1", "A-L2", "A-R1", "A-R2", "B-L1", "B-L2", "B-L3", "B-R1", "B-R2"
+        ]
     );
 
     let kv = vec![
@@ -405,8 +428,14 @@ fn issue294_stacked_sections_key_value_and_notes_guards() {
         make_line_node("V3", 219.74, 396.49, 365.69, 408.01),
         make_line_node("K4", 48.18, 356.37, 200.0, 367.89),
     ];
-    assert_eq!(sorted_texts(kv), vec!["K1", "V1", "K2", "V2", "K3", "V3", "K4"]);
+    assert_eq!(
+        sorted_texts(kv),
+        vec!["K1", "V1", "K2", "V2", "K3", "V3", "K4"]
+    );
+}
 
+#[test]
+fn issue294_right_gap_and_notes_guards() {
     let right_gap = vec![
         make_line_node("L1", 48.18, 420.0, 365.69, 488.25),
         make_line_node("L2", 48.18, 300.0, 365.69, 410.0),
@@ -424,7 +453,10 @@ fn issue294_stacked_sections_key_value_and_notes_guards() {
         make_line_node("N1", 48.18, 100.0, 365.69, 121.4),
         make_line_node("N2", 48.18, 40.0, 365.69, 70.0),
     ];
-    assert_eq!(sorted_texts(notes), vec!["L1", "L2", "R1", "R2", "N1", "N2"]);
+    assert_eq!(
+        sorted_texts(notes),
+        vec!["L1", "L2", "R1", "R2", "N1", "N2"]
+    );
 }
 
 #[test]
@@ -437,7 +469,10 @@ fn issue396_header_footer_and_rules_painted_together_and_issue920_sections() {
         make_line_node("R3", 303.0, 32.8, 414.2, 44.3),
         make_header_footer_node(HeaderFooterKind::Footer, 51.0, 40.0, 112.5, 50.4),
     ];
-    assert_eq!(sorted_texts(footer_case), vec!["L1", "L2", "R1", "R2", "R3", "FOOTER"]);
+    assert_eq!(
+        sorted_texts(footer_case),
+        vec!["L1", "L2", "R1", "R2", "R3", "FOOTER"]
+    );
 
     let header_case = vec![
         make_header_footer_node(HeaderFooterKind::Header, 400.0, 748.0, 544.0, 757.0),
@@ -446,7 +481,10 @@ fn issue396_header_footer_and_rules_painted_together_and_issue920_sections() {
         make_line_node("R1", 303.0, 394.8, 544.0, 742.3),
         make_line_node("R2", 303.0, 57.8, 544.0, 381.3),
     ];
-    assert_eq!(sorted_texts(header_case), vec!["HEADER", "L1", "L2", "R1", "R2"]);
+    assert_eq!(
+        sorted_texts(header_case),
+        vec!["HEADER", "L1", "L2", "R1", "R2"]
+    );
 
     let rule_top = make_horizontal_line(51.0, 544.0, 742.2, 1.0);
     let rule_left = make_horizontal_line(51.0, 292.0, 676.1, 1.0);
@@ -464,7 +502,10 @@ fn issue396_header_footer_and_rules_painted_together_and_issue920_sections() {
         make_line_node("R2", 303.0, 600.0, 544.0, 665.0),
     ];
     assert_eq!(sorted_texts(with_rules), vec!["L1", "L2", "R1", "R2"]);
+}
 
+#[test]
+fn issue920_left_new_section_and_grid_sections() {
     let left_new_section = vec![
         make_heading_node("S3", 48.0, 470.0, 260.0, 482.0, 11.0, 2),
         make_line_node("Alpha", 48.0, 402.0, 365.0, 460.0),
@@ -561,33 +602,84 @@ fn text_decoration_processor_strikethrough_and_underline_cases() {
     let apple = || make_styled_span("apple", 10.0, 100.0, 60.0, 120.0, 12.0, 100.0);
 
     let mut spans = vec![apple()];
-    line::apply_text_decorations(&mut spans, &[make_horizontal_line(10.0, 60.0, 110.0, 1.0)], true);
+    line::apply_text_decorations(
+        &mut spans,
+        &[make_horizontal_line(10.0, 60.0, 110.0, 1.0)],
+        true,
+    );
     assert!(spans[0].is_strikethrough);
 
-    assert!(line::is_strikethrough_line(&make_horizontal_line(10.0, 60.0, 110.0, 0.6), &apple()));
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 60.0, 101.0, 1.0), &apple()));
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 60.0, 130.0, 1.0), &apple()));
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 30.0, 110.0, 1.0), &apple()));
-    assert!(!line::is_strikethrough_line(&make_vertical_line(35.0, 100.0, 120.0, 1.0), &apple()));
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 60.0, 110.0, 30.0), &apple()));
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 60.0, 110.0, 10.0), &apple()));
+    assert!(line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 60.0, 110.0, 0.6),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 60.0, 101.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 60.0, 130.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 30.0, 110.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_vertical_line(35.0, 100.0, 120.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 60.0, 110.0, 30.0),
+        &apple()
+    ));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 60.0, 110.0, 10.0),
+        &apple()
+    ));
 
     let hi = make_styled_span("hi", 50.0, 100.0, 80.0, 120.0, 12.0, 100.0);
-    assert!(!line::is_strikethrough_line(&make_horizontal_line(10.0, 200.0, 110.0, 1.0), &hi));
+    assert!(!line::is_strikethrough_line(
+        &make_horizontal_line(10.0, 200.0, 110.0, 1.0),
+        &hi
+    ));
 
     let mut multi = vec![
         make_styled_span("apple", 10.0, 100.0, 60.0, 120.0, 12.0, 100.0),
         make_styled_span("orange", 70.0, 100.0, 130.0, 120.0, 12.0, 100.0),
     ];
-    line::apply_text_decorations(&mut multi, &[make_horizontal_line(10.0, 130.0, 110.0, 1.0)], true);
+    line::apply_text_decorations(
+        &mut multi,
+        &[make_horizontal_line(10.0, 130.0, 110.0, 1.0)],
+        true,
+    );
     assert!(multi[0].is_strikethrough);
     assert!(multi[1].is_strikethrough);
+}
 
-    assert!(line::is_underline_line(&make_horizontal_line(12.0, 58.0, 97.0, 1.0), &apple()));
-    assert!(!line::is_underline_line(&make_horizontal_line(12.0, 58.0, 97.0, 8.0), &apple()));
-    assert!(!line::is_underline_line(&make_horizontal_line(12.0, 58.0, 105.0, 1.0), &apple()));
-    assert!(!line::is_underline_line(&make_horizontal_line(12.0, 58.0, 92.0, 1.0), &apple()));
-    assert!(!line::is_underline_line(&make_horizontal_line(10.0, 13.0, 97.0, 1.0), &apple()));
+#[test]
+fn text_decoration_processor_underline_cases() {
+    let apple = || make_styled_span("apple", 10.0, 100.0, 60.0, 120.0, 12.0, 100.0);
+    assert!(line::is_underline_line(
+        &make_horizontal_line(12.0, 58.0, 97.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_underline_line(
+        &make_horizontal_line(12.0, 58.0, 97.0, 8.0),
+        &apple()
+    ));
+    assert!(!line::is_underline_line(
+        &make_horizontal_line(12.0, 58.0, 105.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_underline_line(
+        &make_horizontal_line(12.0, 58.0, 92.0, 1.0),
+        &apple()
+    ));
+    assert!(!line::is_underline_line(
+        &make_horizontal_line(10.0, 13.0, 97.0, 1.0),
+        &apple()
+    ));
 
     let mut no_strike = vec![apple()];
     line::apply_text_decorations(
@@ -605,17 +697,34 @@ fn text_decoration_processor_strikethrough_and_underline_cases() {
 #[test]
 fn paragraph_processor_merges_lines_and_prioritizes_right_alignment() {
     let three = vec![
-        LayoutNode::TextLine(make_text_line(0, "test", 10.0, 30.0, 20.0, 40.0, 10.0, 30.0)),
-        LayoutNode::TextLine(make_text_line(0, "test", 10.0, 20.0, 20.0, 30.0, 10.0, 20.0)),
-        LayoutNode::TextLine(make_text_line(0, "test", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0)),
+        LayoutNode::TextLine(make_text_line(
+            0, "test", 10.0, 30.0, 20.0, 40.0, 10.0, 30.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            0, "test", 10.0, 20.0, 20.0, 30.0, 10.0, 20.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            0, "test", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0,
+        )),
     ];
     let merged = paragraph::process_paragraphs(three);
     assert_eq!(merged.len(), 1);
     assert!(matches!(merged[0], LayoutNode::Paragraph(_)));
 
     let right_aligned = vec![
-        LayoutNode::TextLine(make_text_line(0, "short", 15.0, 20.0, 20.0, 30.0, 10.0, 20.0)),
-        LayoutNode::TextLine(make_text_line(0, "longer line", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0)),
+        LayoutNode::TextLine(make_text_line(
+            0, "short", 15.0, 20.0, 20.0, 30.0, 10.0, 20.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            0,
+            "longer line",
+            10.0,
+            10.0,
+            20.0,
+            20.0,
+            10.0,
+            10.0,
+        )),
     ];
     let out = paragraph::process_paragraphs(right_aligned);
     assert_eq!(out.len(), 1);
@@ -629,8 +738,26 @@ fn paragraph_processor_merges_lines_and_prioritizes_right_alignment() {
             PageIndex::from_zero_based(0),
             make_bold_span("Section Heading", 44.0, 700.0, 180.0, 712.0, 10.0, 700.0),
         )),
-        LayoutNode::TextLine(make_text_line(0, "First body line here", 50.0, 686.0, 260.0, 696.0, 10.0, 686.0)),
-        LayoutNode::TextLine(make_text_line(0, "Second body line here", 50.0, 674.0, 240.0, 684.0, 10.0, 674.0)),
+        LayoutNode::TextLine(make_text_line(
+            0,
+            "First body line here",
+            50.0,
+            686.0,
+            260.0,
+            696.0,
+            10.0,
+            686.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            0,
+            "Second body line here",
+            50.0,
+            674.0,
+            240.0,
+            684.0,
+            10.0,
+            674.0,
+        )),
     ];
     let split = paragraph::process_paragraphs(heading_above);
     assert_eq!(split.len(), 2);
@@ -670,6 +797,7 @@ fn content_filter_dedup_faux_bold_tiny_hidden_and_replacement_chars() {
         pixel_height: 10,
         area_ratio: 0.01,
         has_transparency: false,
+        paint_order: Default::default(),
     }];
     filter::remove_text_decoration_images(
         &[make_styled_span("test", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0)],
@@ -677,7 +805,15 @@ fn content_filter_dedup_faux_bold_tiny_hidden_and_replacement_chars() {
     );
     assert!(dec_images.is_empty());
 
-    let mut rep = vec![make_styled_span("\u{FFFD}\u{FFFD}\u{FFFD}Abcdefg", 10.0, 10.0, 100.0, 20.0, 10.0, 10.0)];
+    let mut rep = vec![make_styled_span(
+        "\u{FFFD}\u{FFFD}\u{FFFD}Abcdefg",
+        10.0,
+        10.0,
+        100.0,
+        20.0,
+        10.0,
+        10.0,
+    )];
     assert!((filter::measure_replacement_char_ratio(&rep) - 0.3).abs() < 1e-3);
     filter::replace_undefined_characters(&mut rep, "?");
     assert_eq!(rep[0].text, "???Abcdefg");
@@ -697,8 +833,13 @@ fn content_filter_dedup_faux_bold_tiny_hidden_and_replacement_chars() {
 fn primitive_hidden_text_filters_low_contrast_and_preserves_ocr_and_dark_banner() {
     let mut white_on_white = make_raw_span("Secret", 50.0, 700.0, 100.0, 712.0, 12.0, 700.0);
     white_on_white.fill_color = Rgba::WHITE;
+    white_on_white.paint_order = PaintOrder::new(3);
     let mut white_on_blue = make_raw_span("Banner", 50.0, 600.0, 120.0, 612.0, 12.0, 600.0);
     white_on_blue.fill_color = Rgba::WHITE;
+    white_on_blue.paint_order = PaintOrder::new(3);
+    let mut white_no_bg = make_raw_span("UnknownBg", 50.0, 200.0, 120.0, 212.0, 12.0, 200.0);
+    white_no_bg.fill_color = Rgba::WHITE;
+    white_no_bg.paint_order = PaintOrder::new(3);
     let mut transparent = make_raw_span("Ghost", 50.0, 500.0, 100.0, 512.0, 12.0, 500.0);
     transparent.fill_color = Rgba::TRANSPARENT;
     let visible = make_raw_span("Visible", 50.0, 400.0, 110.0, 412.0, 12.0, 400.0);
@@ -708,22 +849,36 @@ fn primitive_hidden_text_filters_low_contrast_and_preserves_ocr_and_dark_banner(
         0,
         600.0,
         800.0,
-        vec![white_on_white, white_on_blue, transparent, visible, outside],
+        vec![
+            white_on_white,
+            white_on_blue,
+            white_no_bg,
+            transparent,
+            visible,
+            outside,
+        ],
     );
-    page.rects.push(make_filled_rect(
-        40.0,
-        590.0,
-        200.0,
-        630.0,
-        Rgba::new(0, 40, 120, 255),
-    ));
+    let mut white_bg = make_filled_rect(40.0, 690.0, 200.0, 730.0, Rgba::WHITE);
+    white_bg.paint_order = PaintOrder::new(1);
+    let mut blue_bg = make_filled_rect(40.0, 590.0, 200.0, 630.0, Rgba::new(0, 40, 120, 255));
+    blue_bg.paint_order = PaintOrder::new(2);
+    page.rects.push(white_bg);
+    page.rects.push(blue_bg);
     page.stats.visible_non_whitespace_chars = 20;
 
     let filtered = filter::filter_page(&page, &LayoutConfig::default());
     let texts: Vec<&str> = filtered.spans.iter().map(|s| s.text.as_str()).collect();
-    assert_eq!(texts, vec!["Banner", "Visible"]);
+    assert_eq!(texts, vec!["Banner", "UnknownBg", "Visible"]);
 
-    let mut ocr_span = make_raw_span("Recognized OCR content line", 50.0, 700.0, 300.0, 712.0, 12.0, 700.0);
+    let mut ocr_span = make_raw_span(
+        "Recognized OCR content line",
+        50.0,
+        700.0,
+        300.0,
+        712.0,
+        12.0,
+        700.0,
+    );
     ocr_span.render_mode = TextRenderMode::Invisible;
     let mut ocr_page = make_raw_page(1, 600.0, 800.0, vec![ocr_span]);
     ocr_page.stats = PageStats {
@@ -738,7 +893,16 @@ fn primitive_hidden_text_filters_low_contrast_and_preserves_ocr_and_dark_banner(
 
 #[test]
 fn link_binding_splits_spans_and_trims_outer_punctuation() {
-    let mut line_node = make_text_line(0, "Open (https://example.com/iam).", 50.0, 700.0, 205.0, 712.0, 11.0, 700.0);
+    let mut line_node = make_text_line(
+        0,
+        "Open (https://example.com/iam).",
+        50.0,
+        700.0,
+        205.0,
+        712.0,
+        11.0,
+        700.0,
+    );
     let link = make_link(77.0, 696.0, 198.0, 714.0, "https://example.com/iam");
     let mut lines = vec![line_node.clone()];
     line::bind_uri_links(&mut lines, &[link]);
@@ -760,6 +924,9 @@ fn link_binding_splits_spans_and_trims_outer_punctuation() {
 
 #[test]
 fn parallel_analyze_document_preserves_page_order_and_determinism() {
+    let span = |text: String, x0: f32, y0: f32| {
+        make_raw_span(&text, x0, y0, x0 + 200.0, y0 + 12.0, 12.0, y0)
+    };
     let pages = (0..6)
         .map(|i| {
             make_raw_page(
@@ -767,10 +934,10 @@ fn parallel_analyze_document_preserves_page_order_and_determinism() {
                 600.0,
                 800.0,
                 vec![
-                    make_raw_span(&format!("Page{i}-Left1"), 50.0, 480.0, 250.0, 492.0, 12.0, 480.0),
-                    make_raw_span(&format!("Page{i}-Left2"), 50.0, 460.0, 250.0, 472.0, 12.0, 460.0),
-                    make_raw_span(&format!("Page{i}-Right1"), 320.0, 480.0, 520.0, 492.0, 12.0, 480.0),
-                    make_raw_span(&format!("Page{i}-Right2"), 320.0, 460.0, 520.0, 472.0, 12.0, 460.0),
+                    span(format!("Page{i}-Left1"), 50.0, 480.0),
+                    span(format!("Page{i}-Left2"), 50.0, 460.0),
+                    span(format!("Page{i}-Right1"), 320.0, 480.0),
+                    span(format!("Page{i}-Right2"), 320.0, 460.0),
                 ],
             )
         })
@@ -790,7 +957,15 @@ fn parallel_analyze_document_preserves_page_order_and_determinism() {
     assert_eq!(seq, par);
     for (idx, page) in par.pages.iter().enumerate() {
         assert_eq!(page.index.zero_based(), idx as u32);
-        let joined: String = page.nodes.iter().map(LayoutNode::text).collect::<Vec<_>>().join(" | ");
-        assert!(joined.find(&format!("Page{idx}-Left2")).unwrap() < joined.find(&format!("Page{idx}-Right1")).unwrap());
+        let joined: String = page
+            .nodes
+            .iter()
+            .map(LayoutNode::text)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            joined.find(&format!("Page{idx}-Left2")).unwrap()
+                < joined.find(&format!("Page{idx}-Right1")).unwrap()
+        );
     }
 }

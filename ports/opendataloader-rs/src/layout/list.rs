@@ -1,3 +1,4 @@
+use super::PageSlotMap;
 use super::list_labels::{
     ListItemTextInfo, TextListInterval, get_children_list_intervals, get_list_items_intervals,
     is_double_literal, is_two_list_items_of_one_list,
@@ -9,7 +10,7 @@ use super::text_utils::{
 };
 use crate::model::{
     BBox, Bounded, LayoutNode, ListBlock, ListItem, NodeId, NumberingStyle, PageIndex, Paragraph,
-    TextAlignment, TextLine, is_pdf_whitespace,
+    SelectedPageSlot, TextAlignment, TextLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
@@ -166,13 +167,29 @@ fn collect_page_text_node(node: &LayoutNode, idx: usize, out: &mut Vec<PageTextL
 }
 
 pub fn process_lists(pages: &mut [Vec<LayoutNode>], is_table_cell: bool) {
+    let slot_map = PageSlotMap::from_pages(pages);
+    process_lists_with_slots(pages, &slot_map, is_table_cell);
+}
+
+pub fn process_lists_with_slots(
+    pages: &mut [Vec<LayoutNode>],
+    slot_map: &PageSlotMap,
+    is_table_cell: bool,
+) {
     let mut next_temp_id = 1usize;
-    let intervals = get_text_label_list_intervals(pages, is_table_cell);
+    let raw_intervals = get_text_label_list_intervals(pages, slot_map, is_table_cell);
+    let intervals: Vec<TextListInterval> = raw_intervals
+        .into_iter()
+        .filter(|interval| {
+            is_correct_list(interval)
+                && !is_chinese_section_heading_sequence(interval, pages, slot_map, is_table_cell)
+        })
+        .collect();
     let pages_lines: Vec<Option<PageLines>> = pages
         .iter()
         .map(|page| (!is_table_cell && !intervals.is_empty()).then(|| PageLines::from_nodes(page)))
         .collect();
-    mark_list_lines(pages, &intervals, is_table_cell);
+    mark_list_lines(pages, &intervals, slot_map, is_table_cell);
 
     let mut page_slots: Vec<Vec<Option<LayoutNode>>> = pages
         .iter_mut()
@@ -186,15 +203,13 @@ pub fn process_lists(pages: &mut [Vec<LayoutNode>], is_table_cell: bool) {
     {
         let mut ctx = ListBuildCtx {
             is_table_cell,
+            slot_map,
             page_slots: &mut page_slots,
             pages_lines: &pages_lines,
             pages_owners: &mut pages_owners,
             next_temp_id: &mut next_temp_id,
         };
         for mut interval in intervals {
-            if !is_correct_list(&interval) {
-                continue;
-            }
             interval.set_common_suffix_length();
             build_lists_for_interval(&interval, &mut ctx);
         }
@@ -210,17 +225,17 @@ pub fn process_lists(pages: &mut [Vec<LayoutNode>], is_table_cell: bool) {
 fn mark_list_lines(
     pages: &mut [Vec<LayoutNode>],
     intervals: &[TextListInterval],
+    slot_map: &PageSlotMap,
     is_table_cell: bool,
 ) {
     for interval in intervals {
         for info in &interval.items {
-            let page_idx = if is_table_cell {
-                0
-            } else {
-                info.page.zero_based() as usize
+            let Some(slot) = resolve_slot(slot_map, info.page, is_table_cell) else {
+                continue;
             };
-            if let Some(LayoutNode::TextLine(line)) =
-                pages.get_mut(page_idx).and_then(|p| p.get_mut(info.index))
+            if let Some(LayoutNode::TextLine(line)) = pages
+                .get_mut(slot.index())
+                .and_then(|p| p.get_mut(info.index))
             {
                 line.is_list_line = true;
             }
@@ -228,8 +243,21 @@ fn mark_list_lines(
     }
 }
 
+fn resolve_slot(
+    slot_map: &PageSlotMap,
+    page: PageIndex,
+    is_table_cell: bool,
+) -> Option<SelectedPageSlot> {
+    if is_table_cell {
+        (!slot_map.is_empty()).then_some(SelectedPageSlot::new(0))
+    } else {
+        slot_map.slot_of(page)
+    }
+}
+
 struct ListBuildCtx<'a> {
     is_table_cell: bool,
+    slot_map: &'a PageSlotMap,
     page_slots: &'a mut [Vec<Option<LayoutNode>>],
     pages_lines: &'a [Option<PageLines>],
     pages_owners: &'a mut [Vec<Option<OwnerMeta>>],
@@ -237,22 +265,19 @@ struct ListBuildCtx<'a> {
 }
 
 impl ListBuildCtx<'_> {
-    fn page_idx(&self, page: PageIndex) -> usize {
-        if self.is_table_cell {
-            0
-        } else {
-            page.zero_based() as usize
-        }
+    fn slot_of(&self, page: PageIndex) -> Option<SelectedPageSlot> {
+        resolve_slot(self.slot_map, page, self.is_table_cell)
     }
 
     fn emit_part(
         &mut self,
         interval: &TextListInterval,
         range: (usize, usize),
-        page_idx: usize,
+        slot: SelectedPageSlot,
         last_item_end: Option<usize>,
-        prev_link: Option<(usize, usize, NodeId)>,
-    ) -> Option<(usize, usize, NodeId)> {
+        prev_link: Option<(SelectedPageSlot, usize, NodeId)>,
+    ) -> Option<(SelectedPageSlot, usize, NodeId)> {
+        let page_idx = slot.index();
         let list_id = NodeId(*self.next_temp_id);
         *self.next_temp_id += 1;
         let page_lines = self.pages_lines.get(page_idx).and_then(Option::as_ref);
@@ -270,18 +295,18 @@ impl ListBuildCtx<'_> {
             item.contents =
                 process_list_item_content(std::mem::take(&mut item.contents), page_lines);
         }
-        if let Some((prev_page, prev_slot, prev_id)) = prev_link {
+        if let Some((prev_page_slot, prev_slot, prev_id)) = prev_link {
             list.previous_list_id = Some(prev_id);
             if let Some(Some(LayoutNode::List(prev_list))) = self
                 .page_slots
-                .get_mut(prev_page)
+                .get_mut(prev_page_slot.index())
                 .and_then(|s| s.get_mut(prev_slot))
             {
                 prev_list.next_list_id = Some(list_id);
             }
         }
         self.page_slots[page_idx][slot_idx] = Some(LayoutNode::List(list));
-        Some((page_idx, slot_idx, list_id))
+        Some((slot, slot_idx, list_id))
     }
 }
 
@@ -291,13 +316,21 @@ fn build_lists_for_interval(interval: &TextListInterval, ctx: &mut ListBuildCtx<
     };
     let mut current_page = first.page;
     let mut start = 0usize;
-    let mut prev_link: Option<(usize, usize, NodeId)> = None;
+    let mut prev_link: Option<(SelectedPageSlot, usize, NodeId)> = None;
 
     for i in 0..interval.items.len() {
-        let page_idx = ctx.page_idx(current_page);
+        let Some(slot) = ctx.slot_of(current_page) else {
+            current_page = interval.items[i].page;
+            start = i;
+            prev_link = None;
+            continue;
+        };
         if interval.items[i].page != current_page {
             if start < i {
-                prev_link = ctx.emit_part(interval, (start, i - 1), page_idx, None, prev_link);
+                prev_link = ctx.emit_part(interval, (start, i - 1), slot, None, prev_link);
+            }
+            if interval.items[i].page.zero_based() != current_page.zero_based() + 1 {
+                prev_link = None;
             }
             current_page = interval.items[i].page;
             start = i;
@@ -305,28 +338,23 @@ fn build_lists_for_interval(interval: &TextListInterval, ctx: &mut ListBuildCtx<
             let owner_idx = find_other_list_owner(
                 interval,
                 i,
-                &ctx.page_slots[page_idx],
-                &ctx.pages_owners[page_idx],
+                &ctx.page_slots[slot.index()],
+                &ctx.pages_owners[slot.index()],
             );
             if let Some(other_idx) = owner_idx {
-                let _ = ctx.emit_part(
-                    interval,
-                    (start, i - 1),
-                    page_idx,
-                    Some(other_idx),
-                    prev_link,
-                );
+                let _ = ctx.emit_part(interval, (start, i - 1), slot, Some(other_idx), prev_link);
                 prev_link = None;
                 start = i + 1;
             }
         }
     }
-    if start < interval.items.len() {
-        let page_idx = ctx.page_idx(current_page);
+    if start < interval.items.len()
+        && let Some(slot) = ctx.slot_of(current_page)
+    {
         let _ = ctx.emit_part(
             interval,
             (start, interval.items.len() - 1),
-            page_idx,
+            slot,
             None,
             prev_link,
         );
@@ -346,6 +374,7 @@ fn process_list_item_content(
 
 fn get_text_label_list_intervals(
     pages: &[Vec<LayoutNode>],
+    slot_map: &PageSlotMap,
     is_table_cell: bool,
 ) -> Vec<TextListInterval> {
     let mut intervals: Vec<TextListInterval> = Vec::new();
@@ -364,12 +393,13 @@ fn get_text_label_list_intervals(
         }
     }
     let mut result = Vec::new();
-    let mut page_texts: HashMap<usize, PageText> = HashMap::new();
+    let mut page_texts: HashMap<SelectedPageSlot, PageText> = HashMap::new();
     for interval in intervals {
         if interval.items.len() <= 1 {
             continue;
         }
-        let parts = split_at_breaks_in_pages(&interval, pages, is_table_cell, &mut page_texts);
+        let parts =
+            split_at_breaks_in_pages(&interval, pages, slot_map, is_table_cell, &mut page_texts);
         for part in parts {
             if part.items.len() > 1 {
                 result.push(part);
@@ -395,6 +425,9 @@ fn match_list_item(
     for idx in (min_idx..timeline.len()).rev() {
         let interval_id = timeline[idx];
         let prev = intervals[interval_id].last_item().unwrap();
+        if info.page.zero_based() > prev.page.zero_based().saturating_add(1) {
+            continue;
+        }
         if info.page == prev.page && info.line.bbox.top.0 > prev.line.bbox.top.0 {
             break;
         }
@@ -412,9 +445,7 @@ fn match_list_item(
             is_single = false;
             break;
         }
-        if should_have_same_left_diff
-            && prev_left_diff.is_some_and(|d| !are_close(d, left_diff))
-        {
+        if should_have_same_left_diff && prev_left_diff.is_some_and(|d| !are_close(d, left_diff)) {
             break;
         }
         if left_diff > max_x_gap {
@@ -428,9 +459,7 @@ fn match_list_item(
             is_unordered = false;
         }
         let interval_ref = &intervals[interval_id];
-        if interval_ref.items.len() > 1
-            && same_left
-            && !interval_ref.numbering_style.is_unordered()
+        if interval_ref.items.len() > 1 && same_left && !interval_ref.numbering_style.is_unordered()
         {
             is_unordered = false;
         }
@@ -488,8 +517,9 @@ fn korean_attachment_prefix_chars(value: &str) -> Option<usize> {
 fn split_at_breaks_in_pages(
     interval: &TextListInterval,
     pages: &[Vec<LayoutNode>],
+    slot_map: &PageSlotMap,
     is_table_cell: bool,
-    cache: &mut HashMap<usize, PageText>,
+    cache: &mut HashMap<SelectedPageSlot, PageText>,
 ) -> Vec<TextListInterval> {
     let bullets = interval.numbering_style.is_unordered();
     let infos = &interval.items;
@@ -501,14 +531,12 @@ fn split_at_breaks_in_pages(
         if above.page != below.page {
             continue;
         }
-        let idx = if is_table_cell {
-            0
-        } else {
-            below.page.zero_based() as usize
+        let Some(slot) = resolve_slot(slot_map, below.page, is_table_cell) else {
+            continue;
         };
         let text = cache
-            .entry(idx)
-            .or_insert_with(|| PageText::from_nodes(&pages[idx]));
+            .entry(slot)
+            .or_insert_with(|| PageText::from_nodes(&pages[slot.index()]));
         if is_break_between_pair(text, bullets, above, below) {
             parts.push(TextListInterval::new(
                 infos[start..i].to_vec(),
@@ -527,7 +555,10 @@ fn split_at_breaks_in_pages(
     parts
 }
 
-fn split_at_breaks_on_page(interval: &TextListInterval, page_text: &PageText) -> Vec<TextListInterval> {
+fn split_at_breaks_on_page(
+    interval: &TextListInterval,
+    page_text: &PageText,
+) -> Vec<TextListInterval> {
     let bullets = interval.numbering_style.is_unordered();
     let infos = &interval.items;
     let mut parts = Vec::new();
@@ -605,8 +636,7 @@ fn has_title_between(
     while idx < lines.len() && lines[idx].baseline > next_item_line.baseline.0 {
         let line = lines[idx];
         idx += 1;
-        if line.bbox.left.0 >= item_line.bbox.right.0
-            || line.bbox.right.0 <= item_line.bbox.left.0
+        if line.bbox.left.0 >= item_line.bbox.right.0 || line.bbox.right.0 <= item_line.bbox.left.0
         {
             continue;
         }
@@ -754,9 +784,13 @@ fn fill_list_item_body(
     owners: Option<&mut [Option<OwnerMeta>]>,
 ) {
     if has_next_item {
-        add_content_to_list_item(start_idx, next_idx, page_slots, item, right_x, owner_meta, owners);
+        add_content_to_list_item(
+            start_idx, next_idx, page_slots, item, right_x, owner_meta, owners,
+        );
     } else if let Some(limit) = last_item_end {
-        add_content_to_list_item(start_idx, limit, page_slots, item, right_x, owner_meta, owners);
+        add_content_to_list_item(
+            start_idx, limit, page_slots, item, right_x, owner_meta, owners,
+        );
     } else {
         add_content_to_last_page_list_item(
             start_idx, next_idx, page_slots, item, right_x, page_lines, owner_meta, owners,
@@ -871,9 +905,7 @@ fn add_content_to_last_page_list_item(
             }
             _ => false,
         };
-        if can_add
-            && let Some(LayoutNode::TextLine(prev)) = page_slots[p_idx].take()
-        {
+        if can_add && let Some(LayoutNode::TextLine(prev)) = page_slots[p_idx].take() {
             item.push_line(prev);
             if let Some(owners_ref) = owners {
                 owners_ref[p_idx] = Some(owner);
@@ -927,6 +959,9 @@ fn is_list_item_line(
     {
         return false;
     }
+    if item.lines.len() == 1 && is_heading_style_boundary(list_line, current) {
+        return false;
+    }
     if item.lines.len() > 1 {
         let align = get_alignment(list_line, current);
         if !matches!(align, Some(TextAlignment::Justify | TextAlignment::Left)) {
@@ -966,7 +1001,9 @@ fn item_text_start_x(item: &ListItem) -> Option<f32> {
     while idx < chars.len() && is_pdf_whitespace(chars[idx]) {
         idx += 1;
     }
-    (idx < chars.len()).then(|| first.symbol_start_x(idx)).flatten()
+    (idx < chars.len())
+        .then(|| first.symbol_start_x(idx))
+        .flatten()
 }
 
 fn first_word_end_x(line: &TextLine) -> Option<f32> {
@@ -1086,11 +1123,9 @@ fn take_content_between(
     owner: OwnerMeta,
     mut owners: Option<&mut [Option<OwnerMeta>]>,
 ) {
-    let (Some(item_line), Some(next_line), Some(first_line)) = (
-        item.last_line(),
-        next_item.first_line(),
-        item.first_line(),
-    ) else {
+    let (Some(item_line), Some(next_line), Some(first_line)) =
+        (item.last_line(), next_item.first_line(), item.first_line())
+    else {
         return;
     };
     let above_baseline = item_line.baseline.0;
@@ -1104,9 +1139,7 @@ fn take_content_between(
                 && b.left.0 > list_bbox.left.0 + gap
                 && b.left.0 < list_bbox.right.0
         });
-        if should_take
-            && let Some(node) = page_slots[idx].take()
-        {
+        if should_take && let Some(node) = page_slots[idx].take() {
             item.contents.push(node);
             if let Some(owners_ref) = owners.as_deref_mut() {
                 owners_ref[idx] = Some(owner);
@@ -1124,7 +1157,10 @@ fn is_between_bounds(
     let (first, last) = match node {
         LayoutNode::TextLine(line) => (Some(line), Some(line)),
         LayoutNode::Paragraph(para) => (para.first_line(), para.last_line()),
-        LayoutNode::Heading(heading) => (heading.paragraph.first_line(), heading.paragraph.last_line()),
+        LayoutNode::Heading(heading) => (
+            heading.paragraph.first_line(),
+            heading.paragraph.last_line(),
+        ),
         LayoutNode::List(list) => (
             list.first_item().and_then(ListItem::first_line),
             list.last_item().and_then(ListItem::last_line),
@@ -1240,7 +1276,12 @@ pub fn process_lists_from_text_nodes(contents: Vec<LayoutNode>) -> Vec<LayoutNod
         }
         if let Some(first) = para.first_non_space_line() {
             let has_one = para.nth_non_space_line(1).is_none();
-            item_infos.push(ListItemTextInfo::new(local_idx, first.clone(), first.text(), has_one));
+            item_infos.push(ListItemTextInfo::new(
+                local_idx,
+                first.clone(),
+                first.text(),
+                has_one,
+            ));
         }
     }
     if item_infos.len() < 2 {
@@ -1268,9 +1309,16 @@ pub fn process_lists_from_text_nodes(contents: Vec<LayoutNode>) -> Vec<LayoutNod
             part.set_common_suffix_length();
             let list_id = NodeId(next_id);
             next_id += 1;
-            if let Some((first_slot, list)) =
-                calculate_list(&part, 0, part.items.len() - 1, &mut slots, None, None, None, list_id)
-            {
+            if let Some((first_slot, list)) = calculate_list(
+                &part,
+                0,
+                part.items.len() - 1,
+                &mut slots,
+                None,
+                None,
+                None,
+                list_id,
+            ) {
                 slots[first_slot] = Some(LayoutNode::List(list));
             }
         }
@@ -1390,7 +1438,11 @@ fn is_parent_bullet_line(para: &Paragraph, list: &ListBlock) -> bool {
 
 fn bullet_label_len(line: &TextLine) -> usize {
     let chars: Vec<char> = line.text().chars().collect();
-    let mut idx = if line.connected_bullet.is_some() { 0 } else { 1 };
+    let mut idx = if line.connected_bullet.is_some() {
+        0
+    } else {
+        1
+    };
     while idx < chars.len() && is_pdf_whitespace(chars[idx]) {
         idx += 1;
     }
@@ -1478,6 +1530,11 @@ fn try_merge_or_connect_neighbor(
     else {
         return false;
     };
+    if prev_list.page != curr_list.page
+        && curr_list.page.zero_based() != prev_list.page.zero_based().saturating_add(1)
+    {
+        return false;
+    }
     let middle_para = middle_pos.and_then(|(mp, ms)| extract_para(page_slots[mp][ms].as_ref()));
 
     if prev_list.next_list_id.is_none() && curr_list.previous_list_id.is_none() {
@@ -1493,19 +1550,14 @@ fn try_merge_or_connect_neighbor(
         if let Some((mp, ms)) = middle_pos {
             attach_middle_content(page_slots, (pp, ps), (cp, cs), (mp, ms));
         }
-        let can_merge_same_page = match (page_slots[pp][ps].as_ref(), page_slots[cp][cs].as_ref())
-        {
+        let can_merge_same_page = match (page_slots[pp][ps].as_ref(), page_slots[cp][cs].as_ref()) {
             (Some(LayoutNode::List(p)), Some(LayoutNode::List(c))) => {
                 p.page == c.page && p.bbox.are_horizontally_overlapping(c.bbox)
             }
             _ => false,
         };
         if can_merge_same_page {
-            if let Some(LayoutNode::List(curr_owned)) = page_slots[cp][cs].take()
-                && let Some(LayoutNode::List(prev_mut)) = page_slots[pp][ps].as_mut()
-            {
-                prev_mut.extend_from(curr_owned);
-            }
+            merge_same_page_lists(page_slots, (pp, ps), (cp, cs));
             return true;
         }
         connect_lists(page_slots, (pp, ps), (cp, cs));
@@ -1520,6 +1572,32 @@ fn try_merge_or_connect_neighbor(
         attach_middle_content(page_slots, (pp, ps), (cp, cs), (mp, ms));
     }
     false
+}
+
+fn merge_same_page_lists(
+    page_slots: &mut [Vec<Option<LayoutNode>>],
+    prev_pos: (usize, usize),
+    curr_pos: (usize, usize),
+) {
+    let (pp, ps) = prev_pos;
+    let (cp, cs) = curr_pos;
+    let mut merged_redirect: Option<(NodeId, NodeId, NodeId)> = None;
+    if let Some(LayoutNode::List(curr_owned)) = page_slots[cp][cs].take()
+        && let Some(LayoutNode::List(prev_mut)) = page_slots[pp][ps].as_mut()
+    {
+        let old_id = curr_owned.id;
+        let inherited_next = curr_owned.next_list_id;
+        prev_mut.extend_from(curr_owned);
+        if let (Some(next_id), Some(prev_id)) = (inherited_next, prev_mut.id) {
+            prev_mut.next_list_id = Some(next_id);
+            if let Some(curr_id) = old_id {
+                merged_redirect = Some((next_id, curr_id, prev_id));
+            }
+        }
+    }
+    if let Some((target_next, old_prev, new_prev)) = merged_redirect {
+        redirect_previous_list_id(page_slots, target_next, old_prev, new_prev);
+    }
 }
 
 fn connect_lists(
@@ -1687,7 +1765,8 @@ fn starts_text_between_bullet_lists(
     if last_item.page != middle.page {
         return false;
     }
-    let (Some(item_first), Some(item_last)) = (last_item.first_line(), last_item.last_line()) else {
+    let (Some(item_first), Some(item_last)) = (last_item.first_line(), last_item.last_line())
+    else {
         return false;
     };
     let (Some(mid_entry), Some(item_entry)) = (
@@ -1740,8 +1819,123 @@ fn is_correct_list(interval: &TextListInterval) -> bool {
         .all(|info| is_double_literal(&info.line.text()))
 }
 
+fn line_is_all_bold(line: &TextLine) -> bool {
+    let mut has_non_space = false;
+    for span in &line.spans {
+        if !span.is_whitespace_only() {
+            has_non_space = true;
+            if !span.is_bold {
+                return false;
+            }
+        }
+    }
+    has_non_space
+}
+
+fn is_heading_style_boundary(above: &TextLine, below: &TextLine) -> bool {
+    let above_bold = line_is_all_bold(above);
+    let below_bold = line_is_all_bold(below);
+    let size_drop = above.font_size.0 > below.font_size.0 + 0.5;
+    let bold_drop = above_bold && !below_bold;
+    if !size_drop && !bold_drop {
+        return false;
+    }
+    let text = above.text();
+    let trimmed = text.trim();
+    trimmed.chars().count() <= 45 && !trimmed.ends_with(['。', '；', '，', ',', '.', ';'])
+}
+
+fn is_chinese_section_heading_sequence(
+    interval: &TextListInterval,
+    pages: &[Vec<LayoutNode>],
+    slot_map: &PageSlotMap,
+    is_table_cell: bool,
+) -> bool {
+    if is_table_cell
+        || interval.numbering_style != NumberingStyle::Chinese
+        || interval.items.len() < 2
+    {
+        return false;
+    }
+    let mut styled_or_section_count = 0usize;
+    for (pos, item) in interval.items.iter().enumerate() {
+        let text = item.line.text();
+        let trimmed = text.trim();
+        if trimmed.chars().count() > 45
+            || trimmed.ends_with(['。', '；', '！', '？', '：', ':', '.', ';'])
+        {
+            return false;
+        }
+        let Some(slot) = resolve_slot(slot_map, item.page, false) else {
+            continue;
+        };
+        let Some(nodes) = pages.get(slot.index()) else {
+            continue;
+        };
+        let stop_idx = interval
+            .items
+            .get(pos + 1)
+            .filter(|next| next.page == item.page)
+            .map_or(nodes.len(), |next| next.index);
+        if has_section_body_following(nodes, item.index, stop_idx, &item.line) {
+            styled_or_section_count += 1;
+        }
+    }
+    styled_or_section_count * 2 >= interval.items.len()
+}
+
+fn has_section_body_following(
+    nodes: &[LayoutNode],
+    item_idx: usize,
+    stop_idx: usize,
+    heading_line: &TextLine,
+) -> bool {
+    let mut body_lines = 0usize;
+    let mut first_body: Option<&TextLine> = None;
+    for node in &nodes[(item_idx + 1).min(stop_idx)..stop_idx.min(nodes.len())] {
+        let LayoutNode::TextLine(line) = node else {
+            continue;
+        };
+        if first_body.is_none() {
+            first_body = Some(line);
+        }
+        body_lines += 1;
+        if body_lines >= 2 {
+            break;
+        }
+    }
+    let Some(next) = first_body else {
+        return false;
+    };
+    if is_heading_style_boundary(heading_line, next) {
+        return true;
+    }
+    let indented_body =
+        next.bbox.left.0 > heading_line.bbox.left.0 + heading_line.font_size.0 * 1.2;
+    let short_heading = heading_line.bbox.width().0 < next.bbox.width().0 * 0.75;
+    body_lines >= 2 && indented_body && short_heading
+}
+
 fn max_x_gap(font_size: f32) -> f32 {
     font_size * LIST_ITEM_X_INTERVAL_RATIO
+}
+
+fn redirect_previous_list_id(
+    page_slots: &mut [Vec<Option<LayoutNode>>],
+    target_list_id: NodeId,
+    old_prev: NodeId,
+    new_prev: NodeId,
+) {
+    for page in page_slots.iter_mut() {
+        for slot in page.iter_mut() {
+            if let Some(LayoutNode::List(list)) = slot
+                && list.id == Some(target_list_id)
+                && list.previous_list_id == Some(old_prev)
+            {
+                list.previous_list_id = Some(new_prev);
+            }
+        }
+    }
 }
 
 pub fn remap_list_ids(pages: &mut [Vec<LayoutNode>], id_map: &HashMap<NodeId, NodeId>) {
@@ -1754,12 +1948,12 @@ fn remap_list_ids_in_slice(nodes: &mut [LayoutNode], id_map: &HashMap<NodeId, No
     for node in nodes.iter_mut() {
         match node {
             LayoutNode::List(list) => {
-                if let Some(prev) = list.previous_list_id {
-                    list.previous_list_id = id_map.get(&prev).copied().or(Some(prev));
-                }
-                if let Some(next) = list.next_list_id {
-                    list.next_list_id = id_map.get(&next).copied().or(Some(next));
-                }
+                list.previous_list_id = list
+                    .previous_list_id
+                    .and_then(|prev| id_map.get(&prev).copied());
+                list.next_list_id = list
+                    .next_list_id
+                    .and_then(|next| id_map.get(&next).copied());
                 for item in &mut list.items {
                     remap_list_ids_in_slice(&mut item.contents, id_map);
                 }

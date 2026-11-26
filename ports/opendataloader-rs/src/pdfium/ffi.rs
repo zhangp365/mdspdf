@@ -6,8 +6,10 @@ pub const FPDF_ERR_SECURITY: c_ulong = 5;
 pub const FPDF_ERR_PAGE: c_ulong = 6;
 pub const FPDF_ERR_FILE: c_ulong = 2;
 
+pub const FPDF_PAGEOBJ_TEXT: c_int = 1;
 pub const FPDF_PAGEOBJ_PATH: c_int = 2;
 pub const FPDF_PAGEOBJ_IMAGE: c_int = 3;
+pub const FPDF_PAGEOBJ_SHADING: c_int = 4;
 pub const FPDF_PAGEOBJ_FORM: c_int = 5;
 
 pub const FPDF_SEGMENT_LINETO: c_int = 0;
@@ -99,8 +101,10 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn FPDFText_GetTextObject(text: *mut c_void, index: c_int) -> *mut c_void;
     pub fn FPDFText_IsGenerated(text: *mut c_void, index: c_int) -> c_int;
+    pub fn FPDFText_IsHyphen(text: *mut c_void, index: c_int) -> c_int;
     pub fn FPDFText_HasUnicodeMapError(text: *mut c_void, index: c_int) -> c_int;
     pub fn FPDFText_GetFontSize(text: *mut c_void, index: c_int) -> f64;
+    pub fn FPDFText_GetMatrix(text: *mut c_void, index: c_int, matrix: *mut FsMatrix) -> c_int;
     pub fn FPDFText_GetFontInfo(
         text: *mut c_void,
         index: c_int,

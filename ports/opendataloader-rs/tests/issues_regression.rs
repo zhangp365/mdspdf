@@ -10,11 +10,11 @@ use opendataloader_rs::{
 use support::pdf_builder::{PageSpec, PdfBuilder};
 
 const SURVEY_WORDS: &[&str] = &[
-    "the", "survey", "of", "the", "coast", "shows", "layers", "of", "sand", "and", "clay",
-    "that", "formed", "in", "shallow", "water", "near", "the", "shore", "over", "a", "long",
-    "time", "while", "the", "sea", "went", "up", "and", "down", "and", "the", "wind", "moved",
-    "the", "dunes", "along", "the", "beach", "so", "that", "each", "layer", "keeps", "a",
-    "record", "of", "the", "place", "where", "it", "formed",
+    "the", "survey", "of", "the", "coast", "shows", "layers", "of", "sand", "and", "clay", "that",
+    "formed", "in", "shallow", "water", "near", "the", "shore", "over", "a", "long", "time",
+    "while", "the", "sea", "went", "up", "and", "down", "and", "the", "wind", "moved", "the",
+    "dunes", "along", "the", "beach", "so", "that", "each", "layer", "keeps", "a", "record", "of",
+    "the", "place", "where", "it", "formed",
 ];
 
 fn extract_and_analyze(bytes: &[u8]) -> Vec<LayoutNode> {
@@ -128,7 +128,10 @@ fn issue396_columns_with_level_paragraph_gaps_read_column_by_column() {
     let mut pdf = PdfBuilder::new();
     pdf.add_page(spec);
     let text = collect_page_text(&extract_and_analyze(&pdf.build()));
-    assert_word_order(&text, &["Amber", "Basil", "Coral", "Delta", "Ember", "Flint"]);
+    assert_word_order(
+        &text,
+        &["Amber", "Basil", "Coral", "Delta", "Ember", "Flint"],
+    );
 }
 
 #[test]
@@ -211,21 +214,45 @@ fn issue396_wide_gap_sections_and_form_read_row_by_row() {
     let sections = collect_page_text(&extract_and_analyze(&pdf2.build()));
     assert_word_order(
         &sections,
-        &["Amber", "Basil", "Delta", "Ember", "Grove", "Haven", "Ivory", "Jewel"],
+        &[
+            "Amber", "Basil", "Delta", "Ember", "Grove", "Haven", "Ivory", "Jewel",
+        ],
     );
+}
 
+#[test]
+fn issue396_form_rows_read_row_by_row() {
     let mut form_spec = PageSpec::new(595.0, 842.0);
-    let rows = [("Station", "Weather"), ("Leader", "Vessel"), ("Sample", "Remark")];
+    let rows = [
+        ("Station", "Weather"),
+        ("Leader", "Vessel"),
+        ("Sample", "Remark"),
+    ];
     for (idx, (left, right)) in rows.iter().enumerate() {
         let y = 733.0 - idx as f32 * 30.0;
         form_spec = form_spec
-            .text("F1", 10.0, 51.0, y, &format!("{left}: ____________________________________"))
-            .text("F1", 10.0, 305.0, y, &format!("{right}: ____________________________________"));
+            .text(
+                "F1",
+                10.0,
+                51.0,
+                y,
+                &format!("{left}: ____________________________________"),
+            )
+            .text(
+                "F1",
+                10.0,
+                305.0,
+                y,
+                &format!("{right}: ____________________________________"),
+            );
     }
     let mut pdf3 = PdfBuilder::new();
     pdf3.add_page(form_spec);
     let form_text = collect_page_text(&extract_and_analyze(&pdf3.build()));
-    assert_word_order(&form_text, &["Station", "Weather", "Leader", "Vessel", "Sample", "Remark"]);
+    assert_word_order(
+        &form_text,
+        &["Station", "Weather", "Leader", "Vessel", "Sample", "Remark"],
+    );
 }
 
 #[test]
@@ -234,7 +261,16 @@ fn issue396_rules_painted_together_do_not_hide_gutter() {
     let spec = PageSpec::new(595.0, 842.0)
         .filled_rect(51.0, 741.7, 493.0, 1.02, [0.0, 0.0, 0.0])
         .filled_rect(51.0, 675.6, 241.0, 1.02, [0.0, 0.0, 0.0]);
-    let (spec, _) = build_column(spec, 51.0, 726.0, 10.0, 12.0, 18.0, &[("Apple", 4)], &mut seed);
+    let (spec, _) = build_column(
+        spec,
+        51.0,
+        726.0,
+        10.0,
+        12.0,
+        18.0,
+        &[("Apple", 4)],
+        &mut seed,
+    );
     let spec = spec.text("F2", 12.0, 51.0, 660.0, "Section Two");
     let (spec, _) = build_column(
         spec,
@@ -259,14 +295,29 @@ fn issue396_rules_painted_together_do_not_hide_gutter() {
     let mut pdf = PdfBuilder::new();
     pdf.add_page(spec);
     let text = collect_page_text(&extract_and_analyze(&pdf.build()));
-    assert_word_order(&text, &["Apple", "Section Two", "Birch", "Cedar", "Maple", "Nettle"]);
+    assert_word_order(
+        &text,
+        &["Apple", "Section Two", "Birch", "Cedar", "Maple", "Nettle"],
+    );
 }
 
 #[test]
 fn issue878_signature_block_columns_split_and_keep_guards() {
     let sig_spec = PageSpec::new(595.0, 842.0)
-        .text("F1", 10.73, 69.1, 658.0, "The members of the board meet in the town hall on the first day of each")
-        .text("F1", 10.73, 69.1, 632.0, "month. All the points of the agenda are done, and the meeting closes.")
+        .text(
+            "F1",
+            10.73,
+            69.1,
+            658.0,
+            "The members of the board meet in the town hall on the first day of each",
+        )
+        .text(
+            "F1",
+            10.73,
+            69.1,
+            632.0,
+            "month. All the points of the agenda are done, and the meeting closes.",
+        )
         .text("F1", 10.73, 103.4, 606.0, "The Mayor")
         .text("F1", 10.73, 310.2, 606.0, "The Secretary of the meeting")
         .text("F1", 10.73, 95.9, 568.0, "First Member")
@@ -277,12 +328,23 @@ fn issue878_signature_block_columns_split_and_keep_guards() {
     let text = collect_page_text(&nodes);
     assert_word_order(
         &text,
-        &["The Mayor", "First Member", "The Secretary of the meeting", "Second Member"],
+        &[
+            "The Mayor",
+            "First Member",
+            "The Secretary of the meeting",
+            "Second Member",
+        ],
     );
-    let mayor_para = nodes.iter().find(|n| n.text().contains("The Mayor")).unwrap();
+    let mayor_para = nodes
+        .iter()
+        .find(|n| n.text().contains("The Mayor"))
+        .unwrap();
     assert!(!mayor_para.text().contains("The Secretary"));
     assert!(mayor_para.text().contains("First Member"));
+}
 
+#[test]
+fn issue878_toc_and_form_rows_keep_guards() {
     let toc_spec = PageSpec::new(595.0, 842.0)
         .text("F1", 10.73, 72.0, 700.0, "Preface of the book")
         .text("F1", 10.73, 500.0, 700.0, "iv")
@@ -329,9 +391,18 @@ fn issue878_image_between_rows_and_drawn_bullets_guards() {
             .text("F1", 10.73, 310.2, 568.0, "Second Member"),
     );
     let nodes = extract_and_analyze(&pdf.build());
-    let role_pos = nodes.iter().position(|n| n.text().contains("The Mayor")).unwrap();
-    let img_pos = nodes.iter().position(|n| matches!(n, LayoutNode::Image(_))).unwrap();
-    let name_pos = nodes.iter().position(|n| n.text().contains("First Member")).unwrap();
+    let role_pos = nodes
+        .iter()
+        .position(|n| n.text().contains("The Mayor"))
+        .unwrap();
+    let img_pos = nodes
+        .iter()
+        .position(|n| matches!(n, LayoutNode::Image(_)))
+        .unwrap();
+    let name_pos = nodes
+        .iter()
+        .position(|n| n.text().contains("First Member"))
+        .unwrap();
     assert!(role_pos < img_pos && img_pos < name_pos);
 
     let mut pdf_bullets = PdfBuilder::new();
@@ -360,7 +431,13 @@ fn issue676_uri_links_bind_exact_substring_via_pdfium() {
     let mut pdf = PdfBuilder::new();
     pdf.add_page(
         PageSpec::new(595.0, 842.0)
-            .text("F1", 12.0, 72.0, 700.0, "Read the release notes before installing.")
+            .text(
+                "F1",
+                12.0,
+                72.0,
+                700.0,
+                "Read the release notes before installing.",
+            )
             .uri_link([120.0, 696.0, 195.0, 714.0], "https://example.com/notes"),
     );
     let nodes = extract_and_analyze(&pdf.build());
@@ -376,6 +453,9 @@ fn issue676_uri_links_bind_exact_substring_via_pdfium() {
         .filter(|s| s.uri.as_deref() == Some("https://example.com/notes"))
         .map(|s| s.text.as_str())
         .collect();
-    assert!(linked_text.contains("release"), "linked_text={linked_text:?}");
+    assert!(
+        linked_text.contains("release"),
+        "linked_text={linked_text:?}"
+    );
     assert!(!linked_text.contains("Read"));
 }

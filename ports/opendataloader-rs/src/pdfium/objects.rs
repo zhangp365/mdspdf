@@ -3,8 +3,11 @@ use super::{
     geom::{Affine2D, PageGeometry, bbox_from_points},
     handles::Page,
 };
-use crate::model::{BBox, FilledRect, ImageBox, LineOrientation, Pt, Rgba, VectorLine};
-use std::ffi::{c_int, c_uint, c_ulong, c_void};
+use crate::model::{BBox, FilledRect, ImageBox, LineOrientation, PaintOrder, Pt, Rgba, VectorLine};
+use std::{
+    collections::HashMap,
+    ffi::{c_int, c_uint, c_ulong, c_void},
+};
 
 const MAX_FORM_DEPTH: usize = 16;
 const MIN_LINE_LENGTH: f32 = 1.0;
@@ -18,6 +21,15 @@ pub(super) struct ExtractedObjects {
     pub rects: Vec<FilledRect>,
     pub line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
+    pub text_paint_orders: HashMap<usize, PaintOrder>,
+    next_paint_order: u32,
+}
+
+impl ExtractedObjects {
+    fn next_order(&mut self) -> PaintOrder {
+        self.next_paint_order = self.next_paint_order.saturating_add(1);
+        PaintOrder::new(self.next_paint_order)
+    }
 }
 
 pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> ExtractedObjects {
@@ -26,6 +38,8 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
         rects: Vec::new(),
         line_arts: Vec::new(),
         images: Vec::new(),
+        text_paint_orders: HashMap::new(),
+        next_paint_order: 0,
     };
     let page_handle = page.handle.as_ptr();
     // SAFETY: page 在会话锁内有效。
@@ -65,12 +79,24 @@ fn visit_object(
     }
     // SAFETY: obj 非空且属于活动页面。
     match unsafe { ffi::FPDFPageObj_GetType(obj) } {
+        ffi::FPDF_PAGEOBJ_TEXT => {
+            let order = out.next_order();
+            out.text_paint_orders.insert(obj as usize, order);
+        }
         ffi::FPDF_PAGEOBJ_PATH => {
-            extract_path_object(obj, parent_ctm, geometry, subpath, out);
+            let order = out.next_order();
+            extract_path_object(obj, parent_ctm, geometry, order, subpath, out);
         }
         ffi::FPDF_PAGEOBJ_IMAGE => {
-            if let Some(image) = extract_image_object(obj, parent_ctm, geometry, page_area) {
+            let order = out.next_order();
+            if let Some(image) = extract_image_object(obj, parent_ctm, geometry, page_area, order) {
                 out.images.push(image);
+            }
+        }
+        ffi::FPDF_PAGEOBJ_SHADING => {
+            let order = out.next_order();
+            if let Some(rect) = extract_shading_object(obj, parent_ctm, geometry, order) {
+                out.rects.push(rect);
             }
         }
         ffi::FPDF_PAGEOBJ_FORM => {
@@ -119,6 +145,7 @@ fn extract_image_object(
     parent_ctm: Affine2D,
     geometry: &PageGeometry,
     page_area: f32,
+    paint_order: PaintOrder,
 ) -> Option<ImageBox> {
     let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
     // SAFETY: obj 为图像对象，四个输出指针独立合法。
@@ -149,6 +176,31 @@ fn extract_image_object(
         pixel_height,
         area_ratio,
         has_transparency,
+        paint_order,
+    })
+}
+
+fn extract_shading_object(
+    obj: *mut c_void,
+    parent_ctm: Affine2D,
+    geometry: &PageGeometry,
+    paint_order: PaintOrder,
+) -> Option<FilledRect> {
+    let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    if unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) } == 0
+    {
+        return None;
+    }
+    let bbox = geometry.map_bbox(parent_ctm.transform_bbox(BBox::new(left, bottom, right, top)));
+    if bbox.is_empty() {
+        return None;
+    }
+    Some(FilledRect {
+        bbox,
+        fill_color: Rgba::TRANSPARENT,
+        paint_order,
+        is_exact_rect: false,
+        color_uncertain: true,
     })
 }
 
@@ -156,6 +208,7 @@ fn extract_path_object(
     obj: *mut c_void,
     parent_ctm: Affine2D,
     geometry: &PageGeometry,
+    paint_order: PaintOrder,
     subpath: &mut Vec<(f32, f32)>,
     out: &mut ExtractedObjects,
 ) {
@@ -196,6 +249,7 @@ fn extract_path_object(
         stroke_color,
         stroke_width,
         is_dashed,
+        paint_order,
     };
     if !style.filled && !style.stroked {
         return;
@@ -211,6 +265,7 @@ struct PathDrawStyle {
     stroke_color: Rgba,
     stroke_width: f32,
     is_dashed: bool,
+    paint_order: PaintOrder,
 }
 
 struct PathSegmentSample {
@@ -309,7 +364,7 @@ fn flush_subpath(
     style: PathDrawStyle,
     out: &mut ExtractedObjects,
 ) {
-    if subpath.len() < 3 || (!closed && subpath.len() < 4) {
+    if subpath.len() < 3 {
         return;
     }
     let raw_bbox = bbox_from_points(subpath);
@@ -323,13 +378,42 @@ fn flush_subpath(
         && height >= MIN_LINE_LENGTH
         && width <= MAX_BULLET_ART_PT
         && height <= MAX_BULLET_ART_PT;
-    if !style.filled || has_curve {
-        if is_small_bullet_art && (style.filled || style.stroked) {
+    if !style.filled {
+        if style.stroked
+            && (is_small_bullet_art
+                || (has_curve && (width > MAX_BULLET_ART_PT || height > MAX_BULLET_ART_PT)))
+        {
             out.line_arts.push(bbox);
         }
         return;
     }
-    if height <= MAX_FILLED_LINE_THICKNESS && width >= MIN_LINE_LENGTH && width >= height * 2.0 {
+    push_filled_subpath(
+        subpath,
+        closed,
+        has_curve,
+        bbox,
+        is_small_bullet_art,
+        style,
+        out,
+    );
+}
+
+fn push_filled_subpath(
+    subpath: &[(f32, f32)],
+    closed: bool,
+    has_curve: bool,
+    bbox: BBox,
+    is_small_bullet_art: bool,
+    style: PathDrawStyle,
+    out: &mut ExtractedObjects,
+) {
+    let width = bbox.width().0;
+    let height = bbox.height().0;
+    if !has_curve
+        && height <= MAX_FILLED_LINE_THICKNESS
+        && width >= MIN_LINE_LENGTH
+        && width >= height * 2.0
+    {
         let mid_y = (bbox.bottom.0 + bbox.top.0) * 0.5;
         out.lines.push(VectorLine {
             start: (bbox.left, Pt(mid_y)),
@@ -340,7 +424,8 @@ fn flush_subpath(
             is_dashed: false,
             is_stroked: false,
         });
-    } else if width <= MAX_FILLED_LINE_THICKNESS
+    } else if !has_curve
+        && width <= MAX_FILLED_LINE_THICKNESS
         && height >= MIN_LINE_LENGTH
         && height >= width * 2.0
     {
@@ -358,6 +443,9 @@ fn flush_subpath(
         out.rects.push(FilledRect {
             bbox,
             fill_color: style.fill_color,
+            paint_order: style.paint_order,
+            is_exact_rect: is_axis_aligned_rect(subpath, closed, has_curve),
+            color_uncertain: style.fill_color.a < 255,
         });
         if is_small_bullet_art {
             out.line_arts.push(bbox);
@@ -365,6 +453,43 @@ fn flush_subpath(
     } else if is_small_bullet_art {
         out.line_arts.push(bbox);
     }
+}
+
+fn is_axis_aligned_rect(subpath: &[(f32, f32)], closed: bool, has_curve: bool) -> bool {
+    if has_curve {
+        return false;
+    }
+    let mut pts = subpath;
+    if pts.len() >= 2 {
+        let first = pts[0];
+        let last = pts[pts.len() - 1];
+        if (first.0 - last.0).abs() <= AXIS_TOLERANCE && (first.1 - last.1).abs() <= AXIS_TOLERANCE
+        {
+            pts = &pts[..pts.len() - 1];
+        } else if !closed {
+            return false;
+        }
+    }
+    if pts.len() != 4 {
+        return false;
+    }
+    let mut prev_horizontal: Option<bool> = None;
+    for i in 0..4 {
+        let a = pts[i];
+        let b = pts[(i + 1) % 4];
+        let dx = (a.0 - b.0).abs();
+        let dy = (a.1 - b.1).abs();
+        let is_horiz = dy <= AXIS_TOLERANCE && dx > AXIS_TOLERANCE;
+        let is_vert = dx <= AXIS_TOLERANCE && dy > AXIS_TOLERANCE;
+        if !is_horiz && !is_vert {
+            return false;
+        }
+        if prev_horizontal == Some(is_horiz) {
+            return false;
+        }
+        prev_horizontal = Some(is_horiz);
+    }
+    true
 }
 
 fn push_stroked_segment(

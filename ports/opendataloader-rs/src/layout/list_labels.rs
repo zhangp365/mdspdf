@@ -5,11 +5,10 @@ use super::text_utils::{
 use crate::model::{NumberingStyle, PageIndex, TextLine};
 
 const UNORDERED_LABELS: &[char] = &[
-    '\u{002D}', '\u{2022}', '\u{25CF}', '\u{2714}', '\u{2717}', '\u{2794}', '\u{27A2}',
-    '\u{E00A}', '\u{E00C}', '\u{F076}', '\u{2588}', '\u{25A0}', '\u{2013}', '\u{F0B7}',
-    '\u{F0A7}', '\u{25A1}', '\u{F0A1}', '\u{25AA}', '\u{25FC}', '\u{25CB}', '\u{203B}',
-    '\u{274D}', '\u{25E6}', '\u{25B8}', '\u{3147}', '\u{FF4F}', '\u{002A}', '\u{25C7}',
-    '\u{25EF}',
+    '\u{002D}', '\u{2022}', '\u{25CF}', '\u{2714}', '\u{2717}', '\u{2794}', '\u{27A2}', '\u{E00A}',
+    '\u{E00C}', '\u{F076}', '\u{2588}', '\u{25A0}', '\u{2013}', '\u{F0B7}', '\u{F0A7}', '\u{25A1}',
+    '\u{F0A1}', '\u{25AA}', '\u{25FC}', '\u{25CB}', '\u{203B}', '\u{274D}', '\u{25E6}', '\u{25B8}',
+    '\u{3147}', '\u{FF4F}', '\u{002A}', '\u{25C7}', '\u{25EF}',
 ];
 
 const KOREAN_LETTERS: &[char] = &[
@@ -18,14 +17,13 @@ const KOREAN_LETTERS: &[char] = &[
 ];
 
 const CIRCLED_NUMBERS: &[char] = &[
-    '\u{24EA}', '\u{2460}', '\u{2461}', '\u{2462}', '\u{2463}', '\u{2464}', '\u{2465}',
-    '\u{2466}', '\u{2467}', '\u{2468}', '\u{2469}', '\u{246A}', '\u{246B}', '\u{246C}',
-    '\u{246D}', '\u{246E}', '\u{246F}', '\u{2470}', '\u{2471}', '\u{2472}', '\u{2473}',
-    '\u{3251}', '\u{3252}', '\u{3253}', '\u{3254}', '\u{3255}', '\u{3256}', '\u{3257}',
-    '\u{3258}', '\u{3259}', '\u{325A}', '\u{325B}', '\u{325C}', '\u{325D}', '\u{325E}',
-    '\u{325F}', '\u{32B1}', '\u{32B2}', '\u{32B3}', '\u{32B4}', '\u{32B5}', '\u{32B6}',
-    '\u{32B7}', '\u{32B8}', '\u{32B9}', '\u{32BA}', '\u{32BB}', '\u{32BC}', '\u{32BD}',
-    '\u{32BE}', '\u{32BF}',
+    '\u{24EA}', '\u{2460}', '\u{2461}', '\u{2462}', '\u{2463}', '\u{2464}', '\u{2465}', '\u{2466}',
+    '\u{2467}', '\u{2468}', '\u{2469}', '\u{246A}', '\u{246B}', '\u{246C}', '\u{246D}', '\u{246E}',
+    '\u{246F}', '\u{2470}', '\u{2471}', '\u{2472}', '\u{2473}', '\u{3251}', '\u{3252}', '\u{3253}',
+    '\u{3254}', '\u{3255}', '\u{3256}', '\u{3257}', '\u{3258}', '\u{3259}', '\u{325A}', '\u{325B}',
+    '\u{325C}', '\u{325D}', '\u{325E}', '\u{325F}', '\u{32B1}', '\u{32B2}', '\u{32B3}', '\u{32B4}',
+    '\u{32B5}', '\u{32B6}', '\u{32B7}', '\u{32B8}', '\u{32B9}', '\u{32BA}', '\u{32BB}', '\u{32BC}',
+    '\u{32BD}', '\u{32BE}', '\u{32BF}',
 ];
 
 const CHINESE_NUMERALS: &str = "一二三四五六七八九十";
@@ -390,8 +388,12 @@ fn common_affix_lengths(labels: &[&str]) -> (usize, usize) {
     let mut min_len = labels[0].chars().count().min(labels[1].chars().count());
     for &label in &labels[2..] {
         min_len = min_len.min(label.chars().count());
-        common_start = common_start_char_len(labels[0], label).min(min_len).min(common_start);
-        common_end = common_end_char_len(labels[0], label).min(min_len).min(common_end);
+        common_start = common_start_char_len(labels[0], label)
+            .min(min_len)
+            .min(common_start);
+        common_end = common_end_char_len(labels[0], label)
+            .min(min_len)
+            .min(common_end);
     }
     if common_start + common_end > min_len {
         let prev_end = common_end;
@@ -424,12 +426,7 @@ fn is_labels_for_algo(
     }
 }
 
-fn check_arabic_labels(
-    labels: &[&str],
-    start_len: usize,
-    end_len: usize,
-    increment: i32,
-) -> bool {
+fn check_arabic_labels(labels: &[&str], start_len: usize, end_len: usize, increment: i32) -> bool {
     let len0 = labels[0].chars().count();
     if start_len + end_len >= len0 {
         return false;
@@ -621,7 +618,10 @@ fn is_one_column(a: &TextLine, b: &TextLine) -> bool {
 }
 
 fn insert_interval(collection: &mut Vec<TextListInterval>, candidate: TextListInterval) {
-    if collection.iter().any(|existing| existing.contains(&candidate)) {
+    if collection
+        .iter()
+        .any(|existing| existing.contains(&candidate))
+    {
         return;
     }
     collection.retain(|existing| !candidate.contains(existing));
@@ -640,8 +640,8 @@ pub fn get_items_with_equals_labels(items: &[ListItemTextInfo]) -> Vec<TextListI
         };
         let c1 = chars.next().unwrap_or(' ');
         let char_count = info.list_item.chars().count();
-        let bad_item =
-            (char_count == 1 && info.has_one_line) || (first_char.is_some() && first_char == second_char);
+        let bad_item = (char_count == 1 && info.has_one_line)
+            || (first_char.is_some() && first_char == second_char);
         if first_char != Some(c0) || bad_item {
             if buf.len() > 1
                 && first_char
@@ -774,7 +774,13 @@ fn get_arabic_intervals(
                 .check_next(&items[i])
                 .filter(|_| !active.is_bad_item(&items[i], is_header_footer));
             if let Some(len) = matched {
-                buf.push(build_item_with_parts(&items[i], &active.prefix, active.start, len, active.number));
+                buf.push(build_item_with_parts(
+                    &items[i],
+                    &active.prefix,
+                    active.start,
+                    len,
+                    active.number,
+                ));
                 i += 1;
                 continue;
             }
@@ -788,7 +794,8 @@ fn get_arabic_intervals(
             run = None;
         }
         if i + 1 < items.len()
-            && let Some(started) = ArabicRun::start_from(&items[i].list_item, &items[i + 1].list_item)
+            && let Some(started) =
+                ArabicRun::start_from(&items[i].list_item, &items[i + 1].list_item)
             && !started.is_bad_item(&items[i], is_header_footer)
         {
             buf = vec![build_item_with_parts(
@@ -837,7 +844,10 @@ fn get_letter_intervals(
                 continue;
             }
             if buf.len() > 1 {
-                out.push(TextListInterval::new(buf, algo_style(algo, active.is_upper)));
+                out.push(TextListInterval::new(
+                    buf,
+                    algo_style(algo, active.is_upper),
+                ));
             }
             buf = Vec::new();
             run = None;
@@ -858,7 +868,10 @@ fn get_letter_intervals(
     if let Some(active) = run
         && buf.len() > 1
     {
-        out.push(TextListInterval::new(buf, algo_style(algo, active.is_upper)));
+        out.push(TextListInterval::new(
+            buf,
+            algo_style(algo, active.is_upper),
+        ));
     }
     out
 }
@@ -879,7 +892,9 @@ fn match_next_letter_item(
         return None;
     }
     let candidate = char_slice(tail, 0, expected_len);
-    if !candidate.eq_ignore_ascii_case(&expected) || check_case(algo, candidate) != Some(active.is_upper) {
+    if !candidate.eq_ignore_ascii_case(&expected)
+        || check_case(algo, candidate) != Some(active.is_upper)
+    {
         return None;
     }
     if tail_len > expected_len && char_matches(algo, tail.chars().nth(expected_len).unwrap()) {
@@ -966,8 +981,10 @@ fn extract_item_info(
         return None;
     }
     let number = parse_number(algo, token)?;
-    if matches!(algo, AlgoKind::Roman | AlgoKind::RomanUpper | AlgoKind::RomanLower)
-        && format_number(algo, number).is_none_or(|s| !s.eq_ignore_ascii_case(token))
+    if matches!(
+        algo,
+        AlgoKind::Roman | AlgoKind::RomanUpper | AlgoKind::RomanLower
+    ) && format_number(algo, number).is_none_or(|s| !s.eq_ignore_ascii_case(token))
     {
         return None;
     }
@@ -999,7 +1016,8 @@ fn check_prefix_and_suffix(algo: AlgoKind, prefix: &str, suffix: &str, number: i
         }
         AlgoKind::Chinese => {
             let open_paren = prefix.ends_with(['（', '(']) && suffix.starts_with(['）', ')']);
-            let chapter = prefix.ends_with('第') && suffix.starts_with(['章', '节', '篇', '条', '款']);
+            let chapter =
+                prefix.ends_with('第') && suffix.starts_with(['章', '节', '篇', '条', '款']);
             let punct = suffix.starts_with(['、', '．', '.', '）', ')']);
             open_paren || chapter || punct
         }
@@ -1201,7 +1219,10 @@ fn parse_arabic(token: &str) -> Option<i32> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    token.parse::<u32>().ok().and_then(|v| i32::try_from(v).ok())
+    token
+        .parse::<u32>()
+        .ok()
+        .and_then(|v| i32::try_from(v).ok())
 }
 
 fn leading_zeros(text: &str) -> usize {
@@ -1214,7 +1235,10 @@ fn parse_single_from_table(token: &str, table: &[char]) -> Option<i32> {
     if chars.next().is_some() {
         return None;
     }
-    table.iter().position(|&c| c == ch).map(|idx| idx as i32 + 1)
+    table
+        .iter()
+        .position(|&c| c == ch)
+        .map(|idx| idx as i32 + 1)
 }
 
 fn parse_alpha1(token: &str) -> Option<i32> {

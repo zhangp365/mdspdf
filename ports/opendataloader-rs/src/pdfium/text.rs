@@ -1,14 +1,20 @@
 use super::{ffi, geom::PageGeometry, handles::TextPage};
 use crate::{
-    model::{BBox, FontFlags, FontSize, Pt, Rgba, RotationDeg, TextRenderMode, TextSpan},
+    model::{
+        BBox, FontFlags, FontSize, PaintOrder, Pt, Rgba, RotationDeg, TextRenderMode, TextSpan,
+    },
     scan::CharMetrics,
 };
-use std::ffi::{c_int, c_ulong, c_void};
+use std::{
+    collections::HashMap,
+    ffi::{c_int, c_ulong, c_void},
+};
 
 #[derive(Clone)]
 struct CachedObjStyle {
     object: *mut c_void,
     font_name: String,
+    raw_font_size: FontSize,
     font_size: FontSize,
     font_flags: FontFlags,
     font_weight: Option<i32>,
@@ -18,6 +24,7 @@ struct CachedObjStyle {
     fill_color: Rgba,
     stroke_color: Option<Rgba>,
     render_mode: TextRenderMode,
+    paint_order: PaintOrder,
 }
 
 struct CharSample {
@@ -26,6 +33,7 @@ struct CharSample {
     loose_bbox: BBox,
     origin: (Pt, Pt),
     is_generated: bool,
+    is_hyphen: bool,
     has_unicode_map_error: bool,
 }
 
@@ -108,6 +116,7 @@ impl SpanCollector {
         open.span.bbox = open.span.bbox.union(sample.bbox);
         open.span.loose_bbox = open.span.loose_bbox.union(sample.loose_bbox);
         open.span.char_count += 1;
+        open.span.ends_with_pdf_hyphen = sample.is_hyphen;
         open.last_origin = sample.origin;
         open.last_bbox = sample.bbox;
         open.pending_spaces = 0;
@@ -122,6 +131,7 @@ impl SpanCollector {
 pub(super) fn extract_text_page(
     text_page: &TextPage<'_>,
     geometry: &PageGeometry,
+    text_paint_orders: &HashMap<usize, PaintOrder>,
 ) -> (Vec<TextSpan>, CharMetrics) {
     let handle = text_page.handle.as_ptr();
     // SAFETY: text_page 在会话锁内有效。
@@ -167,6 +177,7 @@ pub(super) fn extract_text_page(
             index,
             text_obj,
             geometry,
+            text_paint_orders,
             &mut cached,
             &mut fallback_style,
             &mut font_buf,
@@ -187,6 +198,7 @@ fn read_char_sample(
 ) -> (CharSample, c_int) {
     // SAFETY: handle 在会话锁内有效，index 处于 0..count。
     let mut map_error = unsafe { ffi::FPDFText_HasUnicodeMapError(handle, index) } == 1;
+    let is_hyphen_flag = unsafe { ffi::FPDFText_IsHyphen(handle, index) } == 1;
     let (ch, consumed) =
         decode_unicode(handle, index, count, raw_code, is_generated, &mut map_error);
     let (mut bbox, mut loose_bbox) = read_char_boxes(handle, index, geometry);
@@ -202,6 +214,7 @@ fn read_char_sample(
         loose_bbox,
         origin,
         is_generated,
+        is_hyphen: is_hyphen_flag || ch == '\u{00AD}',
         has_unicode_map_error: map_error,
     };
     (sample, consumed)
@@ -298,28 +311,45 @@ fn read_char_origin(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_style<'a>(
     handle: *mut c_void,
     index: c_int,
     text_obj: *mut c_void,
     geometry: &PageGeometry,
+    text_paint_orders: &HashMap<usize, PaintOrder>,
     cached: &'a mut Option<CachedObjStyle>,
     fallback: &'a mut Option<CachedObjStyle>,
     font_buf: &mut Vec<u8>,
 ) -> &'a CachedObjStyle {
+    let last_order = cached
+        .as_ref()
+        .map_or(PaintOrder::default(), |style| style.paint_order);
     if !text_obj.is_null() {
         let hit = cached
             .as_ref()
             .is_some_and(|style| style.object == text_obj);
         if !hit {
             *cached = Some(query_char_style(
-                handle, index, text_obj, geometry, font_buf,
+                handle,
+                index,
+                text_obj,
+                geometry,
+                text_paint_orders,
+                last_order,
+                font_buf,
             ));
         }
         return cached.as_ref().unwrap();
     }
     *fallback = Some(query_char_style(
-        handle, index, text_obj, geometry, font_buf,
+        handle,
+        index,
+        text_obj,
+        geometry,
+        text_paint_orders,
+        last_order,
+        font_buf,
     ));
     fallback.as_ref().unwrap()
 }
@@ -329,16 +359,12 @@ fn query_char_style(
     index: c_int,
     text_obj: *mut c_void,
     geometry: &PageGeometry,
+    text_paint_orders: &HashMap<usize, PaintOrder>,
+    fallback_order: PaintOrder,
     font_buf: &mut Vec<u8>,
 ) -> CachedObjStyle {
     let (font_name, font_flags) = read_font_info(handle, index, font_buf);
-    // SAFETY: handle 在会话锁内有效。
-    let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
-    let font_size = FontSize::new(if size.is_finite() && size > 0.0 {
-        size
-    } else {
-        0.0
-    });
+    let (raw_font_size, font_size) = read_effective_font_size(handle, index);
     // SAFETY: handle 在会话锁内有效。
     let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
     let rotation = if angle_rad.is_finite() && angle_rad >= 0.0 {
@@ -349,16 +375,31 @@ fn query_char_style(
     // SAFETY: handle 在会话锁内有效。
     let raw_weight = unsafe { ffi::FPDFText_GetFontWeight(handle, index) };
     let font_weight = (raw_weight > 0).then_some(raw_weight);
-    let is_bold = font_weight.is_some_and(|w| w >= 600)
-        || font_flags.is_force_bold()
-        || name_indicates_bold(&font_name);
-    let is_italic = font_flags.is_italic() || name_indicates_italic(&font_name);
     let fill_color = read_rgba(handle, index, ffi::FPDFText_GetFillColor).unwrap_or(Rgba::BLACK);
     let stroke_color = read_rgba(handle, index, ffi::FPDFText_GetStrokeColor);
     let render_mode = read_render_mode(text_obj);
+    let is_faux_stroke_bold = matches!(
+        render_mode,
+        TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip
+    ) && !fill_color.is_transparent()
+        && stroke_color.is_some_and(|sc| !sc.is_transparent() && fill_color.is_near(sc, 32));
+    let is_bold = font_weight.is_some_and(|w| w >= 600)
+        || font_flags.is_force_bold()
+        || name_indicates_bold(&font_name)
+        || is_faux_stroke_bold;
+    let is_italic = font_flags.is_italic() || name_indicates_italic(&font_name);
+    let paint_order = if text_obj.is_null() {
+        fallback_order
+    } else {
+        text_paint_orders
+            .get(&(text_obj as usize))
+            .copied()
+            .unwrap_or(fallback_order)
+    };
     CachedObjStyle {
         object: text_obj,
         font_name,
+        raw_font_size,
         font_size,
         font_flags,
         font_weight,
@@ -368,7 +409,40 @@ fn query_char_style(
         fill_color,
         stroke_color,
         render_mode,
+        paint_order,
     }
+}
+
+fn read_effective_font_size(handle: *mut c_void, index: c_int) -> (FontSize, FontSize) {
+    // SAFETY: handle 在会话锁内有效。
+    let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
+    let raw = if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        0.0
+    };
+    let mut matrix = ffi::FsMatrix::default();
+    let has_matrix = unsafe { ffi::FPDFText_GetMatrix(handle, index, &mut matrix) } != 0;
+    let effective = if has_matrix && raw > 0.0 {
+        let sy = matrix.c.hypot(matrix.d);
+        let sx = matrix.a.hypot(matrix.b);
+        let scale = if sy.is_finite() && sy > 1e-4 {
+            sy
+        } else if sx.is_finite() && sx > 1e-4 {
+            sx
+        } else {
+            1.0
+        };
+        let scaled = raw * scale;
+        if scaled.is_finite() && scaled > 0.0 {
+            scaled
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+    (FontSize::new(raw), FontSize::new(effective))
 }
 
 fn read_font_info(handle: *mut c_void, index: c_int, buf: &mut Vec<u8>) -> (String, FontFlags) {
@@ -464,6 +538,7 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         loose_bbox: sample.loose_bbox,
         origin: sample.origin,
         font_name: style.font_name.clone(),
+        raw_font_size: style.raw_font_size,
         font_size: style.font_size,
         font_weight: style.font_weight,
         font_flags: style.font_flags,
@@ -473,11 +548,13 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         fill_color: style.fill_color,
         stroke_color: style.stroke_color,
         render_mode: style.render_mode,
+        paint_order: style.paint_order,
         has_unicode_map_error: sample.has_unicode_map_error,
         is_generated: sample.is_generated,
         char_count: 1,
         symbol_ends,
         followed_by_space: false,
+        ends_with_pdf_hyphen: sample.is_hyphen,
     };
     OpenSpan {
         span,
@@ -501,6 +578,7 @@ fn can_append_to_span(open: &OpenSpan, sample: &CharSample, style: &CachedObjSty
         || s.fill_color != style.fill_color
         || s.stroke_color != style.stroke_color
         || s.render_mode != style.render_mode
+        || s.paint_order != style.paint_order
         || s.has_unicode_map_error != sample.has_unicode_map_error
         || s.is_generated != sample.is_generated
         || angle_diff(s.rotation.0, style.rotation.0) > 1.0
@@ -549,7 +627,17 @@ fn record_char_counts(counts: &mut CharMetrics, sample: &CharSample, style: &Cac
     }
     counts.total_chars += 1;
     let invisible = style.render_mode.is_invisible()
-        || (style.render_mode == TextRenderMode::Fill && style.fill_color.is_transparent());
+        || match style.render_mode {
+            TextRenderMode::Fill | TextRenderMode::FillClip => style.fill_color.is_transparent(),
+            TextRenderMode::Stroke | TextRenderMode::StrokeClip => {
+                style.stroke_color.is_none_or(Rgba::is_transparent)
+            }
+            TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip => {
+                style.fill_color.is_transparent()
+                    && style.stroke_color.is_none_or(Rgba::is_transparent)
+            }
+            _ => false,
+        };
     if sample.has_unicode_map_error {
         counts.unicode_map_error_chars += 1;
         counts.non_whitespace_chars += 1;

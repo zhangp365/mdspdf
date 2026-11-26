@@ -42,20 +42,43 @@ fn zh01_cjk_spacing_and_seamless_line_wrap_and_mixed_latin_spacing() {
     assert_eq!(mixed_lines[0].text(), "使用 Rust 1.96 开发");
 
     let wrapped_zh = Paragraph::from_lines(vec![
-        make_text_line(0, "本试验采用随机区组设计，共设三个", 50.0, 700.0, 260.0, 712.0, 12.0, 700.0),
-        make_text_line(0, "重复处理并记录每日生长数据。", 50.0, 684.0, 230.0, 696.0, 12.0, 684.0),
+        make_text_line(
+            0,
+            "本试验采用随机区组设计，共设三个",
+            50.0,
+            700.0,
+            260.0,
+            712.0,
+            12.0,
+            700.0,
+        ),
+        make_text_line(
+            0,
+            "重复处理并记录每日生长数据。",
+            50.0,
+            684.0,
+            230.0,
+            696.0,
+            12.0,
+            684.0,
+        ),
     ])
     .unwrap();
     assert_eq!(
         wrapped_zh.text(),
         "本试验采用随机区组设计，共设三个重复处理并记录每日生长数据。"
     );
+}
 
+#[test]
+fn zh01_english_dehyphenation_and_compounds() {
+    let line =
+        |text: &str, y: f32, right: f32| make_text_line(0, text, 50.0, y, right, y + 12.0, 12.0, y);
     let dehyphen = Paragraph::from_lines(vec![
-        make_text_line(0, "This is an inter-", 50.0, 700.0, 160.0, 712.0, 12.0, 700.0),
-        make_text_line(0, "national standard for well-", 50.0, 684.0, 190.0, 696.0, 12.0, 684.0),
-        make_text_line(0, "known state-of-the-", 50.0, 668.0, 170.0, 680.0, 12.0, 668.0),
-        make_text_line(0, "art parsers.", 50.0, 652.0, 120.0, 664.0, 12.0, 652.0),
+        line("This is an inter-", 700.0, 160.0),
+        line("national standard for well-", 684.0, 190.0),
+        line("known state-of-the-", 668.0, 170.0),
+        line("art parsers.", 652.0, 120.0),
     ])
     .unwrap();
     assert_eq!(
@@ -66,23 +89,33 @@ fn zh01_cjk_spacing_and_seamless_line_wrap_and_mixed_latin_spacing() {
 
 #[test]
 fn zh02_chinese_two_column_paper_with_full_width_title_reads_left_then_right() {
-    let mut title = make_raw_span("基于植物生理指标的田间对照试验分析", 110.0, 740.0, 485.0, 758.0, 16.0, 740.0);
+    let mut title = make_raw_span(
+        "基于植物生理指标的田间对照试验分析",
+        110.0,
+        740.0,
+        485.0,
+        758.0,
+        16.0,
+        740.0,
+    );
     title.is_bold = true;
     title.font_weight = Some(700);
+    let col =
+        |text: &str, x0: f32, y: f32| make_raw_span(text, x0, y, x0 + 235.0, y + 11.0, 10.5, y);
     let page = make_raw_page(
         0,
         595.0,
         842.0,
         vec![
             title,
-            make_raw_span("左栏第一段开篇描述试验场地概况，", 50.0, 680.0, 285.0, 691.0, 10.5, 680.0),
-            make_raw_span("左栏第一段续行说明土壤水分测定。", 50.0, 664.0, 285.0, 675.0, 10.5, 664.0),
-            make_raw_span("左栏第二段分析光照强度对叶片的影响，", 50.0, 636.0, 285.0, 647.0, 10.5, 636.0),
-            make_raw_span("左栏第二段结语给出显著性检验结论。", 50.0, 620.0, 285.0, 631.0, 10.5, 620.0),
-            make_raw_span("右栏第一段对比不同施肥梯度的产量，", 310.0, 680.0, 545.0, 691.0, 10.5, 680.0),
-            make_raw_span("右栏第一段续行展示方差分析指标。", 310.0, 664.0, 545.0, 675.0, 10.5, 664.0),
-            make_raw_span("右栏第二段总结田间推广建议方案，", 310.0, 636.0, 545.0, 647.0, 10.5, 636.0),
-            make_raw_span("右栏第二段结语展望后续研究方向。", 310.0, 620.0, 545.0, 631.0, 10.5, 620.0),
+            col("左栏第一段开篇描述试验场地概况，", 50.0, 680.0),
+            col("左栏第一段续行说明土壤水分测定。", 50.0, 664.0),
+            col("左栏第二段分析光照强度对叶片的影响，", 50.0, 636.0),
+            col("左栏第二段结语给出显著性检验结论。", 50.0, 620.0),
+            col("右栏第一段对比不同施肥梯度的产量，", 310.0, 680.0),
+            col("右栏第一段续行展示方差分析指标。", 310.0, 664.0),
+            col("右栏第二段总结田间推广建议方案，", 310.0, 636.0),
+            col("右栏第二段结语展望后续研究方向。", 310.0, 620.0),
         ],
     );
     let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
@@ -121,27 +154,51 @@ fn zh06_and_zh10_numeric_decimals_minus_and_leading_years_preserved() {
     assert_eq!(lines[0].text(), "-12.34 kg");
 
     let year_lines = vec![
-        LayoutNode::TextLine(make_text_line(0, "预算报告回顾了过去数年的财政收支变化，", 50.0, 700.0, 290.0, 711.0, 11.0, 700.0)),
-        LayoutNode::TextLine(make_text_line(0, "2025年一般公共预算收入继续保持平稳增长。", 50.0, 685.0, 290.0, 696.0, 11.0, 685.0)),
+        LayoutNode::TextLine(make_text_line(
+            0,
+            "预算报告回顾了过去数年的财政收支变化，",
+            50.0,
+            700.0,
+            290.0,
+            711.0,
+            11.0,
+            700.0,
+        )),
+        LayoutNode::TextLine(make_text_line(
+            0,
+            "2025年一般公共预算收入继续保持平稳增长。",
+            50.0,
+            685.0,
+            290.0,
+            696.0,
+            11.0,
+            685.0,
+        )),
     ];
     let paras = paragraph::process_paragraphs(year_lines);
     assert_eq!(paras.len(), 1);
     assert!(paras[0].text().contains("2025年一般公共预算收入"));
 
+    let item_line = |text: &str, y: f32, right: f32| {
+        LayoutNode::TextLine(make_text_line(0, text, 50.0, y, right, y + 12.0, 12.0, y))
+    };
     let chinese_item_lines = vec![
-        LayoutNode::TextLine(make_text_line(0, "一、总体目标说明", 50.0, 700.0, 180.0, 712.0, 12.0, 700.0)),
-        LayoutNode::TextLine(make_text_line(0, "（一）核心考核指标", 50.0, 684.0, 190.0, 696.0, 12.0, 684.0)),
-        LayoutNode::TextLine(make_text_line(0, "1、完成年度重点任务", 50.0, 668.0, 200.0, 680.0, 12.0, 668.0)),
+        item_line("一、总体目标说明", 700.0, 180.0),
+        item_line("（一）核心考核指标", 684.0, 190.0),
+        item_line("1、完成年度重点任务", 668.0, 200.0),
     ];
     let item_paras = paragraph::process_paragraphs(chinese_item_lines);
     assert_eq!(item_paras.len(), 3);
 
-    let bold_heading_line = make_bold_span("第二章 实施细则", 50.0, 720.0, 160.0, 732.0, 12.0, 720.0);
+    let bold_heading_line =
+        make_bold_span("第二章 实施细则", 50.0, 720.0, 160.0, 732.0, 12.0, 720.0);
     assert_eq!(bold_heading_line.font_weight, 700.0);
 }
 
 #[test]
 fn zh03_chinese_headers_footers_stripped_and_two_column_order_preserved() {
+    let col =
+        |text: &str, x0: f32, y: f32| make_raw_span(text, x0, y, x0 + 230.0, y + 11.0, 10.5, y);
     let build_page = |p: u32, left_body: &str, right_body: &str| {
         make_raw_page(
             p,
@@ -149,17 +206,33 @@ fn zh03_chinese_headers_footers_stripped_and_two_column_order_preserved() {
             842.0,
             vec![
                 make_raw_span("中国农业科学", 240.0, 795.0, 355.0, 805.0, 9.0, 795.0),
-                make_raw_span(left_body, 50.0, 680.0, 280.0, 691.0, 10.5, 680.0),
-                make_raw_span("左栏延续讨论对照样本表现。", 50.0, 664.0, 280.0, 675.0, 10.5, 664.0),
-                make_raw_span(right_body, 315.0, 680.0, 545.0, 691.0, 10.5, 680.0),
-                make_raw_span("右栏延续给出方差分析表。", 315.0, 664.0, 545.0, 675.0, 10.5, 664.0),
-                make_raw_span(&format!("第 {} 页 共 2 页", p + 1), 255.0, 42.0, 340.0, 51.0, 9.0, 42.0),
+                col(left_body, 50.0, 680.0),
+                col("左栏延续讨论对照样本表现。", 50.0, 664.0),
+                col(right_body, 315.0, 680.0),
+                col("右栏延续给出方差分析表。", 315.0, 664.0),
+                make_raw_span(
+                    &format!("第 {} 页 共 2 页", p + 1),
+                    255.0,
+                    42.0,
+                    340.0,
+                    51.0,
+                    9.0,
+                    42.0,
+                ),
             ],
         )
     };
     let doc_raw = make_raw_document(vec![
-        build_page(0, "第一页左栏正文说明试验区域。", "第一页右栏正文描述采样策略。"),
-        build_page(1, "第二页左栏正文分析测定结果。", "第二页右栏正文总结应用前景。"),
+        build_page(
+            0,
+            "第一页左栏正文说明试验区域。",
+            "第一页右栏正文描述采样策略。",
+        ),
+        build_page(
+            1,
+            "第二页左栏正文分析测定结果。",
+            "第二页右栏正文总结应用前景。",
+        ),
     ]);
     let body_only = analyze_document(&doc_raw, &LayoutConfig::default());
     for page in &body_only.pages {
@@ -178,7 +251,12 @@ fn zh03_chinese_headers_footers_stripped_and_two_column_order_preserved() {
             ..LayoutConfig::default()
         },
     );
-    assert!(with_hf.pages[0].nodes.iter().any(LayoutNode::is_header_or_footer));
+    assert!(
+        with_hf.pages[0]
+            .nodes
+            .iter()
+            .any(LayoutNode::is_header_or_footer)
+    );
 }
 
 #[test]
@@ -218,9 +296,18 @@ fn zh04_chinese_multilevel_headings_and_nested_lists() {
             _ => None,
         })
         .collect();
-    assert!(headings.iter().any(|(lvl, t)| *lvl == 1 && t.contains("第一章 绪论")), "{headings:?}");
-    assert!(headings.iter().any(|(lvl, t)| *lvl == 2 && t.contains("一、研究背景")), "{headings:?}");
-    assert!(headings.iter().any(|(lvl, t)| *lvl == 3 && t.contains("（一）实验设计")), "{headings:?}");
+    for (lvl, needle) in [
+        (1u8, "第一章 绪论"),
+        (2, "一、研究背景"),
+        (3, "（一）实验设计"),
+    ] {
+        assert!(
+            headings
+                .iter()
+                .any(|(l, t)| *l == lvl && t.contains(needle)),
+            "{headings:?}"
+        );
+    }
 
     let outer_list = doc.pages[0]
         .nodes
@@ -236,34 +323,45 @@ fn zh04_chinese_multilevel_headings_and_nested_lists() {
     assert!(outer_list.items[0].contents.iter().any(|n| {
         matches!(n, LayoutNode::List(inner) if inner.items.len() == 2 && inner.level == Some(SemanticLevel::Depth(2)))
     }));
-    assert!(doc.pages[0].nodes.iter().any(|n| {
-        matches!(
-            n,
-            LayoutNode::List(l)
-                if l.numbering_style == NumberingStyle::Arabic
-                    && l.items.len() == 2
-                    && l.level == Some(SemanticLevel::Depth(3))
-        )
-    }));
+    assert!(doc.pages[0].nodes.iter().any(|n| matches!(
+        n,
+        LayoutNode::List(l) if l.numbering_style == NumberingStyle::Arabic && l.items.len() == 2 && l.level == Some(SemanticLevel::Depth(3))
+    )));
 }
 
 #[test]
 fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
-    let mut code1 = make_raw_span("let total = compute(values);", 72.0, 700.0, 220.0, 710.0, 10.0, 700.0);
-    code1.font_name = "CourierNew".to_string();
-    code1.font_flags = FontFlags::from_raw(FontFlags::FIXED_PITCH);
-    let mut code2 = make_raw_span("println!(\"ok\");", 72.0, 686.0, 200.0, 696.0, 10.0, 686.0);
-    code2.font_name = "CourierNew".to_string();
-    code2.font_flags = FontFlags::from_raw(FontFlags::FIXED_PITCH);
+    let mono = |text: &str, y: f32, right: f32| {
+        let mut s = make_raw_span(text, 72.0, y, right, y + 10.0, 10.0, y);
+        s.font_name = "CourierNew".to_string();
+        s.font_flags = FontFlags::from_raw(FontFlags::FIXED_PITCH);
+        s
+    };
     let mut page = make_raw_page(
         0,
         595.0,
         842.0,
         vec![
-            make_raw_span("图中的曲线表明该参数保持稳定趋势。", 72.0, 760.0, 320.0, 771.0, 11.0, 760.0),
-            code1,
-            code2,
-            make_raw_span("图 1 实验流程示意图", 140.0, 420.0, 260.0, 431.0, 10.5, 420.0),
+            make_raw_span(
+                "图中的曲线表明该参数保持稳定趋势。",
+                72.0,
+                760.0,
+                320.0,
+                771.0,
+                11.0,
+                760.0,
+            ),
+            mono("let total = compute(values);", 700.0, 220.0),
+            mono("println!(\"ok\");", 686.0, 200.0),
+            make_raw_span(
+                "图 1 实验流程示意图",
+                140.0,
+                420.0,
+                260.0,
+                431.0,
+                10.5,
+                420.0,
+            ),
         ],
     );
     page.images.push(ImageBox {
@@ -272,6 +370,7 @@ fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
         pixel_height: 240,
         area_ratio: 0.05,
         has_transparency: false,
+        paint_order: Default::default(),
     });
     let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
     let nodes = &doc.pages[0].nodes;
@@ -282,14 +381,39 @@ fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
             _ => None,
         })
         .expect("missing image id");
-    assert!(nodes.iter().any(|n| matches!(n, LayoutNode::Paragraph(p) if p.is_monospace())));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Paragraph(p) if p.is_monospace()))
+    );
     assert!(nodes.iter().any(|n| matches!(
         n,
         LayoutNode::Caption(c) if c.paragraph.text().contains("图 1") && c.linked_content_id == Some(img_id)
     )));
-    assert!(!nodes.iter().any(|n| matches!(n, LayoutNode::Caption(c) if c.paragraph.text().contains("图中的曲线"))));
-    let table_cap = Paragraph::from_line(make_text_line(0, "表 2 关键指标对比", 140.0, 568.0, 260.0, 579.0, 10.5, 568.0));
-    let table_prob = caption::table_caption_probability(&table_cap, PageIndex::from_zero_based(0), BBox::new(100.0, 440.0, 300.0, 560.0));
+    assert!(
+        !nodes.iter().any(
+            |n| matches!(n, LayoutNode::Caption(c) if c.paragraph.text().contains("图中的曲线"))
+        )
+    );
+}
+
+#[test]
+fn zh13_chinese_table_caption_probability() {
+    let table_cap = Paragraph::from_line(make_text_line(
+        0,
+        "表 2 关键指标对比",
+        140.0,
+        568.0,
+        260.0,
+        579.0,
+        10.5,
+        568.0,
+    ));
+    let table_prob = caption::table_caption_probability(
+        &table_cap,
+        PageIndex::from_zero_based(0),
+        BBox::new(100.0, 440.0, 300.0, 560.0),
+    );
     assert!(table_prob >= caption::CAPTION_PROBABILITY);
 }
 

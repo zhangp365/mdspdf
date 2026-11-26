@@ -89,7 +89,9 @@ impl PageGeometry {
         let raw_crop = read_page_box(handle, ffi::FPDFPage_GetCropBox);
         // SAFETY: page 在会话锁内有效。
         let rotation_steps = unsafe { ffi::FPDFPage_GetRotation(handle) }.rem_euclid(4);
-        let raw_box = raw_crop.unwrap_or(raw_media);
+        let raw_box = raw_crop
+            .and_then(|crop| raw_media.intersect(crop))
+            .unwrap_or(raw_media);
         let geometry = Self {
             raw_box,
             media_box: raw_media,
@@ -107,7 +109,13 @@ impl PageGeometry {
     }
 
     pub fn effective_box(&self) -> BBox {
-        self.crop_box.unwrap_or(self.media_box)
+        match self.crop_box {
+            Some(crop) if !self.media_box.is_empty() => {
+                self.media_box.intersect(crop).unwrap_or(crop)
+            }
+            Some(crop) => crop,
+            None => self.media_box,
+        }
     }
 
     pub fn map_point(&self, x: f32, y: f32) -> (Pt, Pt) {

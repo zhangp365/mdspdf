@@ -8,6 +8,32 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PageIndex(u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SelectedPageSlot(pub usize);
+
+impl SelectedPageSlot {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PaintOrder(pub u32);
+
+impl PaintOrder {
+    pub const fn new(order: u32) -> Self {
+        Self(order)
+    }
+
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+}
+
 impl PageIndex {
     pub const fn from_zero_based(index: u32) -> Self {
         Self(index)
@@ -388,6 +414,7 @@ pub struct TextSpan {
     pub loose_bbox: BBox,
     pub origin: (Pt, Pt),
     pub font_name: String,
+    pub raw_font_size: FontSize,
     pub font_size: FontSize,
     pub font_weight: Option<i32>,
     pub font_flags: FontFlags,
@@ -397,20 +424,22 @@ pub struct TextSpan {
     pub fill_color: Rgba,
     pub stroke_color: Option<Rgba>,
     pub render_mode: TextRenderMode,
+    pub paint_order: PaintOrder,
     pub has_unicode_map_error: bool,
     pub is_generated: bool,
     pub char_count: usize,
     pub symbol_ends: Vec<f32>,
     pub followed_by_space: bool,
+    pub ends_with_pdf_hyphen: bool,
 }
 
 impl TextSpan {
     pub fn effective_font_weight(&self) -> f32 {
-        match self.font_weight {
+        let base = match self.font_weight {
             Some(weight) if weight > 0 => weight as f32,
-            _ if self.is_bold => 700.0,
             _ => 400.0,
-        }
+        };
+        if self.is_bold { base.max(700.0) } else { base }
     }
 
     pub fn is_monospace(&self) -> bool {
@@ -481,6 +510,9 @@ impl VectorLine {
 pub struct FilledRect {
     pub bbox: BBox,
     pub fill_color: Rgba,
+    pub paint_order: PaintOrder,
+    pub is_exact_rect: bool,
+    pub color_uncertain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -490,6 +522,7 @@ pub struct ImageBox {
     pub pixel_height: u32,
     pub area_ratio: f32,
     pub has_transparency: bool,
+    pub paint_order: PaintOrder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -532,7 +565,13 @@ pub struct RawPage {
 
 impl RawPage {
     pub fn effective_box(&self) -> BBox {
-        self.crop_box.unwrap_or(self.media_box)
+        match self.crop_box {
+            Some(crop) if !self.media_box.is_empty() => {
+                self.media_box.intersect(crop).unwrap_or(crop)
+            }
+            Some(crop) => crop,
+            None => self.media_box,
+        }
     }
 }
 
@@ -692,6 +731,9 @@ pub struct StyledSpan {
     pub is_monospace: bool,
     pub rotation: RotationDeg,
     pub fill_color: Rgba,
+    pub stroke_color: Option<Rgba>,
+    pub render_mode: TextRenderMode,
+    pub paint_order: PaintOrder,
     pub format: TextFormat,
     pub is_strikethrough: bool,
     pub is_underlined: bool,
@@ -700,6 +742,7 @@ pub struct StyledSpan {
     pub symbol_ends: Vec<f32>,
     pub preceded_by_space: bool,
     pub followed_by_space: bool,
+    pub ends_with_pdf_hyphen: bool,
 }
 
 impl StyledSpan {
@@ -727,6 +770,9 @@ impl StyledSpan {
             is_monospace: span.is_monospace(),
             rotation: span.rotation,
             fill_color: span.fill_color,
+            stroke_color: span.stroke_color,
+            render_mode: span.render_mode,
+            paint_order: span.paint_order,
             format: TextFormat::Normal,
             is_strikethrough: false,
             is_underlined: false,
@@ -735,6 +781,7 @@ impl StyledSpan {
             symbol_ends: span.symbol_ends.clone(),
             preceded_by_space: false,
             followed_by_space: span.followed_by_space,
+            ends_with_pdf_hyphen: span.ends_with_pdf_hyphen,
         }
     }
 
@@ -752,6 +799,9 @@ impl StyledSpan {
             is_monospace: template.is_monospace,
             rotation: template.rotation,
             fill_color: template.fill_color,
+            stroke_color: template.stroke_color,
+            render_mode: template.render_mode,
+            paint_order: template.paint_order,
             format: template.format,
             is_strikethrough: false,
             is_underlined: false,
@@ -760,6 +810,7 @@ impl StyledSpan {
             symbol_ends: vec![bbox.left.0, bbox.right.0],
             preceded_by_space: false,
             followed_by_space: false,
+            ends_with_pdf_hyphen: false,
         }
     }
 
@@ -833,6 +884,9 @@ impl StyledSpan {
             is_monospace: self.is_monospace,
             rotation: self.rotation,
             fill_color: self.fill_color,
+            stroke_color: self.stroke_color,
+            render_mode: self.render_mode,
+            paint_order: self.paint_order,
             format: self.format,
             is_strikethrough: self.is_strikethrough,
             is_underlined: self.is_underlined,
@@ -841,6 +895,7 @@ impl StyledSpan {
             symbol_ends,
             preceded_by_space: start == 0 && self.preceded_by_space,
             followed_by_space: end == count && self.followed_by_space,
+            ends_with_pdf_hyphen: end == count && self.ends_with_pdf_hyphen,
         })
     }
 }
@@ -1170,7 +1225,10 @@ impl Paragraph {
         for line in &self.lines {
             for span in &line.spans {
                 let sz = span.font_size.0;
-                if !sizes.iter().any(|&existing: &f32| (existing - sz).abs() <= 1e-4) {
+                if !sizes
+                    .iter()
+                    .any(|&existing: &f32| (existing - sz).abs() <= 1e-4)
+                {
                     sizes.push(sz);
                 }
             }
