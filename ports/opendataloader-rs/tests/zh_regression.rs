@@ -1,15 +1,18 @@
 mod support;
 
 use opendataloader_rs::{
-    layout::{analyze_document, caption, collect_page_text, line, paragraph},
+    layout::{
+        analyze_document, caption, collect_page_text, line, paragraph,
+        table::{render_gfm_table, render_html_table},
+    },
     model::{
         BBox, FontFlags, ImageBox, LayoutConfig, LayoutNode, NumberingStyle, PageIndex, Paragraph,
-        SemanticLevel,
+        SemanticLevel, Table, TableMethod, VectorLine,
     },
 };
 use support::mock_page::{
-    make_bold_span, make_raw_document, make_raw_page, make_raw_span, make_styled_span,
-    make_text_line,
+    make_bold_span, make_horizontal_line, make_raw_document, make_raw_page, make_raw_span,
+    make_styled_span, make_text_line, make_vertical_line,
 };
 
 #[cfg(feature = "pdfium")]
@@ -441,4 +444,278 @@ fn zh12_fullwidth_digits_preserved_through_layout_pipeline() {
     assert!(text.contains("１２.５"), "unexpected text: {text:?}");
     assert!(text.contains("mm/yr"), "unexpected text: {text:?}");
     assert!(!doc.has_encoding_issues);
+}
+
+fn find_tables(nodes: &[LayoutNode]) -> Vec<&Table> {
+    nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+fn make_bold_raw_span(
+    text: &str,
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32,
+    font_size: f32,
+    baseline: f32,
+) -> opendataloader_rs::model::TextSpan {
+    let mut s = make_raw_span(text, left, bottom, right, top, font_size, baseline);
+    s.is_bold = true;
+    s.font_weight = Some(700);
+    s
+}
+
+#[test]
+fn zh05_borderless_directory_and_weak_rule_holdings_table() {
+    let dir_rows = [
+        ("姓名", "部门", "分机", "邮箱"),
+        ("张伟", "研发部", "8012", "zw@demo.cn"),
+        ("李娜", "财务部", "8025", "ln@demo.cn"),
+        ("王强", "法务部", "8038", "wq@demo.cn"),
+    ];
+    let col_xs = [60.0_f32, 160.0, 265.0, 360.0];
+    let mut dir_spans = Vec::new();
+    for (r, row) in dir_rows.iter().enumerate() {
+        let y = 700.0 - r as f32 * 20.0;
+        for (c, &text) in [row.0, row.1, row.2, row.3].iter().enumerate() {
+            let span = if r == 0 {
+                make_bold_raw_span(text, col_xs[c], y, col_xs[c] + 55.0, y + 10.0, 10.0, y)
+            } else {
+                make_raw_span(text, col_xs[c], y, col_xs[c] + 62.0, y + 10.0, 10.0, y)
+            };
+            dir_spans.push(span);
+        }
+    }
+    let dir_page = make_raw_page(0, 595.0, 842.0, dir_spans);
+    let cluster_cfg = LayoutConfig {
+        table_method: TableMethod::Cluster,
+        ..LayoutConfig::default()
+    };
+    let dir_doc = analyze_document(&make_raw_document(vec![dir_page]), &cluster_cfg);
+    let dir_tables = find_tables(&dir_doc.pages[0].nodes);
+    assert_eq!(dir_tables.len(), 1);
+    assert_eq!(dir_tables[0].row_count(), 4);
+    assert_eq!(dir_tables[0].col_count(), 4);
+    assert!(dir_tables[0].is_borderless);
+    assert_eq!(dir_tables[0].cell_at(2, 1).unwrap().text(), "财务部");
+    assert_eq!(dir_tables[0].cell_at(3, 3).unwrap().text(), "wq@demo.cn");
+
+    let hold_rows = [
+        ("股票代码", "股票名称", "持股数量(万股)", "占净值比例(%)"),
+        ("600519", "贵州茅台", "12.50", "8.45"),
+        ("000858", "五粮液", "36.80", "6.12"),
+        ("300750", "宁德时代", "18.20", "5.30"),
+    ];
+    let h_xs = [60.0_f32, 155.0, 265.0, 395.0];
+    let mut hold_spans = Vec::new();
+    let mut hold_lines: Vec<VectorLine> = vec![make_horizontal_line(50.0, 500.0, 720.0, 1.0)];
+    for (r, row) in hold_rows.iter().enumerate() {
+        let y = 702.0 - r as f32 * 22.0;
+        for (c, &text) in [row.0, row.1, row.2, row.3].iter().enumerate() {
+            let span = if r == 0 {
+                make_bold_raw_span(text, h_xs[c], y, h_xs[c] + 75.0, y + 10.0, 10.0, y)
+            } else {
+                make_raw_span(text, h_xs[c], y, h_xs[c] + 60.0, y + 10.0, 10.0, y)
+            };
+            hold_spans.push(span);
+        }
+        hold_lines.push(make_horizontal_line(50.0, 500.0, 696.0 - r as f32 * 22.0, 0.5));
+    }
+    let mut hold_page = make_raw_page(0, 595.0, 842.0, hold_spans);
+    hold_page.lines = hold_lines;
+    let hold_doc = analyze_document(&make_raw_document(vec![hold_page]), &LayoutConfig::default());
+    let hold_tables = find_tables(&hold_doc.pages[0].nodes);
+    assert_eq!(hold_tables.len(), 1);
+    assert_eq!(hold_tables[0].row_count(), 4);
+    assert_eq!(hold_tables[0].col_count(), 4);
+    assert!(hold_tables[0].rows[0].is_header_row);
+    assert_eq!(hold_tables[0].cell_at(1, 1).unwrap().text(), "贵州茅台");
+    assert_eq!(hold_tables[0].cell_at(3, 3).unwrap().text(), "5.30");
+}
+
+#[test]
+fn zh06_chinese_table_caption_and_dual_group_numeric_cells() {
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_bold_raw_span("表 3 主要财务数据（单位：万元）", 150.0, 728.0, 350.0, 739.0, 10.5, 728.0),
+            make_bold_raw_span("指标", 70.0, 702.0, 110.0, 712.0, 10.0, 702.0),
+            make_bold_raw_span("本期金额", 185.0, 702.0, 240.0, 712.0, 10.0, 702.0),
+            make_bold_raw_span("同比变动", 315.0, 702.0, 370.0, 712.0, 10.0, 702.0),
+            make_raw_span("营业收入", 70.0, 678.0, 120.0, 688.0, 10.0, 678.0),
+            make_raw_span("12,345.67", 185.0, 678.0, 245.0, 688.0, 10.0, 678.0),
+            make_raw_span("+8.52%", 315.0, 678.0, 360.0, 688.0, 10.0, 678.0),
+            make_raw_span("投资收益", 70.0, 654.0, 120.0, 664.0, 10.0, 654.0),
+            make_raw_span("-128.45", 185.0, 654.0, 240.0, 664.0, 10.0, 654.0),
+            make_raw_span("-3.10%", 315.0, 654.0, 360.0, 664.0, 10.0, 654.0),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(60.0, 420.0, 718.0, 1.2),
+        make_horizontal_line(60.0, 420.0, 695.0, 0.8),
+        make_horizontal_line(60.0, 420.0, 646.0, 1.2),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let nodes = &doc.pages[0].nodes;
+    let tables = find_tables(nodes);
+    assert_eq!(tables.len(), 1);
+    let table_id = tables[0].id.expect("table must have NodeId");
+    assert!(nodes.iter().any(|n| matches!(
+        n,
+        LayoutNode::Caption(c) if c.paragraph.text().contains("表 3") && c.linked_content_id == Some(table_id)
+    )));
+    assert_eq!(tables[0].cell_at(2, 1).unwrap().text(), "-128.45");
+    assert_eq!(tables[0].cell_at(2, 2).unwrap().text(), "-3.10%");
+}
+
+#[test]
+fn zh07_chinese_double_header_and_vertical_rowspan_html_table() {
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_bold_raw_span("区域", 70.0, 685.0, 110.0, 695.0, 10.0, 685.0),
+            make_bold_raw_span("2024年度", 230.0, 696.0, 290.0, 706.0, 10.0, 696.0),
+            make_bold_raw_span("收入", 180.0, 672.0, 210.0, 682.0, 10.0, 672.0),
+            make_bold_raw_span("利润", 300.0, 672.0, 330.0, 682.0, 10.0, 672.0),
+            make_raw_span("华东区", 70.0, 636.0, 110.0, 646.0, 10.0, 636.0),
+            make_raw_span("520.0", 180.0, 648.0, 215.0, 658.0, 10.0, 648.0),
+            make_raw_span("110.5", 300.0, 648.0, 335.0, 658.0, 10.0, 648.0),
+            make_raw_span("480.0", 180.0, 624.0, 215.0, 634.0, 10.0, 624.0),
+            make_raw_span("96.2", 300.0, 624.0, 335.0, 634.0, 10.0, 624.0),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(60.0, 380.0, 714.0, 1.0),
+        make_horizontal_line(160.0, 380.0, 690.0, 0.8),
+        make_horizontal_line(60.0, 380.0, 666.0, 0.8),
+        make_horizontal_line(160.0, 380.0, 642.0, 0.8),
+        make_horizontal_line(60.0, 380.0, 618.0, 1.0),
+        make_vertical_line(60.0, 618.0, 714.0, 1.0),
+        make_vertical_line(160.0, 618.0, 714.0, 0.8),
+        make_vertical_line(270.0, 618.0, 690.0, 0.8),
+        make_vertical_line(380.0, 618.0, 714.0, 1.0),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let tables = find_tables(&doc.pages[0].nodes);
+    assert_eq!(tables.len(), 1);
+    let tbl = tables[0];
+    assert!(tbl.verify_topology());
+    assert_eq!(tbl.row_count(), 4);
+    assert_eq!(tbl.col_count(), 3);
+    assert_eq!(tbl.cell_at(0, 0).unwrap().row_span, 2);
+    assert_eq!(tbl.cell_at(0, 1).unwrap().col_span, 2);
+    assert_eq!(tbl.cell_at(2, 0).unwrap().row_span, 2);
+    assert!(tbl.rows[0].is_header_row && tbl.rows[1].is_header_row);
+    assert!(!tbl.rows[2].is_header_row);
+    let html = render_html_table(tbl);
+    assert!(html.contains("<thead>"), "{html}");
+    assert!(html.contains("<th rowspan=\"2\">区域</th>"), "{html}");
+    assert!(html.contains("<th colspan=\"2\">2024年度</th>"), "{html}");
+    assert!(html.contains("<td rowspan=\"2\">华东区</td>"), "{html}");
+}
+
+#[test]
+fn zh08_chinese_cross_page_continuation_table_deduplicates_header() {
+    let build_zh_table_page = |p: u32, caption_text: &str, rows: &[(&str, &str)]| {
+        let mut spans = vec![
+            make_raw_span("年度财务报告", 250.0, 795.0, 340.0, 805.0, 9.0, 795.0),
+            make_raw_span(&format!("第 {} 页", p + 1), 275.0, 40.0, 320.0, 50.0, 9.0, 40.0),
+            make_bold_raw_span(caption_text, 160.0, 730.0, 300.0, 741.0, 10.5, 730.0),
+        ];
+        let top = 716.0_f32;
+        let row_h = 24.0_f32;
+        let bot = top - rows.len() as f32 * row_h;
+        let mut lines = Vec::new();
+        for r in 0..=rows.len() {
+            lines.push(make_horizontal_line(60.0, 380.0, top - r as f32 * row_h, 0.8));
+        }
+        for x in [60.0, 220.0, 380.0] {
+            lines.push(make_vertical_line(x, bot, top, 0.8));
+        }
+        for (r, &(c0, c1)) in rows.iter().enumerate() {
+            let y = top - r as f32 * row_h - 16.0;
+            if r == 0 {
+                spans.push(make_bold_raw_span(c0, 72.0, y, 160.0, y + 10.0, 10.0, y));
+                spans.push(make_bold_raw_span(c1, 232.0, y, 320.0, y + 10.0, 10.0, y));
+            } else {
+                spans.push(make_raw_span(c0, 72.0, y, 160.0, y + 10.0, 10.0, y));
+                spans.push(make_raw_span(c1, 232.0, y, 320.0, y + 10.0, 10.0, y));
+            }
+        }
+        let mut page = make_raw_page(p, 595.0, 842.0, spans);
+        page.lines = lines;
+        page
+    };
+
+    let p1 = build_zh_table_page(
+        0,
+        "表 4 季度经营明细",
+        &[("科目", "金额"), ("主营业务收入", "1,200"), ("其他业务收入", "320")],
+    );
+    let p2 = build_zh_table_page(
+        1,
+        "续表 4",
+        &[("科目", "金额"), ("营业成本", "850"), ("管理费用", "140")],
+    );
+    let doc = analyze_document(&make_raw_document(vec![p1, p2]), &LayoutConfig::default());
+    let tables_p0 = find_tables(&doc.pages[0].nodes);
+    let tables_p1 = find_tables(&doc.pages[1].nodes);
+    assert_eq!(tables_p0.len(), 1);
+    assert!(tables_p1.is_empty(), "continuation table should merge into page 0");
+    let merged = tables_p0[0];
+    assert_eq!(merged.page, PageIndex::from_zero_based(0));
+    assert_eq!(merged.end_page, PageIndex::from_zero_based(1));
+    assert_eq!(merged.row_count(), 5);
+    assert_eq!(merged.text().matches("科目").count(), 1);
+    assert_eq!(merged.cell_at(3, 0).unwrap().text(), "营业成本");
+    assert_eq!(merged.cell_at(4, 1).unwrap().text(), "140");
+}
+
+#[test]
+fn zh09_chinese_multiline_notes_inside_table_cells_preserved() {
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_bold_raw_span("条款", 70.0, 702.0, 120.0, 712.0, 10.0, 702.0),
+            make_bold_raw_span("详细说明", 180.0, 702.0, 260.0, 712.0, 10.0, 702.0),
+            make_raw_span("第一条", 70.0, 668.0, 115.0, 678.0, 10.0, 668.0),
+            make_raw_span("本条款适用于年度预算执行情况汇报，", 180.0, 672.0, 380.0, 682.0, 10.0, 672.0),
+            make_raw_span("需附带明细科目说明与复核签字。", 180.0, 656.0, 360.0, 666.0, 10.0, 656.0),
+            make_raw_span("第二条", 70.0, 622.0, 115.0, 632.0, 10.0, 622.0),
+            make_raw_span("跨期调整事项应在季度末完成确认。", 180.0, 622.0, 380.0, 632.0, 10.0, 622.0),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(60.0, 420.0, 718.0, 0.8),
+        make_horizontal_line(60.0, 420.0, 694.0, 0.8),
+        make_horizontal_line(60.0, 420.0, 646.0, 0.8),
+        make_horizontal_line(60.0, 420.0, 612.0, 0.8),
+        make_vertical_line(60.0, 612.0, 718.0, 0.8),
+        make_vertical_line(165.0, 612.0, 718.0, 0.8),
+        make_vertical_line(420.0, 612.0, 718.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let tables = find_tables(&doc.pages[0].nodes);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].row_count(), 3);
+    assert_eq!(tables[0].col_count(), 2);
+    let note_text = tables[0].cell_at(1, 1).unwrap().text();
+    assert!(
+        note_text.contains("本条款适用于年度预算执行情况汇报，需附带明细科目说明与复核签字。"),
+        "unexpected wrapped cell text: {note_text:?}"
+    );
+    let md = render_gfm_table(tables[0]);
+    assert!(md.contains("第一条") && md.contains("复核签字"));
 }
