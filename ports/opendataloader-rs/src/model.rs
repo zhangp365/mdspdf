@@ -379,6 +379,14 @@ fn sanitize_pair(a: f32, b: f32) -> (f32, f32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+fn coords_monotonic_non_decreasing(coords: &[f32]) -> bool {
+    coords.iter().all(|v| v.is_finite()) && coords.windows(2).all(|w| w[0] <= w[1])
+}
+
+fn coords_monotonic_non_increasing(coords: &[f32]) -> bool {
+    coords.iter().all(|v| v.is_finite()) && coords.windows(2).all(|w| w[0] >= w[1])
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FontFlags(u32);
 
@@ -2030,12 +2038,22 @@ impl Table {
             || self.x_widths.len() != self.x_coords.len()
             || self.y_coords.len() != row_count + 1
             || self.y_widths.len() != self.y_coords.len()
+            || !coords_monotonic_non_decreasing(&self.x_coords)
+            || !coords_monotonic_non_increasing(&self.y_coords)
         {
             return false;
         }
-        if self.page_segments.is_empty() {
-            return true;
+        if !self.page_segments.is_empty() && !self.verify_page_segments(row_count) {
+            return false;
         }
+        (0..row_count).all(|r| {
+            let top = self.row_top(r);
+            let bottom = self.row_bottom(r);
+            top.is_finite() && bottom.is_finite() && top >= bottom
+        })
+    }
+
+    fn verify_page_segments(&self, row_count: usize) -> bool {
         let mut expected_row = 0usize;
         for seg in &self.page_segments {
             if seg.start_row != expected_row
@@ -2044,6 +2062,9 @@ impl Table {
                 || seg.x_widths.len() != seg.x_coords.len()
                 || seg.y_coords.len() != seg.row_count + 1
                 || seg.y_widths.len() != seg.y_coords.len()
+                || !coords_monotonic_non_decreasing(&seg.x_coords)
+                || !coords_monotonic_non_increasing(&seg.y_coords)
+                || !(0..seg.row_count).all(|r| seg.row_top(r) >= seg.row_bottom(r))
             {
                 return false;
             }

@@ -1,4 +1,4 @@
-use super::{TableBordersCollection, find_table_cells_for_bbox};
+use super::{TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
     BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
@@ -159,6 +159,12 @@ fn dispatch_item_to_tables(
     table_raw_items: &mut [Vec<TableInputItem>],
     remaining_items: &mut Vec<TableInputItem>,
 ) {
+    if let TableInputItem::Span(span) = &item
+        && is_diagonal_watermark_span(span)
+    {
+        remaining_items.push(item);
+        return;
+    }
     let bbox = item.bbox();
     let Some(t_idx) = collection.find_table_index(bbox) else {
         remaining_items.push(item);
@@ -508,10 +514,12 @@ fn normalize_table_structure_with_buckets(
     if raw_items.is_empty()
         || table.is_text_block()
         || table.is_one_cell_table()
-        || table.row_count() > MAX_UNDERSEGMENTED_ROWS
         || table.col_count() < MIN_UNDERSEGMENTED_COLUMNS
     {
         return (table, orig_buckets);
+    }
+    if table.row_count() > MAX_UNDERSEGMENTED_ROWS {
+        return normalize_undersegmented_coarse_rows(table, orig_buckets, config);
     }
     let snapshots = collect_column_snapshots(raw_items, &table, config);
     let dense_cols = snapshots
@@ -532,6 +540,450 @@ fn normalize_table_structure_with_buckets(
         return (table, orig_buckets);
     }
     (rebuilt, rebuilt_buckets)
+}
+
+struct CoarseSubBand {
+    contents_by_col: Vec<Vec<TableInputItem>>,
+    top_y: f32,
+    bottom_y: f32,
+    baseline: f32,
+    font_size: f32,
+    line_count: usize,
+    occupied_cols: usize,
+    has_numeric: bool,
+}
+
+fn normalize_undersegmented_coarse_rows(
+    table: Table,
+    orig_buckets: Vec<Vec<TableInputItem>>,
+    config: &LayoutConfig,
+) -> (Table, Vec<Vec<TableInputItem>>) {
+    let mut splits: Vec<Option<Vec<CoarseSubBand>>> = Vec::with_capacity(table.row_count());
+    let mut any_split = false;
+    for r in 0..table.row_count() {
+        let split = if is_splittable_coarse_row(&table, r) {
+            detect_coarse_row_sub_bands(&table, r, &orig_buckets, config)
+        } else {
+            None
+        };
+        any_split |= split.is_some();
+        splits.push(split);
+    }
+    if !any_split {
+        return (table, orig_buckets);
+    }
+    let Some((rebuilt, rebuilt_buckets)) =
+        rebuild_table_with_split_rows(&table, &orig_buckets, splits)
+    else {
+        return (table, orig_buckets);
+    };
+    if !rebuilt.verify_topology()
+        || !is_replacement_quality_better(&table, &orig_buckets, &rebuilt, &rebuilt_buckets, config)
+    {
+        return (table, orig_buckets);
+    }
+    (rebuilt, rebuilt_buckets)
+}
+
+fn is_splittable_coarse_row(table: &Table, row_idx: usize) -> bool {
+    let Some(row) = table.rows.get(row_idx) else {
+        return false;
+    };
+    row.cell_ids.iter().all(|&cid| {
+        table
+            .cells
+            .get(cid.index())
+            .is_some_and(|c| c.row == row_idx && c.row_span == 1 && c.col_span == 1)
+    })
+}
+
+fn detect_coarse_row_sub_bands(
+    table: &Table,
+    row_idx: usize,
+    orig_buckets: &[Vec<TableInputItem>],
+    config: &LayoutConfig,
+) -> Option<Vec<CoarseSubBand>> {
+    let col_count = table.col_count();
+    let mut col_lines: Vec<Vec<TextLine>> = Vec::with_capacity(col_count);
+    let mut col_non_text: Vec<Vec<TableInputItem>> = Vec::with_capacity(col_count);
+    let mut col_counts: Vec<usize> = Vec::with_capacity(col_count);
+    for c in 0..col_count {
+        let cid = table.cell_id_at(row_idx, c)?;
+        let items = orig_buckets
+            .get(cid.index())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let (lines, non_text) = extract_coarse_cell_lines(table.page, items, config);
+        col_counts.push(lines.len());
+        col_lines.push(lines);
+        col_non_text.push(non_text);
+    }
+    let dense_cols = col_counts.iter().filter(|&&n| n >= 3).count();
+    if dense_cols < 2 {
+        return None;
+    }
+    let bands = cluster_coarse_row_lines(col_lines, col_non_text, col_count);
+    coarse_sub_bands_are_records(row_idx, &bands, &col_counts).then_some(bands)
+}
+
+fn extract_coarse_cell_lines(
+    page: PageIndex,
+    items: &[TableInputItem],
+    config: &LayoutConfig,
+) -> (Vec<TextLine>, Vec<TableInputItem>) {
+    let mut spans = Vec::new();
+    let mut existing_lines = Vec::new();
+    let mut non_text = Vec::new();
+    for item in items {
+        match item {
+            TableInputItem::Span(s) if !s.is_empty() && !s.is_whitespace_only() => {
+                spans.push(s.clone());
+            }
+            TableInputItem::TextLine(l) if !l.is_empty() && !l.is_whitespace_only() => {
+                existing_lines.push(l.clone());
+            }
+            TableInputItem::Image(_) | TableInputItem::LineArt(_) => non_text.push(item.clone()),
+            _ => {}
+        }
+    }
+    let mut lines = if spans.is_empty() {
+        existing_lines
+    } else {
+        let mut built = line::process_text_lines(page, spans, &[], &[], config);
+        built.extend(existing_lines);
+        built
+    };
+    lines.retain(|l| !l.is_empty() && !l.is_whitespace_only());
+    (lines, non_text)
+}
+
+fn cluster_coarse_row_lines(
+    col_lines: Vec<Vec<TextLine>>,
+    col_non_text: Vec<Vec<TableInputItem>>,
+    col_count: usize,
+) -> Vec<CoarseSubBand> {
+    let mut tagged: Vec<(usize, TextLine)> = col_lines
+        .into_iter()
+        .enumerate()
+        .flat_map(|(c, lines)| lines.into_iter().map(move |l| (c, l)))
+        .collect();
+    tagged.sort_by(|a, b| {
+        b.1.baseline
+            .0
+            .total_cmp(&a.1.baseline.0)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut bands: Vec<CoarseSubBand> = Vec::new();
+    for (col, text_line) in tagged {
+        let target = bands.iter().position(|band| {
+            let tol = (band.font_size.min(text_line.font_size.0).max(4.0) * 0.45).min(3.5);
+            (band.baseline - text_line.baseline.0).abs() <= tol
+        });
+        let idx = match target {
+            Some(i) => i,
+            None => {
+                bands.push(CoarseSubBand {
+                    contents_by_col: vec![Vec::new(); col_count],
+                    top_y: text_line.bbox.top.0,
+                    bottom_y: text_line.bbox.bottom.0,
+                    baseline: text_line.baseline.0,
+                    font_size: text_line.font_size.0.max(1.0),
+                    line_count: 0,
+                    occupied_cols: 0,
+                    has_numeric: false,
+                });
+                bands.len() - 1
+            }
+        };
+        push_line_to_coarse_band(&mut bands[idx], col, text_line);
+    }
+    attach_non_text_to_coarse_bands(&mut bands, col_non_text);
+    bands.sort_by(|a, b| b.baseline.total_cmp(&a.baseline));
+    bands
+}
+
+fn push_line_to_coarse_band(band: &mut CoarseSubBand, col: usize, text_line: TextLine) {
+    let was_empty = band.contents_by_col[col].is_empty();
+    let trimmed = text_line.text();
+    if is_numeric_value(trimmed.trim()) {
+        band.has_numeric = true;
+    }
+    let n = band.line_count as f32;
+    band.baseline = (band.baseline * n + text_line.baseline.0) / (n + 1.0);
+    band.font_size = (band.font_size * n + text_line.font_size.0.max(1.0)) / (n + 1.0);
+    band.top_y = band.top_y.max(text_line.bbox.top.0);
+    band.bottom_y = band.bottom_y.min(text_line.bbox.bottom.0);
+    band.line_count += 1;
+    if was_empty {
+        band.occupied_cols += 1;
+    }
+    band.contents_by_col[col].push(TableInputItem::TextLine(text_line));
+}
+
+fn attach_non_text_to_coarse_bands(
+    bands: &mut [CoarseSubBand],
+    col_non_text: Vec<Vec<TableInputItem>>,
+) {
+    if bands.is_empty() {
+        return;
+    }
+    for (col, items) in col_non_text.into_iter().enumerate() {
+        for item in items {
+            let cy = item.bbox().center().1.0;
+            if let Some((idx, _)) = bands.iter().enumerate().min_by(|(_, a), (_, b)| {
+                (a.baseline - cy).abs().total_cmp(&(b.baseline - cy).abs())
+            }) {
+                bands[idx].contents_by_col[col].push(item);
+            }
+        }
+    }
+}
+
+fn coarse_sub_bands_are_records(
+    row_idx: usize,
+    bands: &[CoarseSubBand],
+    col_counts: &[usize],
+) -> bool {
+    if bands.len() < 3 {
+        return false;
+    }
+    let multi_col = bands.iter().filter(|b| b.occupied_cols >= 2).count();
+    if multi_col < 3 || multi_col * 10 < bands.len() * 6 {
+        return false;
+    }
+    let numeric_multi = bands
+        .iter()
+        .filter(|b| b.occupied_cols >= 2 && b.has_numeric)
+        .count();
+    if numeric_multi * 2 >= multi_col {
+        return true;
+    }
+    let non_empty_cols = col_counts.iter().filter(|&&n| n > 0).count();
+    let aligned_cols = col_counts
+        .iter()
+        .filter(|&&n| n * 10 >= bands.len() * 7)
+        .count();
+    row_idx > 0
+        && bands.len() >= 4
+        && non_empty_cols >= 2
+        && aligned_cols * 10 >= non_empty_cols * 7
+        && !bands_look_like_hyphenated_header(bands)
+}
+
+fn bands_look_like_hyphenated_header(bands: &[CoarseSubBand]) -> bool {
+    let hyphen_lines: usize = bands
+        .iter()
+        .flat_map(|b| b.contents_by_col.iter().flatten())
+        .filter(|item| match item {
+            TableInputItem::TextLine(l) => l.text().trim_end().ends_with('-'),
+            _ => false,
+        })
+        .count();
+    hyphen_lines >= 2
+}
+
+fn rebuild_table_with_split_rows(
+    original: &Table,
+    orig_buckets: &[Vec<TableInputItem>],
+    row_splits: Vec<Option<Vec<CoarseSubBand>>>,
+) -> Option<(Table, Vec<Vec<TableInputItem>>)> {
+    let col_count = original.col_count();
+    let total_rows: usize = row_splits
+        .iter()
+        .map(|s| s.as_ref().map_or(1, Vec::len))
+        .sum();
+    let mut row_map = Vec::with_capacity(original.row_count());
+    let mut cursor = 0usize;
+    for split in &row_splits {
+        row_map.push(cursor);
+        cursor += split.as_ref().map_or(1, Vec::len);
+    }
+    let (y_coords, y_widths) = build_split_y_coords(original, &row_splits)?;
+    let mut cells: Vec<TableCell> = Vec::with_capacity(total_rows * col_count);
+    let mut buckets: Vec<Vec<TableInputItem>> = Vec::with_capacity(total_rows * col_count);
+    let mut grid: Vec<Vec<Option<CellId>>> = vec![vec![None; col_count]; total_rows];
+
+    for (orig_r, split) in row_splits.into_iter().enumerate() {
+        let new_r = row_map[orig_r];
+        match split {
+            None => copy_unsplit_coarse_row(
+                original,
+                orig_buckets,
+                orig_r,
+                new_r,
+                &y_coords,
+                &y_widths,
+                &mut cells,
+                &mut buckets,
+                &mut grid,
+            ),
+            Some(bands) => emit_split_coarse_row(
+                original,
+                new_r,
+                bands,
+                &y_coords,
+                &y_widths,
+                &mut cells,
+                &mut buckets,
+                &mut grid,
+            ),
+        }
+    }
+    let rows = build_rows_from_grid(original, &y_coords, &y_widths, &grid)?;
+    let rebuilt = Table {
+        id: original.id,
+        page: original.page,
+        end_page: original.end_page,
+        bbox: original.bbox,
+        col_count,
+        x_coords: original.x_coords.clone(),
+        x_widths: original.x_widths.clone(),
+        y_coords,
+        y_widths,
+        page_segments: Vec::new(),
+        rows,
+        cells,
+        is_borderless: original.is_borderless,
+        is_text_block: false,
+        level: original.level,
+        previous_table_id: original.previous_table_id,
+        next_table_id: original.next_table_id,
+    };
+    Some((rebuilt, buckets))
+}
+
+fn build_split_y_coords(
+    original: &Table,
+    row_splits: &[Option<Vec<CoarseSubBand>>],
+) -> Option<(Vec<f32>, Vec<f32>)> {
+    if original.y_coords.len() != original.row_count() + 1 {
+        return None;
+    }
+    let mut ys = vec![original.y_coords[0]];
+    let mut yw = vec![original.y_widths[0]];
+    for (r, split) in row_splits.iter().enumerate() {
+        let upper = original.y_coords[r];
+        let lower = original.y_coords[r + 1];
+        if let Some(bands) = split {
+            let mut prev = upper;
+            for i in 0..bands.len().saturating_sub(1) {
+                let raw_mid = 0.5 * (bands[i].bottom_y + bands[i + 1].top_y);
+                let base_mid = 0.5 * (bands[i].baseline + bands[i + 1].baseline);
+                let candidate = if raw_mid < prev - 0.05 && raw_mid > lower + 0.05 {
+                    raw_mid
+                } else {
+                    base_mid
+                };
+                let clamped = candidate.clamp(lower + 0.05, (prev - 0.05).max(lower + 0.05));
+                ys.push(clamped);
+                yw.push(0.0);
+                prev = clamped;
+            }
+        }
+        ys.push(lower);
+        yw.push(original.y_widths[r + 1]);
+    }
+    Some((ys, yw))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_unsplit_coarse_row(
+    original: &Table,
+    orig_buckets: &[Vec<TableInputItem>],
+    orig_r: usize,
+    new_r: usize,
+    y_coords: &[f32],
+    y_widths: &[f32],
+    cells: &mut Vec<TableCell>,
+    buckets: &mut Vec<Vec<TableInputItem>>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let row = &original.rows[orig_r];
+    for c in 0..original.col_count() {
+        let old_cid = row.cell_ids[c];
+        let old_cell = &original.cells[old_cid.index()];
+        if old_cell.row != orig_r || old_cell.col != c {
+            continue;
+        }
+        let cid = CellId::new(cells.len());
+        let top = y_coords[new_r] + 0.5 * y_widths[new_r];
+        let bottom =
+            y_coords[new_r + old_cell.row_span] - 0.5 * y_widths[new_r + old_cell.row_span];
+        let bbox = BBox::new(
+            original.col_left(c),
+            bottom,
+            original.col_right(c + old_cell.col_span - 1),
+            top,
+        );
+        let mut cell = TableCell::new(
+            original.page,
+            new_r,
+            c,
+            old_cell.row_span,
+            old_cell.col_span,
+            bbox,
+        );
+        cell.kind = old_cell.kind;
+        cells.push(cell);
+        buckets.push(
+            orig_buckets
+                .get(old_cid.index())
+                .cloned()
+                .unwrap_or_default(),
+        );
+        for grid_row in grid.iter_mut().skip(new_r).take(old_cell.row_span) {
+            for slot in grid_row.iter_mut().skip(c).take(old_cell.col_span) {
+                *slot = Some(cid);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_split_coarse_row(
+    original: &Table,
+    start_row: usize,
+    bands: Vec<CoarseSubBand>,
+    y_coords: &[f32],
+    y_widths: &[f32],
+    cells: &mut Vec<TableCell>,
+    buckets: &mut Vec<Vec<TableInputItem>>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    for (offset, band) in bands.into_iter().enumerate() {
+        let r = start_row + offset;
+        let top = y_coords[r] + 0.5 * y_widths[r];
+        let bottom = y_coords[r + 1] - 0.5 * y_widths[r + 1];
+        for (c, col_items) in band.contents_by_col.into_iter().enumerate() {
+            let cid = CellId::new(cells.len());
+            let bbox = BBox::new(original.col_left(c), bottom, original.col_right(c), top);
+            cells.push(TableCell::new(original.page, r, c, 1, 1, bbox));
+            buckets.push(col_items);
+            grid[r][c] = Some(cid);
+        }
+    }
+}
+
+fn build_rows_from_grid(
+    original: &Table,
+    y_coords: &[f32],
+    y_widths: &[f32],
+    grid: &[Vec<Option<CellId>>],
+) -> Option<Vec<TableRow>> {
+    let mut rows = Vec::with_capacity(grid.len());
+    for (r, slots) in grid.iter().enumerate() {
+        let cell_ids: Option<Vec<CellId>> = slots.iter().copied().collect();
+        let top = y_coords[r] + 0.5 * y_widths[r];
+        let bottom = y_coords[r + 1] - 0.5 * y_widths[r + 1];
+        rows.push(TableRow {
+            id: None,
+            row_index: r,
+            bbox: BBox::new(original.bbox.left.0, bottom, original.bbox.right.0, top),
+            cell_ids: cell_ids?,
+            is_header_row: false,
+        });
+    }
+    Some(rows)
 }
 
 struct ColumnSnapshot {
@@ -860,9 +1312,12 @@ fn count_non_empty_cols(table: &Table, buckets: &[Vec<TableInputItem>]) -> usize
 fn has_monotonic_row_order(table: &Table) -> bool {
     let mut prev_center = f32::INFINITY;
     let mut prev_bottom = f32::INFINITY;
-    for row in &table.rows {
+    for (r, row) in table.rows.iter().enumerate() {
         let cur_center = row.bbox.center().1.0;
-        if cur_center >= prev_center || row.bbox.top.0 > prev_bottom + ROW_ORDER_EPSILON {
+        let shared_width = table.y_widths.get(r).copied().unwrap_or(0.0);
+        if cur_center >= prev_center
+            || row.bbox.top.0 > prev_bottom + shared_width + ROW_ORDER_EPSILON
+        {
             return false;
         }
         prev_center = cur_center;
@@ -1399,16 +1854,20 @@ fn is_continuation_table_pair(
     let curr_is_header = table_first_row_is_schema_header(curr);
     let first_rows_match = rows_match_header_block(prev, 0, curr, 0, 1);
     let has_repeated_header = first_rows_match && (prev_is_header || curr_is_header);
-    if has_repeated_header {
-        return true;
-    }
     if curr_is_header && !first_rows_match {
         return false;
     }
     if has_marker {
         return true;
     }
-    is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box)
+    let pos_ok = is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
+    if has_repeated_header {
+        if prev_page_box.is_some() && curr_page_box.is_some() {
+            return pos_ok;
+        }
+        return pos_ok || curr.bbox.top.0 >= prev.bbox.top.0 - 1.0;
+    }
+    pos_ok
 }
 
 fn table_has_any_text(table: &Table) -> bool {

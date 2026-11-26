@@ -5,12 +5,76 @@ pub mod grid;
 
 use crate::layout::filter::FilteredPage;
 use crate::model::{
-    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, Table, TableCell, TableMethod, VectorLine,
+    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, RotationDeg, StyledSpan, Table, TableCell,
+    TableMethod, VectorLine,
 };
 
 pub const TABLE_BORDER_EPSILON: f32 = 0.6;
 pub const MIN_CELL_CONTENT_INTERSECTION_PERCENT: f32 = 0.6;
 pub const TABLE_OVERLAP_THRESHOLD: f32 = 0.01;
+
+pub(crate) fn is_diagonal_text_rotation(rotation: RotationDeg) -> bool {
+    let rem = rotation.value() % 90.0;
+    rem > 10.0 && rem < 80.0
+}
+
+pub(crate) fn is_diagonal_watermark_span(span: &StyledSpan) -> bool {
+    if !is_diagonal_text_rotation(span.rotation) {
+        return false;
+    }
+    let h = span.bbox.height().0;
+    h >= 28.0 && (span.font_size.0 >= 36.0 || h > span.font_size.0 * 1.4)
+}
+
+pub(crate) fn is_background_overlay_span(
+    span: &StyledSpan,
+    all_spans: &[StyledSpan],
+    median_height: f32,
+) -> bool {
+    if is_diagonal_watermark_span(span) {
+        return true;
+    }
+    let h = span.bbox.height().0;
+    let tall_limit = (median_height * 4.0).max(48.0);
+    if h < tall_limit {
+        return false;
+    }
+    if span.rotation.value() > 10.0 && span.font_size.0 < h * 0.4 {
+        return true;
+    }
+    let mut covered_baselines: Vec<f32> = Vec::new();
+    for other in all_spans {
+        if other.is_empty()
+            || other.is_whitespace_only()
+            || other.bbox.height().0 >= h * 0.5
+            || !span.bbox.overlaps(other.bbox)
+        {
+            continue;
+        }
+        let base = other.baseline.0;
+        if !covered_baselines.iter().any(|&b| (b - base).abs() <= 4.0) {
+            covered_baselines.push(base);
+            if covered_baselines.len() >= 3 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn median_span_height(spans: &[StyledSpan]) -> f32 {
+    let mut heights: Vec<f32> = spans
+        .iter()
+        .filter(|s| !s.is_empty() && !s.is_whitespace_only() && !is_diagonal_watermark_span(s))
+        .map(|s| s.bbox.height().0)
+        .filter(|&h| h > 0.0)
+        .collect();
+    if heights.is_empty() {
+        return 10.0;
+    }
+    heights.sort_by(f32::total_cmp);
+    heights[heights.len() / 2]
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct TableBordersCollection {

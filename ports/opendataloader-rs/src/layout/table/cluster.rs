@@ -1,4 +1,7 @@
-use super::{TABLE_OVERLAP_THRESHOLD, TableBordersCollection, chart_guard};
+use super::{
+    TABLE_OVERLAP_THRESHOLD, TableBordersCollection, chart_guard, is_background_overlay_span,
+    median_span_height,
+};
 use crate::layout::{caption, list_labels};
 use crate::model::{
     BBox, CellId, FilledRect, LineOrientation, PageIndex, StyledSpan, Table, TableCell,
@@ -1000,9 +1003,13 @@ fn expand_spans_by_wide_gaps(
     spans: &[StyledSpan],
     existing: &TableBordersCollection,
 ) -> Vec<StyledSpan> {
+    let median_h = median_span_height(spans);
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
-        if span.is_empty() || span.is_whitespace_only() || overlaps_collection(span.bbox, existing)
+        if span.is_empty()
+            || span.is_whitespace_only()
+            || is_background_overlay_span(span, spans, median_h)
+            || overlaps_collection(span.bbox, existing)
         {
             continue;
         }
