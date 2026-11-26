@@ -884,39 +884,180 @@ fn merge_wrapped_body_bands(bands: Vec<RowBand>, header_rows: usize) -> Vec<RowB
 fn segment_borderless_blocks(bands: &[RowBand]) -> Vec<Vec<RowBand>> {
     let mut blocks: Vec<Vec<RowBand>> = Vec::new();
     let mut current: Vec<RowBand> = Vec::new();
+    let mut pending: Vec<RowBand> = Vec::new();
     let mut typical_gap: Option<f32> = None;
 
     for band in bands {
-        let is_multi = is_tabular_row_band(band);
-        if is_multi {
-            if let Some(prev) = current.last() {
-                let gap = (prev.baseline - band.baseline).max(0.0);
-                let max_gap = (band.font_size * MAX_BORDERLESS_ROW_GAP_RATIO).max(34.0);
-                let gap_jump = typical_gap.is_some_and(|g| gap > (g * 2.2).max(24.0));
-                let size_jump = (prev.font_size - band.font_size).abs() > prev.font_size * 0.4;
-                if gap > max_gap || (current.len() >= 2 && (gap_jump || size_jump)) {
-                    flush_borderless_block(&mut current, &mut blocks);
-                    typical_gap = None;
-                } else {
-                    typical_gap = Some(typical_gap.map_or(gap, |g| 0.5 * (g + gap)));
-                }
-            }
-            current.push(band.clone());
-        } else if !current.is_empty()
-            && band.runs.len() == 1
-            && can_attach_wrapped_line(current.last().unwrap(), band, typical_gap)
-        {
-            let last = current.last_mut().unwrap();
-            last.bottom_y = last.bottom_y.min(band.bottom_y);
-            last.runs.extend(band.runs.iter().cloned());
-            last.raw_tokens.extend(band.raw_tokens.iter().cloned());
+        if is_tabular_row_band(band) {
+            handle_tabular_band(
+                band,
+                &mut current,
+                &mut pending,
+                &mut typical_gap,
+                &mut blocks,
+            );
+        } else if !current.is_empty() && band.runs.len() == 1 {
+            handle_single_run_band(
+                band,
+                &mut current,
+                &mut pending,
+                &mut typical_gap,
+                &mut blocks,
+            );
         } else {
+            finalize_trailing_pending(&mut current, &mut pending);
             flush_borderless_block(&mut current, &mut blocks);
             typical_gap = None;
         }
     }
+    finalize_trailing_pending(&mut current, &mut pending);
     flush_borderless_block(&mut current, &mut blocks);
     blocks
+}
+
+fn handle_tabular_band(
+    band: &RowBand,
+    current: &mut Vec<RowBand>,
+    pending: &mut Vec<RowBand>,
+    typical_gap: &mut Option<f32>,
+    blocks: &mut Vec<Vec<RowBand>>,
+) {
+    if let Some(prev) = current.last() {
+        let ref_band = pending.last().unwrap_or(prev);
+        let step_gap = (ref_band.baseline - band.baseline).max(0.0);
+        let max_gap = (band.font_size * MAX_BORDERLESS_ROW_GAP_RATIO).max(34.0);
+        let gap_jump = typical_gap.is_some_and(|g| step_gap > (g * 2.2).max(24.0));
+        let size_jump = (prev.font_size - band.font_size).abs() > prev.font_size * 0.4;
+        let all_indented =
+            !pending.is_empty() && pending.iter().all(|p| is_indented_subline(current, p));
+        let anchor_ok =
+            pending.is_empty() || bands_share_column_anchor(current, band, all_indented);
+        if step_gap > max_gap || (current.len() >= 2 && (gap_jump || size_jump)) || !anchor_ok {
+            finalize_trailing_pending(current, pending);
+            flush_borderless_block(current, blocks);
+            *typical_gap = None;
+        } else {
+            absorb_pending_into_block(current, pending);
+            *typical_gap = Some(typical_gap.map_or(step_gap, |g| 0.5 * (g + step_gap)));
+        }
+    }
+    current.push(band.clone());
+}
+
+fn handle_single_run_band(
+    band: &RowBand,
+    current: &mut Vec<RowBand>,
+    pending: &mut Vec<RowBand>,
+    typical_gap: &mut Option<f32>,
+    blocks: &mut Vec<Vec<RowBand>>,
+) {
+    if pending.is_empty() && can_attach_wrapped_line(current.last().unwrap(), band, *typical_gap) {
+        attach_band_to_prev(current.last_mut().unwrap(), band);
+        return;
+    }
+    let ref_band = pending.last().unwrap_or_else(|| current.last().unwrap());
+    if pending.len() < 2 && can_buffer_pending_line(current, ref_band, band) {
+        pending.push(band.clone());
+    } else {
+        finalize_trailing_pending(current, pending);
+        flush_borderless_block(current, blocks);
+        *typical_gap = None;
+    }
+}
+
+fn attach_band_to_prev(prev: &mut RowBand, band: &RowBand) {
+    prev.bottom_y = prev.bottom_y.min(band.bottom_y);
+    prev.runs.extend(band.runs.iter().cloned());
+    prev.raw_tokens.extend(band.raw_tokens.iter().cloned());
+}
+
+fn can_buffer_pending_line(current: &[RowBand], ref_band: &RowBand, band: &RowBand) -> bool {
+    let gap = (ref_band.baseline - band.baseline).max(0.0);
+    let max_gap = (band.font_size * 2.5).max(20.0);
+    if gap > max_gap {
+        return false;
+    }
+    let prev_fs = current.last().map_or(band.font_size, |b| b.font_size);
+    if (prev_fs - band.font_size).abs() > prev_fs * 0.4 {
+        return false;
+    }
+    let (block_left, block_right) = bands_x_bounds(current);
+    let block_w = (block_right - block_left).max(1.0);
+    let run = &band.runs[0];
+    run.bbox.left.0 >= block_left - 16.0
+        && run.bbox.right.0 <= block_right + 16.0
+        && run.bbox.width().0 <= block_w * 0.72
+}
+
+fn bands_x_bounds(bands: &[RowBand]) -> (f32, f32) {
+    let left = bands
+        .iter()
+        .flat_map(|b| b.runs.iter().map(|r| r.bbox.left.0))
+        .fold(f32::INFINITY, f32::min);
+    let right = bands
+        .iter()
+        .flat_map(|b| b.runs.iter().map(|r| r.bbox.right.0))
+        .fold(f32::NEG_INFINITY, f32::max);
+    (left, right)
+}
+
+fn bands_share_column_anchor(current: &[RowBand], candidate: &RowBand, all_indented: bool) -> bool {
+    let mut matches = 0usize;
+    for run in &candidate.runs {
+        let aligned = current.iter().any(|b| {
+            b.runs.iter().any(|other| {
+                (run.bbox.left.0 - other.bbox.left.0).abs() <= 10.0
+                    || (run.bbox.right.0 - other.bbox.right.0).abs() <= 10.0
+            })
+        });
+        if aligned {
+            matches += 1;
+        }
+    }
+    let required = if all_indented {
+        1
+    } else {
+        2.min(candidate.runs.len())
+    };
+    matches >= required
+}
+
+fn is_indented_subline(current: &[RowBand], band: &RowBand) -> bool {
+    let Some(run) = band.runs.first() else {
+        return false;
+    };
+    let (block_left, _) = bands_x_bounds(current);
+    if run.bbox.left.0 <= block_left + 12.0 {
+        return false;
+    }
+    current.iter().rev().take(3).any(|prev| {
+        prev.runs
+            .iter()
+            .skip(1)
+            .any(|r| (run.bbox.left.0 - r.bbox.left.0).abs() <= (band.font_size * 1.1).max(8.0))
+    })
+}
+
+fn absorb_pending_into_block(current: &mut Vec<RowBand>, pending: &mut Vec<RowBand>) {
+    for p_band in pending.drain(..) {
+        if is_indented_subline(current, &p_band)
+            && let Some(last) = current.last_mut()
+        {
+            attach_band_to_prev(last, &p_band);
+        } else {
+            current.push(p_band);
+        }
+    }
+}
+
+fn finalize_trailing_pending(current: &mut [RowBand], pending: &mut Vec<RowBand>) {
+    if pending.len() == 1
+        && is_indented_subline(current, &pending[0])
+        && let Some(last) = current.last_mut()
+    {
+        attach_band_to_prev(last, &pending[0]);
+    }
+    pending.clear();
 }
 
 fn is_tabular_row_band(band: &RowBand) -> bool {
@@ -972,6 +1113,7 @@ fn build_borderless_table_from_block(
     let mut cols = extract_column_intervals(body_slice, active_block);
     if cols.len() >= 2 {
         refine_cols_with_header_runs(&mut cols, header_slice);
+        insert_missing_header_cols(&mut cols, header_slice);
     }
     if !passes_table_guardrails(active_block, &cols, page_width, false) {
         return None;
@@ -982,7 +1124,8 @@ fn build_borderless_table_from_block(
     {
         return None;
     }
-    build_table_from_bands(page, active_block, &cols, None, 1, &[], &[], true)
+    let header_rows = usize::from(first_band_looks_like_header(active_block));
+    build_table_from_bands(page, active_block, &cols, None, header_rows, &[], &[], true)
 }
 
 fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {
@@ -1322,7 +1465,9 @@ fn extract_column_intervals(primary_bands: &[RowBand], all_bands: &[RowBand]) ->
     let mut intervals: Vec<(f32, f32)> = Vec::new();
     for band in primary_bands {
         for run in &band.runs {
-            if run.bbox.width().0 <= block_w * MAX_WIDE_RUN_RATIO {
+            if run.bbox.width().0 <= block_w * MAX_WIDE_RUN_RATIO
+                && !run_bridges_split_columns(run, all_bands)
+            {
                 intervals.push((run.bbox.left.0, run.bbox.right.0));
             }
         }
@@ -1335,6 +1480,52 @@ fn extract_column_intervals(primary_bands: &[RowBand], all_bands: &[RowBand]) ->
         }
     }
     merge_x_intervals(intervals)
+}
+
+fn run_bridges_split_columns(run: &TokenRun, all_bands: &[RowBand]) -> bool {
+    if all_bands.len() < 4 {
+        return false;
+    }
+    let rl = run.bbox.left.0 - 2.0;
+    let rr = run.bbox.right.0 + 2.0;
+    let mut split_witnesses = 0usize;
+    for band in all_bands {
+        let mut overlapping: Vec<(f32, f32)> = band
+            .runs
+            .iter()
+            .filter(|r| r.bbox.right.0 > rl && r.bbox.left.0 < rr)
+            .map(|r| (r.bbox.left.0, r.bbox.right.0))
+            .collect();
+        if overlapping.len() < 2 {
+            continue;
+        }
+        overlapping.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if overlapping
+            .windows(2)
+            .any(|w| w[1].0 - w[0].1 >= MIN_COL_SEPARATOR_GAP)
+        {
+            split_witnesses += 1;
+        }
+    }
+    split_witnesses >= 3
+}
+
+fn insert_missing_header_cols(cols: &mut Vec<ColInterval>, header_bands: &[RowBand]) {
+    for band in header_bands {
+        for run in &band.runs {
+            let overlaps_any = cols.iter().any(|c| {
+                run.bbox.right.0 >= c.left - MIN_COL_SEPARATOR_GAP
+                    && run.bbox.left.0 <= c.right + MIN_COL_SEPARATOR_GAP
+            });
+            if !overlaps_any && !run.text.trim().is_empty() {
+                cols.push(ColInterval {
+                    left: run.bbox.left.0,
+                    right: run.bbox.right.0,
+                });
+            }
+        }
+    }
+    cols.sort_by(|a, b| a.left.total_cmp(&b.left));
 }
 
 fn refine_cols_with_header_runs(cols: &mut [ColInterval], header_bands: &[RowBand]) {
@@ -1415,10 +1606,15 @@ fn passes_table_guardrails(
     if all_bands_numeric(bands) && (bands.len() <= 2 || !has_column_alignment(bands, cols)) {
         return false;
     }
-    if !has_horizontal_rules
-        && (cell_fill_ratio(bands, cols) < 0.5 || !has_column_alignment(bands, cols))
-    {
-        return false;
+    if !has_horizontal_rules {
+        let min_fill = if is_structured_sparse_ledger(bands, cols, multi_col_rows) {
+            0.36
+        } else {
+            0.5
+        };
+        if cell_fill_ratio(bands, cols) < min_fill || !has_column_alignment(bands, cols) {
+            return false;
+        }
     }
     if has_horizontal_rules
         && bands.len() <= 3
@@ -1451,6 +1647,21 @@ fn cell_fill_ratio(bands: &[RowBand], cols: &[ColInterval]) -> f32 {
     let total = (bands.len() * cols.len()).max(1);
     let filled: usize = bands.iter().map(|b| count_occupied_cols(b, cols)).sum();
     filled as f32 / total as f32
+}
+
+fn is_structured_sparse_ledger(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    multi_col_rows: usize,
+) -> bool {
+    if cols.len() < 4 || bands.len() < 5 || multi_col_rows * 100 < bands.len() * 80 {
+        return false;
+    }
+    let numeric_cols = cols
+        .iter()
+        .filter(|&&col| column_is_numeric(bands, col))
+        .count();
+    numeric_cols >= 2
 }
 
 fn looks_like_multi_col_prose(
@@ -1875,6 +2086,17 @@ fn build_table_from_bands(
         &mut cells,
         &mut grid,
     );
+    if is_borderless {
+        populate_spanning_body_cells(
+            page,
+            bands,
+            header_rows,
+            &x_coords,
+            &y_coords,
+            &mut cells,
+            &mut grid,
+        );
+    }
     fill_remaining_grid_cells(
         page,
         header_rows,
@@ -1931,6 +2153,61 @@ fn populate_group_row_spans(
         ));
         for row in grid.iter_mut().skip(span.start_row).take(span.row_span) {
             row[span.col] = Some(cid);
+        }
+    }
+}
+
+fn populate_spanning_body_cells(
+    page: PageIndex,
+    bands: &[RowBand],
+    header_rows: usize,
+    x_coords: &[f32],
+    y_coords: &[f32],
+    cells: &mut Vec<TableCell>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let col_count = grid.first().map_or(0, Vec::len);
+    for (r, band) in bands.iter().enumerate().skip(header_rows) {
+        for run in &band.runs {
+            let Some(c_start) = (0..col_count).find(|&c| run.bbox.left.0 < x_coords[c + 1] - 2.0)
+            else {
+                continue;
+            };
+            let Some(c_end) = (0..col_count)
+                .rev()
+                .find(|&c| run.bbox.right.0 > x_coords[c] + 2.0)
+            else {
+                continue;
+            };
+            if c_end <= c_start || (c_start..=c_end).any(|c| grid[r][c].is_some()) {
+                continue;
+            }
+            let conflicts_other = band.runs.iter().any(|other| {
+                !std::ptr::eq(other, run)
+                    && other.bbox.right.0 > x_coords[c_start] + 2.0
+                    && other.bbox.left.0 < x_coords[c_end + 1] - 2.0
+            });
+            if conflicts_other {
+                continue;
+            }
+            let cid = CellId::new(cells.len());
+            let bbox = BBox::new(
+                x_coords[c_start],
+                y_coords[r + 1],
+                x_coords[c_end + 1],
+                y_coords[r],
+            );
+            cells.push(TableCell::new(
+                page,
+                r,
+                c_start,
+                1,
+                c_end - c_start + 1,
+                bbox,
+            ));
+            for slot in grid[r].iter_mut().skip(c_start).take(c_end - c_start + 1) {
+                *slot = Some(cid);
+            }
         }
     }
 }
@@ -2047,10 +2324,10 @@ fn compute_y_coords(
         return fixed_ys.to_vec();
     }
     let mut ys = Vec::with_capacity(bands.len() + 1);
-    let top_edge = ruled.map_or(bands[0].top_y + 2.0, |(b, _, _)| {
+    let top_edge = ruled.map_or(bands[0].top_y + 0.8, |(b, _, _)| {
         b.top.0.max(bands[0].top_y + 1.0)
     });
-    let bot_edge = ruled.map_or(bands[bands.len() - 1].bottom_y - 2.0, |(b, _, _)| {
+    let bot_edge = ruled.map_or(bands[bands.len() - 1].bottom_y - 0.8, |(b, _, _)| {
         b.bottom.0.min(bands[bands.len() - 1].bottom_y - 1.0)
     });
     ys.push(top_edge);
