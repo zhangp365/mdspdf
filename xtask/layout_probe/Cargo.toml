@@ -1,0 +1,11 @@
+[package]
+name = "layout-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+opendataloader-rs = { path = "../../ports/opendataloader-rs" }
+serde_json = "1"
