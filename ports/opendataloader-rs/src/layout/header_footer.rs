@@ -321,6 +321,12 @@ fn are_possible_headers_or_footers(a: &LayoutNode, b: &LayoutNode, increment: i3
         ];
         return get_header_footer_intervals(&infos, increment).len() == 1;
     }
+    if let (LayoutNode::Table(ta), LayoutNode::Table(tb)) = (a, b) {
+        return ta.bbox.is_close_to(tb.bbox, EPSILON) && ta.text() == tb.text();
+    }
+    if matches!(a, LayoutNode::Table(_)) || matches!(b, LayoutNode::Table(_)) {
+        return false;
+    }
     a.bbox().is_close_to(b.bbox(), EPSILON)
 }
 

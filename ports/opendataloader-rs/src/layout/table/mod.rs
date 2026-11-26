@@ -1,6 +1,10 @@
+pub mod bordered;
 pub mod grid;
 
-use crate::model::{BBox, CellId, LayoutNode, Table, TableCell};
+use crate::layout::filter::FilteredPage;
+use crate::model::{
+    BBox, CellId, ImageNode, LayoutConfig, LayoutNode, Table, TableCell, VectorLine,
+};
 
 pub const TABLE_BORDER_EPSILON: f32 = 0.6;
 pub const MIN_CELL_CONTENT_INTERSECTION_PERCENT: f32 = 0.6;
@@ -15,6 +19,7 @@ pub struct TableBordersCollection {
 pub struct TableBorderEntry {
     pub table: Table,
     pub double_rule_ys: Vec<f32>,
+    pub used_line_indices: Vec<usize>,
 }
 
 impl TableBordersCollection {
@@ -30,6 +35,7 @@ impl TableBordersCollection {
             col.push_entry(TableBorderEntry {
                 table: g.table,
                 double_rule_ys: g.double_rule_ys,
+                used_line_indices: g.used_line_indices,
             });
         }
         col
@@ -39,6 +45,7 @@ impl TableBordersCollection {
         self.push_entry(TableBorderEntry {
             table,
             double_rule_ys: Vec::new(),
+            used_line_indices: Vec::new(),
         });
     }
 
@@ -53,6 +60,7 @@ impl TableBordersCollection {
         self.push_entry(TableBorderEntry {
             table,
             double_rule_ys,
+            used_line_indices: Vec::new(),
         });
         true
     }
@@ -385,4 +393,96 @@ fn escape_html(text: &str) -> String {
         }
     }
     escaped
+}
+
+pub fn extract_bordered_tables(
+    filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
+    let grid_result = grid::detect_page_grids(
+        filtered.page,
+        filtered.page_box,
+        &filtered.lines,
+        used_lines,
+    );
+    if grid_result.grids.is_empty() {
+        return Vec::new();
+    }
+    let mut collection = TableBordersCollection::from_grids(grid_result.grids);
+    let items = pack_filtered_items(filtered);
+    let ctx = bordered::TableProcessContext {
+        page: filtered.page,
+        rects: &filtered.rects,
+        links: &filtered.links,
+        config,
+        demote_one_cell: true,
+    };
+    let output = bordered::process_table_borders(items, &mut collection, &ctx);
+    for idx in output.consumed_line_indices {
+        if let Some(slot) = used_lines.get_mut(idx) {
+            *slot = true;
+        }
+    }
+    mark_table_interior_lines(&output.emitted_nodes, &filtered.lines, used_lines);
+    unpack_remaining_items(output.remaining_items, filtered);
+    output.emitted_nodes
+}
+
+fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputItem> {
+    let page = filtered.page;
+    let spans = std::mem::take(&mut filtered.spans);
+    let images = std::mem::take(&mut filtered.images);
+    let line_arts = std::mem::take(&mut filtered.line_arts);
+    let mut items = Vec::with_capacity(spans.len() + images.len() + line_arts.len());
+    items.extend(spans.into_iter().map(bordered::TableInputItem::Span));
+    items.extend(images.into_iter().map(|image| {
+        bordered::TableInputItem::Image(ImageNode {
+            id: None,
+            page,
+            image,
+        })
+    }));
+    items.extend(line_arts.into_iter().map(bordered::TableInputItem::LineArt));
+    items
+}
+
+fn unpack_remaining_items(items: Vec<bordered::TableInputItem>, filtered: &mut FilteredPage) {
+    for item in items {
+        match item {
+            bordered::TableInputItem::Span(s) => filtered.spans.push(s),
+            bordered::TableInputItem::Image(img) => filtered.images.push(img.image),
+            bordered::TableInputItem::LineArt(b) => filtered.line_arts.push(b),
+            bordered::TableInputItem::TextLine(_) | bordered::TableInputItem::Line(_) => {}
+        }
+    }
+}
+
+fn mark_table_interior_lines(
+    nodes: &[LayoutNode],
+    lines: &[VectorLine],
+    used_lines: &mut [bool],
+) {
+    let table_boxes: Vec<BBox> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            LayoutNode::Table(t) if !t.is_text_block() => Some(t.bbox),
+            _ => None,
+        })
+        .collect();
+    if table_boxes.is_empty() {
+        return;
+    }
+    for (idx, vl) in lines.iter().enumerate() {
+        if used_lines[idx] {
+            continue;
+        }
+        let bbox = vl.bbox();
+        if table_boxes
+            .iter()
+            .any(|&tb| bbox.intersection_percent(tb) > MIN_CELL_CONTENT_INTERSECTION_PERCENT)
+        {
+            used_lines[idx] = true;
+        }
+    }
 }

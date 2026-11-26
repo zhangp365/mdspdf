@@ -173,6 +173,14 @@ pub fn build_page_lines(mut filtered: FilteredPage, config: &LayoutConfig) -> Ve
         &filtered.lines,
         config.detect_strikethrough,
     );
+    build_page_lines_with_used(filtered, &used_lines, config)
+}
+
+pub(crate) fn build_page_lines_with_used(
+    filtered: FilteredPage,
+    used_lines: &[bool],
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
     let (mut lines, used_arts) = process_text_lines_with_usage(
         filtered.page,
         filtered.spans,
@@ -187,7 +195,7 @@ pub fn build_page_lines(mut filtered: FilteredPage, config: &LayoutConfig) -> Ve
         filtered.page,
         filtered.page_box,
         &filtered.lines,
-        &used_lines,
+        used_lines,
         &filtered.line_arts,
         &used_arts,
     );

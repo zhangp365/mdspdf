@@ -1958,6 +1958,11 @@ fn remap_list_ids_in_slice(nodes: &mut [LayoutNode], id_map: &HashMap<NodeId, No
                     remap_list_ids_in_slice(&mut item.contents, id_map);
                 }
             }
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    remap_list_ids_in_slice(&mut cell.contents, id_map);
+                }
+            }
             LayoutNode::HeaderFooter(hf) => remap_list_ids_in_slice(&mut hf.contents, id_map),
             _ => {}
         }

@@ -23,6 +23,13 @@ struct VisualTarget {
 }
 
 pub fn process_captions(contents: &mut [LayoutNode]) {
+    for node in contents.iter_mut() {
+        if let LayoutNode::Table(table) = node {
+            for cell in &mut table.cells {
+                process_captions(&mut cell.contents);
+            }
+        }
+    }
     let mut target: Option<VisualTarget> = None;
     let mut last_text_idx: Option<usize> = None;
     for idx in 0..contents.len() {
@@ -78,6 +85,12 @@ fn classify_caption_step(node: &LayoutNode) -> CaptionStep {
             }
         }
         LayoutNode::Heading(_) | LayoutNode::List(_) => CaptionStep::NonCaptionText,
+        LayoutNode::Table(table) if !table.is_text_block() => CaptionStep::Visual(VisualTarget {
+            id: table.id,
+            page: table.page,
+            bbox: table.bbox,
+            is_table: true,
+        }),
         LayoutNode::Image(img) if !is_image_subtle(&img.image) => {
             CaptionStep::Visual(VisualTarget {
                 id: img.id,
@@ -370,7 +383,7 @@ fn match_english_caption(trimmed: &str, is_table: bool) -> f32 {
 
 fn match_chinese_caption(trimmed: &str, is_table: bool) -> Option<f32> {
     let prefixes: &[&str] = if is_table {
-        &["附表", "表格", "表"]
+        &["附表", "表格", "续表", "表"]
     } else {
         &["附图", "插图", "图"]
     };

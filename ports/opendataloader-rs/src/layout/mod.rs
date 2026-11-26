@@ -80,7 +80,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     let slot_map = PageSlotMap::from_raw_pages(&doc.pages);
     let mut page_nodes = map_pages_parallel(&doc.pages, workers, |page| {
         let filtered = filter::filter_page(page, config);
-        line::build_page_lines(filtered, config)
+        build_page_layout(filtered, config)
     });
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
@@ -106,6 +106,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         caption::process_captions(nodes);
     }
     list::check_neighbor_lists(&mut page_nodes);
+    table::bordered::check_neighbor_tables(&mut page_nodes);
     for nodes in &mut page_nodes {
         let owned = std::mem::take(nodes);
         *nodes = list::nest_lists_below_bullet_lines(owned, &mut next_id);
@@ -114,11 +115,15 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     heading::detect_headings_levels(&mut page_nodes);
     heading::detect_levels(&mut page_nodes);
 
-    let page_nodes = if config.reading_order_xycut {
+    let mut page_nodes = if config.reading_order_xycut {
         map_owned_parallel(page_nodes, workers, reading_order::sort)
     } else {
         page_nodes
     };
+    if config.merge_continuation_tables {
+        table::bordered::merge_neighbor_tables(&mut page_nodes);
+        sanitize_document_references(&mut page_nodes);
+    }
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
     LayoutDocument {
@@ -126,6 +131,21 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         pages,
         has_encoding_issues: doc.has_encoding_issues,
     }
+}
+
+fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) -> Vec<LayoutNode> {
+    let mut used_lines = line::apply_text_decorations(
+        &mut filtered.spans,
+        &filtered.lines,
+        config.detect_strikethrough,
+    );
+    let table_nodes = table::extract_bordered_tables(&mut filtered, &mut used_lines, config);
+    let mut nodes = line::build_page_lines_with_used(filtered, &used_lines, config);
+    nodes = table::bordered::detect_special_tables(nodes, config);
+    for table_node in table_nodes {
+        table::bordered::insert_by_vertical_center(&mut nodes, table_node);
+    }
+    nodes
 }
 
 fn build_document_text_statistics(
@@ -213,24 +233,27 @@ pub fn assign_document_node_ids(pages: &mut [Vec<LayoutNode>]) -> usize {
         assign_ids_in_slice(page, &mut next_id, &mut old_to_new);
     }
     list::remap_list_ids(pages, &old_to_new);
+    table::bordered::remap_table_ids(pages, &old_to_new);
     sanitize_document_references(pages);
     next_id
 }
 
 pub fn sanitize_document_references(pages: &mut [Vec<LayoutNode>]) {
     let mut list_links: HashMap<NodeId, (Option<NodeId>, Option<NodeId>)> = HashMap::new();
+    let mut table_links: HashMap<NodeId, (Option<NodeId>, Option<NodeId>)> = HashMap::new();
     let mut visual_ids: HashSet<NodeId> = HashSet::new();
     for page in pages.iter() {
-        collect_reference_targets(page, &mut list_links, &mut visual_ids);
+        collect_reference_targets(page, &mut list_links, &mut table_links, &mut visual_ids);
     }
     for page in pages.iter_mut() {
-        prune_invalid_references(page, &list_links, &visual_ids);
+        prune_invalid_references(page, &list_links, &table_links, &visual_ids);
     }
 }
 
 fn collect_reference_targets(
     nodes: &[LayoutNode],
     list_links: &mut HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    table_links: &mut HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
     visual_ids: &mut HashSet<NodeId>,
 ) {
     for node in nodes {
@@ -240,11 +263,20 @@ fn collect_reference_targets(
                     list_links.insert(id, (list.previous_list_id, list.next_list_id));
                 }
                 for item in &list.items {
-                    collect_reference_targets(&item.contents, list_links, visual_ids);
+                    collect_reference_targets(&item.contents, list_links, table_links, visual_ids);
+                }
+            }
+            LayoutNode::Table(table) => {
+                if let Some(id) = table.id {
+                    visual_ids.insert(id);
+                    table_links.insert(id, (table.previous_table_id, table.next_table_id));
+                }
+                for cell in &table.cells {
+                    collect_reference_targets(&cell.contents, list_links, table_links, visual_ids);
                 }
             }
             LayoutNode::HeaderFooter(hf) => {
-                collect_reference_targets(&hf.contents, list_links, visual_ids);
+                collect_reference_targets(&hf.contents, list_links, table_links, visual_ids);
             }
             LayoutNode::Image(img) => {
                 if let Some(id) = img.id {
@@ -261,33 +293,52 @@ fn collect_reference_targets(
     }
 }
 
+fn prune_bidirectional_links(
+    self_id: Option<NodeId>,
+    prev_slot: &mut Option<NodeId>,
+    next_slot: &mut Option<NodeId>,
+    links: &HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+) {
+    *prev_slot = prev_slot.filter(|&prev| {
+        self_id.is_some_and(|cur| {
+            prev != cur && links.get(&prev).is_some_and(|&(_, next)| next == Some(cur))
+        })
+    });
+    *next_slot = next_slot.filter(|&next| {
+        self_id.is_some_and(|cur| {
+            next != cur && links.get(&next).is_some_and(|&(prev, _)| prev == Some(cur))
+        })
+    });
+}
+
 fn prune_invalid_references(
     nodes: &mut [LayoutNode],
     list_links: &HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    table_links: &HashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
     visual_ids: &HashSet<NodeId>,
 ) {
     for node in nodes.iter_mut() {
         match node {
             LayoutNode::List(list) => {
-                let self_id = list.id;
-                list.previous_list_id = list.previous_list_id.filter(|&prev| {
-                    self_id.is_some_and(|cur| {
-                        prev != cur
-                            && list_links
-                                .get(&prev)
-                                .is_some_and(|&(_, next)| next == Some(cur))
-                    })
-                });
-                list.next_list_id = list.next_list_id.filter(|&next| {
-                    self_id.is_some_and(|cur| {
-                        next != cur
-                            && list_links
-                                .get(&next)
-                                .is_some_and(|&(prev, _)| prev == Some(cur))
-                    })
-                });
+                prune_bidirectional_links(
+                    list.id,
+                    &mut list.previous_list_id,
+                    &mut list.next_list_id,
+                    list_links,
+                );
                 for item in &mut list.items {
-                    prune_invalid_references(&mut item.contents, list_links, visual_ids);
+                    prune_invalid_references(&mut item.contents, list_links, table_links, visual_ids);
+                }
+            }
+            LayoutNode::Table(table) => {
+                prune_bidirectional_links(
+                    table.id,
+                    &mut table.previous_table_id,
+                    &mut table.next_table_id,
+                    table_links,
+                );
+                for cell in &mut table.cells {
+                    prune_invalid_references(&mut cell.contents, list_links, table_links, visual_ids);
                 }
             }
             LayoutNode::Caption(caption) => {
@@ -296,7 +347,7 @@ fn prune_invalid_references(
                     .filter(|id| visual_ids.contains(id));
             }
             LayoutNode::HeaderFooter(hf) => {
-                prune_invalid_references(&mut hf.contents, list_links, visual_ids);
+                prune_invalid_references(&mut hf.contents, list_links, table_links, visual_ids);
             }
             _ => {}
         }
@@ -311,10 +362,18 @@ fn assign_ids_in_slice(
     for node in nodes.iter_mut() {
         let new_id = NodeId(*next_id);
         *next_id += 1;
-        if let LayoutNode::List(list_block) = node
-            && let Some(old_id) = list_block.id
-        {
-            old_to_new.insert(old_id, new_id);
+        match node {
+            LayoutNode::List(list_block) => {
+                if let Some(old_id) = list_block.id {
+                    old_to_new.insert(old_id, new_id);
+                }
+            }
+            LayoutNode::Table(table_block) => {
+                if let Some(old_id) = table_block.id {
+                    old_to_new.insert(old_id, new_id);
+                }
+            }
+            _ => {}
         }
         node.set_id(new_id);
         match node {
@@ -323,6 +382,17 @@ fn assign_ids_in_slice(
                     item.id = Some(NodeId(*next_id));
                     *next_id += 1;
                     assign_ids_in_slice(&mut item.contents, next_id, old_to_new);
+                }
+            }
+            LayoutNode::Table(table_block) => {
+                for row in &mut table_block.rows {
+                    row.id = Some(NodeId(*next_id));
+                    *next_id += 1;
+                }
+                for cell in &mut table_block.cells {
+                    cell.id = Some(NodeId(*next_id));
+                    *next_id += 1;
+                    assign_ids_in_slice(&mut cell.contents, next_id, old_to_new);
                 }
             }
             LayoutNode::HeaderFooter(hf) => {

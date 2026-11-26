@@ -753,6 +753,11 @@ fn collect_heading_styles(nodes: &[LayoutNode], ranks: &mut BTreeMap<HeadingStyl
                     collect_heading_styles(&item.contents, ranks);
                 }
             }
+            LayoutNode::Table(table) => {
+                for cell in &table.cells {
+                    collect_heading_styles(&cell.contents, ranks);
+                }
+            }
             _ => {}
         }
     }
@@ -773,6 +778,11 @@ fn apply_heading_levels(
                     apply_heading_levels(&mut item.contents, ranks, prefix_levels);
                 }
             }
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    apply_heading_levels(&mut cell.contents, ranks, prefix_levels);
+                }
+            }
             _ => {}
         }
     }
@@ -787,6 +797,7 @@ enum LevelInfo {
         numbering_style: NumberingStyle,
         common_prefix: Option<String>,
     },
+    Table,
     TextBullet {
         left: f32,
         right: f32,
@@ -850,10 +861,14 @@ impl LevelInfo {
             Self::LineArtBullet { max_font_size, .. } => {
                 (0.0, 0.0, *max_font_size * LEVEL_X_GAP_MULTIPLIER)
             }
+            Self::Table => (0.0, 0.0, 0.0),
         }
     }
 
     fn matches(&self, other: &Self) -> bool {
+        if matches!((self, other), (Self::Table, Self::Table)) {
+            return true;
+        }
         let check_bbox = match (self, other) {
             (
                 Self::List {
@@ -906,43 +921,61 @@ impl LevelInfo {
     }
 }
 
+struct LevelTracker {
+    doc_title_set: bool,
+    list_levels: HashMap<NodeId, usize>,
+    table_levels: HashMap<NodeId, usize>,
+}
+
 pub fn detect_levels(pages: &mut [Vec<LayoutNode>]) {
-    let mut doc_title_set = false;
+    let mut tracker = LevelTracker {
+        doc_title_set: false,
+        list_levels: HashMap::new(),
+        table_levels: HashMap::new(),
+    };
     let mut stack = Vec::new();
-    let mut list_levels: HashMap<NodeId, usize> = HashMap::new();
     for page in pages.iter_mut() {
-        assign_levels_in_slice(page, &mut stack, &mut doc_title_set, &mut list_levels);
+        assign_levels_in_slice(page, &mut stack, &mut tracker);
     }
 }
 
 fn assign_levels_in_slice(
     nodes: &mut [LayoutNode],
     stack: &mut Vec<LevelInfo>,
-    doc_title_set: &mut bool,
-    list_levels: &mut HashMap<NodeId, usize>,
+    tracker: &mut LevelTracker,
 ) {
     let base_depth = stack.len();
     for node in nodes.iter_mut() {
         if let LayoutNode::Heading(heading) = node {
-            if heading.level.value() == 1 && !*doc_title_set {
+            if heading.level.value() == 1 && !tracker.doc_title_set {
                 heading.semantic_level = Some(SemanticLevel::DocTitle);
-                *doc_title_set = true;
+                tracker.doc_title_set = true;
             } else {
                 heading.semantic_level = Some(SemanticLevel::Subtitle);
             }
             continue;
         }
+        if let LayoutNode::Table(table) = node {
+            for cell in &mut table.cells {
+                let mut cell_stack = Vec::new();
+                assign_levels_in_slice(&mut cell.contents, &mut cell_stack, tracker);
+            }
+        }
         let (preset_index, level_info) = match node {
             LayoutNode::List(list) => {
                 let prev = list
                     .previous_list_id
-                    .and_then(|id| list_levels.get(&id).copied())
+                    .and_then(|id| tracker.list_levels.get(&id).copied())
                     .and_then(|depth| depth.checked_sub(1));
-                let info = if prev.is_none() {
-                    LevelInfo::from_list(list)
-                } else {
-                    None
-                };
+                let info = prev.is_none().then(|| LevelInfo::from_list(list)).flatten();
+                (prev, info)
+            }
+            LayoutNode::Table(table) => {
+                let prev = table
+                    .previous_table_id
+                    .and_then(|id| tracker.table_levels.get(&id).copied())
+                    .and_then(|depth| depth.checked_sub(1));
+                let info = (prev.is_none() && !table.is_text_block()).then_some(LevelInfo::Table);
                 (prev, info)
             }
             LayoutNode::Paragraph(para) => (None, LevelInfo::from_paragraph(para)),
@@ -955,10 +988,16 @@ fn assign_levels_in_slice(
             LayoutNode::List(list) => {
                 list.level = Some(SemanticLevel::Depth(depth));
                 if let Some(id) = list.id {
-                    list_levels.insert(id, depth);
+                    tracker.list_levels.insert(id, depth);
                 }
                 for item in &mut list.items {
-                    assign_levels_in_slice(&mut item.contents, stack, doc_title_set, list_levels);
+                    assign_levels_in_slice(&mut item.contents, stack, tracker);
+                }
+            }
+            LayoutNode::Table(table) => {
+                table.level = Some(SemanticLevel::Depth(depth));
+                if let Some(id) = table.id {
+                    tracker.table_levels.insert(id, depth);
                 }
             }
             LayoutNode::Paragraph(para) => {

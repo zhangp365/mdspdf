@@ -1,0 +1,1558 @@
+use super::{TableBordersCollection, find_table_cells_for_bbox};
+use crate::layout::{heading, line, list, paragraph};
+use crate::model::{
+    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LinkAnnot, NodeId,
+    PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TableRow, TextLine, VectorLine,
+    is_pdf_whitespace,
+};
+use std::collections::HashMap;
+
+const LINE_ART_PERCENT: f32 = 0.9;
+const MAX_NESTED_TABLE_DEPTH: usize = 10;
+const NEIGHBOUR_TABLE_WIDTH_EPS: f32 = 2.0;
+const NEIGHBOUR_TABLE_COL_X_EPS: f32 = 3.0;
+const DOUBLE_RULE_Y_TOL: f32 = 2.5;
+const HEADER_SHADE_MIN_COVERAGE: f32 = 0.5;
+const MAX_HEADER_ROWS_SCAN: usize = 3;
+
+const MAX_UNDERSEGMENTED_ROWS: usize = 2;
+const MIN_UNDERSEGMENTED_COLUMNS: usize = 3;
+const MIN_UNDERSEGMENTED_TEXT_LINES: usize = 8;
+const MIN_ROW_BAND_MISMATCH: usize = 2;
+const OVERSIZED_CELL_LINE_COUNT: usize = 4;
+const MIN_ROW_BAND_EPSILON: f32 = 3.0;
+const ROW_BAND_EPSILON_RATIO: f32 = 0.6;
+const ROW_BAND_ASSIGNMENT_EPSILON: f32 = 6.0;
+const ROW_ORDER_EPSILON: f32 = 1.5;
+
+#[derive(Clone, Debug)]
+pub enum TableInputItem {
+    Span(StyledSpan),
+    TextLine(TextLine),
+    Image(ImageNode),
+    LineArt(BBox),
+    Line(VectorLine),
+}
+
+impl TableInputItem {
+    pub fn bbox(&self) -> BBox {
+        match self {
+            Self::Span(span) => span.bbox,
+            Self::TextLine(line) => line.bbox,
+            Self::Image(img) => img.image.bbox,
+            Self::LineArt(bbox) => *bbox,
+            Self::Line(vl) => vl.bbox(),
+        }
+    }
+
+    pub fn is_meaningful(&self) -> bool {
+        match self {
+            Self::Span(span) => !span.is_empty() && !span.is_whitespace_only(),
+            Self::TextLine(line) => !line.is_empty() && !line.is_whitespace_only(),
+            Self::Image(_) => true,
+            Self::LineArt(_) | Self::Line(_) => false,
+        }
+    }
+
+    fn is_text(&self) -> bool {
+        matches!(self, Self::Span(_) | Self::TextLine(_))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TableProcessContext<'a> {
+    pub page: PageIndex,
+    pub rects: &'a [FilledRect],
+    pub links: &'a [LinkAnnot],
+    pub config: &'a LayoutConfig,
+    pub demote_one_cell: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableProcessOutput {
+    pub emitted_nodes: Vec<LayoutNode>,
+    pub remaining_items: Vec<TableInputItem>,
+    pub consumed_line_indices: Vec<usize>,
+}
+
+pub fn process_table_borders(
+    items: Vec<TableInputItem>,
+    collection: &mut TableBordersCollection,
+    ctx: &TableProcessContext<'_>,
+) -> TableProcessOutput {
+    process_table_borders_with_depth(items, collection, ctx, 0)
+}
+
+fn process_table_borders_with_depth(
+    items: Vec<TableInputItem>,
+    collection: &mut TableBordersCollection,
+    ctx: &TableProcessContext<'_>,
+    depth: usize,
+) -> TableProcessOutput {
+    if collection.is_empty() || depth >= MAX_NESTED_TABLE_DEPTH {
+        return TableProcessOutput {
+            emitted_nodes: Vec::new(),
+            remaining_items: items,
+            consumed_line_indices: Vec::new(),
+        };
+    }
+    let table_count = collection.len();
+    let mut touched_order: Vec<usize> = Vec::new();
+    let mut touched_flags = vec![false; table_count];
+    let mut cell_buckets: Vec<Vec<Vec<TableInputItem>>> = collection
+        .entries()
+        .iter()
+        .map(|entry| vec![Vec::new(); entry.table.cells.len()])
+        .collect();
+    let mut table_raw_items: Vec<Vec<TableInputItem>> = vec![Vec::new(); table_count];
+    let mut remaining_items = Vec::with_capacity(items.len());
+
+    for item in items {
+        dispatch_item_to_tables(
+            item,
+            collection,
+            &mut touched_flags,
+            &mut touched_order,
+            &mut cell_buckets,
+            &mut table_raw_items,
+            &mut remaining_items,
+        );
+    }
+    if touched_order.is_empty() {
+        return TableProcessOutput {
+            emitted_nodes: Vec::new(),
+            remaining_items,
+            consumed_line_indices: Vec::new(),
+        };
+    }
+    let extracted = extract_touched_entries(collection, &touched_order, cell_buckets, table_raw_items);
+    let mut emitted_nodes = Vec::with_capacity(extracted.len());
+    let mut consumed_line_indices = Vec::new();
+    for entry in extracted {
+        consumed_line_indices.extend(entry.used_line_indices);
+        let finalized = finalize_single_table(
+            entry.table,
+            &entry.double_rule_ys,
+            entry.buckets,
+            &entry.raw_items,
+            collection,
+            ctx,
+            depth,
+            &mut consumed_line_indices,
+        );
+        emit_or_demote_table(finalized, ctx.demote_one_cell, &mut emitted_nodes);
+    }
+    TableProcessOutput {
+        emitted_nodes,
+        remaining_items,
+        consumed_line_indices,
+    }
+}
+
+fn dispatch_item_to_tables(
+    item: TableInputItem,
+    collection: &TableBordersCollection,
+    touched_flags: &mut [bool],
+    touched_order: &mut Vec<usize>,
+    cell_buckets: &mut [Vec<Vec<TableInputItem>>],
+    table_raw_items: &mut [Vec<TableInputItem>],
+    remaining_items: &mut Vec<TableInputItem>,
+) {
+    let bbox = item.bbox();
+    let Some(t_idx) = collection.find_table_index(bbox) else {
+        remaining_items.push(item);
+        return;
+    };
+    let table = &collection.entries()[t_idx].table;
+    if matches!(item, TableInputItem::Line(_)) {
+        if !table.is_one_cell_table() {
+            mark_table_touched(t_idx, touched_flags, touched_order);
+        }
+        return;
+    }
+    if let TableInputItem::LineArt(art_box) = &item
+        && art_box.is_close_to(table.bbox, 1e-4)
+    {
+        mark_table_touched(t_idx, touched_flags, touched_order);
+        return;
+    }
+    let cell_ids = resolve_target_cells(table, bbox);
+    if cell_ids.is_empty() {
+        if matches!(item, TableInputItem::LineArt(_)) {
+            mark_table_touched(t_idx, touched_flags, touched_order);
+        } else {
+            remaining_items.push(item);
+        }
+        return;
+    }
+    mark_table_touched(t_idx, touched_flags, touched_order);
+    table_raw_items[t_idx].push(item.clone());
+    assign_item_to_cells(
+        item,
+        table,
+        &cell_ids,
+        &mut cell_buckets[t_idx],
+        remaining_items,
+    );
+}
+
+fn mark_table_touched(t_idx: usize, flags: &mut [bool], order: &mut Vec<usize>) {
+    if !flags[t_idx] {
+        flags[t_idx] = true;
+        order.push(t_idx);
+    }
+}
+
+fn resolve_target_cells(table: &Table, bbox: BBox) -> Vec<CellId> {
+    let cells = find_table_cells_for_bbox(table, bbox);
+    if !cells.is_empty() {
+        return cells;
+    }
+    if let Some((idx, _)) = table
+        .cells
+        .iter()
+        .enumerate()
+        .find(|(_, cell)| cell.bbox.contains_center_of(bbox))
+    {
+        return vec![CellId::new(idx)];
+    }
+    Vec::new()
+}
+
+fn assign_item_to_cells(
+    item: TableInputItem,
+    table: &Table,
+    cell_ids: &[CellId],
+    buckets: &mut [Vec<TableInputItem>],
+    remaining_items: &mut Vec<TableInputItem>,
+) {
+    match item {
+        TableInputItem::Span(span) => {
+            let before = span.slice_before_x(table.bbox.left.0);
+            let after = span.slice_after_x(table.bbox.right.0);
+            if cell_ids.len() > 1 {
+                for &cid in cell_ids {
+                    let cell_box = table.cells[cid.index()].bbox;
+                    if let Some(part) = span.slice_x_range(cell_box.left.0, cell_box.right.0, true)
+                        && !part.is_empty()
+                    {
+                        buckets[cid.index()].push(TableInputItem::Span(part));
+                    }
+                }
+            } else {
+                let cid = cell_ids[0];
+                let clipped = if before.is_some() || after.is_some() {
+                    let cell_box = table.cells[cid.index()].bbox;
+                    span.slice_x_range(cell_box.left.0, cell_box.right.0, true)
+                        .unwrap_or(span)
+                } else {
+                    span
+                };
+                buckets[cid.index()].push(TableInputItem::Span(clipped));
+            }
+            if let Some(part) = before
+                && !part.is_empty()
+                && !part.is_whitespace_only()
+            {
+                remaining_items.push(TableInputItem::Span(part));
+            }
+            if let Some(part) = after
+                && !part.is_empty()
+                && !part.is_whitespace_only()
+            {
+                remaining_items.push(TableInputItem::Span(part));
+            }
+        }
+        TableInputItem::LineArt(art_box) => {
+            let cid = cell_ids[0];
+            if table.cells[cid.index()].bbox.intersection_percent(art_box) <= LINE_ART_PERCENT {
+                buckets[cid.index()].push(TableInputItem::LineArt(art_box));
+            }
+        }
+        other => {
+            buckets[cell_ids[0].index()].push(other);
+        }
+    }
+}
+
+struct ExtractedTableData {
+    table: Table,
+    double_rule_ys: Vec<f32>,
+    used_line_indices: Vec<usize>,
+    buckets: Vec<Vec<TableInputItem>>,
+    raw_items: Vec<TableInputItem>,
+}
+
+fn extract_touched_entries(
+    collection: &mut TableBordersCollection,
+    touched_order: &[usize],
+    cell_buckets: Vec<Vec<Vec<TableInputItem>>>,
+    table_raw_items: Vec<Vec<TableInputItem>>,
+) -> Vec<ExtractedTableData> {
+    let mut bucket_slots: Vec<Option<Vec<Vec<TableInputItem>>>> =
+        cell_buckets.into_iter().map(Some).collect();
+    let mut raw_slots: Vec<Option<Vec<TableInputItem>>> =
+        table_raw_items.into_iter().map(Some).collect();
+    let mut sorted_desc = touched_order.to_vec();
+    sorted_desc.sort_unstable_by(|a, b| b.cmp(a));
+    let mut removed_by_idx: HashMap<usize, super::TableBorderEntry> =
+        HashMap::with_capacity(sorted_desc.len());
+    for idx in sorted_desc {
+        let entry = collection.remove(idx);
+        removed_by_idx.insert(idx, entry);
+    }
+    let mut ordered = Vec::with_capacity(touched_order.len());
+    for &idx in touched_order {
+        if let Some(entry) = removed_by_idx.remove(&idx) {
+            let buckets = bucket_slots[idx].take().unwrap_or_default();
+            let raw_items = raw_slots[idx].take().unwrap_or_default();
+            ordered.push(ExtractedTableData {
+                table: entry.table,
+                double_rule_ys: entry.double_rule_ys,
+                used_line_indices: entry.used_line_indices,
+                buckets,
+                raw_items,
+            });
+        }
+    }
+    ordered
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_single_table(
+    mut table: Table,
+    double_rule_ys: &[f32],
+    buckets: Vec<Vec<TableInputItem>>,
+    raw_items: &[TableInputItem],
+    collection: &mut TableBordersCollection,
+    ctx: &TableProcessContext<'_>,
+    depth: usize,
+    consumed_line_indices: &mut Vec<usize>,
+) -> Table {
+    let (normalized, cell_items) =
+        normalize_table_structure_with_buckets(raw_items, table, buckets, ctx.config);
+    table = normalized;
+    for (cell_idx, items) in cell_items.into_iter().enumerate() {
+        if let Some(cell) = table.cells.get_mut(cell_idx) {
+            cell.contents = process_table_cell_content(
+                items,
+                collection,
+                ctx,
+                depth + 1,
+                consumed_line_indices,
+            );
+        }
+    }
+    if table.is_one_cell_table() && table.cell_at(0, 0).is_some_and(|c| !c.contents.is_empty()) {
+        table.is_text_block = true;
+    } else {
+        detect_header_rows(&mut table, double_rule_ys, ctx.rects);
+    }
+    table
+}
+
+fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<LayoutNode>) {
+    if demote_one_cell && table.is_one_cell_table() {
+        if let Some(cell) = table.cells.into_iter().next() {
+            out.extend(cell.contents);
+        }
+        return;
+    }
+    out.push(LayoutNode::Table(table));
+}
+
+fn process_table_cell_content(
+    items: Vec<TableInputItem>,
+    collection: &mut TableBordersCollection,
+    ctx: &TableProcessContext<'_>,
+    depth: usize,
+    consumed_line_indices: &mut Vec<usize>,
+) -> Vec<LayoutNode> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let nested = process_table_borders_with_depth(items, collection, ctx, depth);
+    consumed_line_indices.extend(nested.consumed_line_indices);
+    let mut nodes = build_cell_initial_nodes(nested.remaining_items, nested.emitted_nodes, ctx);
+    let mut single_page = vec![nodes];
+    list::process_lists(&mut single_page, true);
+    nodes = single_page.pop().unwrap_or_default();
+    nodes = paragraph::process_paragraphs(nodes);
+    nodes = list::process_lists_from_text_nodes(nodes);
+    heading::process_headings(&mut nodes, true);
+    nodes
+}
+
+fn build_cell_initial_nodes(
+    remaining: Vec<TableInputItem>,
+    nested_nodes: Vec<LayoutNode>,
+    ctx: &TableProcessContext<'_>,
+) -> Vec<LayoutNode> {
+    let mut spans = Vec::new();
+    let mut prebuilt_lines = Vec::new();
+    let mut images = Vec::new();
+    let mut line_arts = Vec::new();
+    for item in remaining {
+        match item {
+            TableInputItem::Span(s) => spans.push(s),
+            TableInputItem::TextLine(l) => prebuilt_lines.push(l),
+            TableInputItem::Image(img) => images.push(img),
+            TableInputItem::LineArt(b) => line_arts.push(b),
+            TableInputItem::Line(_) => {}
+        }
+    }
+    let mut lines = if spans.is_empty() {
+        prebuilt_lines
+    } else {
+        let mut built = line::process_text_lines(ctx.page, spans, &line_arts, &[], ctx.config);
+        built.extend(prebuilt_lines);
+        built
+    };
+    if ctx.config.include_links && !ctx.links.is_empty() {
+        line::bind_uri_links(&mut lines, ctx.links);
+    }
+    let mut nodes: Vec<LayoutNode> = lines.into_iter().map(LayoutNode::TextLine).collect();
+    for img in images {
+        insert_by_vertical_center(&mut nodes, LayoutNode::Image(img));
+    }
+    for nested in nested_nodes {
+        insert_by_vertical_center(&mut nodes, nested);
+    }
+    nodes
+}
+
+pub(crate) fn insert_by_vertical_center(nodes: &mut Vec<LayoutNode>, item: LayoutNode) {
+    let mid = item.bbox().center().1.0;
+    let pos = nodes
+        .iter()
+        .position(|existing| existing.bbox().center().1.0 < mid)
+        .unwrap_or(nodes.len());
+    nodes.insert(pos, item);
+}
+
+pub fn normalize_table_structure(
+    raw_page_items: &[TableInputItem],
+    table: Table,
+    config: &LayoutConfig,
+) -> Table {
+    let orig_rows = table.row_count();
+    let page = table.page;
+    let buckets = table
+        .cells
+        .iter()
+        .map(|cell| {
+            cell.contents
+                .iter()
+                .filter_map(layout_node_to_input_item)
+                .collect()
+        })
+        .collect();
+    let (mut rebuilt, rebuilt_buckets) =
+        normalize_table_structure_with_buckets(raw_page_items, table, buckets, config);
+    if rebuilt.row_count() != orig_rows {
+        let mut empty_col = TableBordersCollection::new();
+        let mut consumed = Vec::new();
+        let ctx = TableProcessContext {
+            page,
+            rects: &[],
+            links: &[],
+            config,
+            demote_one_cell: false,
+        };
+        for (idx, items) in rebuilt_buckets.into_iter().enumerate() {
+            if let Some(cell) = rebuilt.cells.get_mut(idx) {
+                cell.contents =
+                    process_table_cell_content(items, &mut empty_col, &ctx, 1, &mut consumed);
+            }
+        }
+    }
+    rebuilt
+}
+
+fn layout_node_to_input_item(node: &LayoutNode) -> Option<TableInputItem> {
+    match node {
+        LayoutNode::TextLine(line) => Some(TableInputItem::TextLine(line.clone())),
+        LayoutNode::Image(img) => Some(TableInputItem::Image(img.clone())),
+        LayoutNode::Paragraph(para) => para
+            .first_line()
+            .cloned()
+            .map(TableInputItem::TextLine),
+        _ => None,
+    }
+}
+
+fn normalize_table_structure_with_buckets(
+    raw_items: &[TableInputItem],
+    table: Table,
+    orig_buckets: Vec<Vec<TableInputItem>>,
+    config: &LayoutConfig,
+) -> (Table, Vec<Vec<TableInputItem>>) {
+    if raw_items.is_empty()
+        || table.is_text_block()
+        || table.is_one_cell_table()
+        || table.row_count() > MAX_UNDERSEGMENTED_ROWS
+        || table.col_count() < MIN_UNDERSEGMENTED_COLUMNS
+    {
+        return (table, orig_buckets);
+    }
+    let snapshots = collect_column_snapshots(raw_items, &table, config);
+    let dense_cols = snapshots
+        .iter()
+        .filter(|snap| snap.meaningful_line_count >= MIN_UNDERSEGMENTED_TEXT_LINES)
+        .count();
+    if dense_cols < 2 {
+        return (table, orig_buckets);
+    }
+    let row_bands = collect_row_bands(&table, &snapshots);
+    if row_bands.len() < table.row_count() + MIN_ROW_BAND_MISMATCH {
+        return (table, orig_buckets);
+    }
+    let Some((rebuilt, rebuilt_buckets)) = rebuild_table_from_bands(&table, row_bands) else {
+        return (table, orig_buckets);
+    };
+    if !is_replacement_quality_better(&table, &orig_buckets, &rebuilt, &rebuilt_buckets, config) {
+        return (table, orig_buckets);
+    }
+    (rebuilt, rebuilt_buckets)
+}
+
+struct ColumnSnapshot {
+    contents: Vec<TableInputItem>,
+    text_lines: Vec<TextLine>,
+    meaningful_line_count: usize,
+}
+
+fn collect_column_snapshots(
+    raw_items: &[TableInputItem],
+    table: &Table,
+    config: &LayoutConfig,
+) -> Vec<ColumnSnapshot> {
+    let mut snapshots: Vec<ColumnSnapshot> = (0..table.col_count())
+        .map(|_| ColumnSnapshot {
+            contents: Vec::new(),
+            text_lines: Vec::new(),
+            meaningful_line_count: 0,
+        })
+        .collect();
+    for item in raw_items {
+        if !table.bbox.contains_center_of(item.bbox()) {
+            continue;
+        }
+        match item {
+            TableInputItem::Span(span) => {
+                for (col, snap) in snapshots.iter_mut().enumerate() {
+                    if let Some(part) =
+                        span.slice_x_range(table.col_left(col), table.col_right(col), true)
+                        && !part.is_empty()
+                        && !part.is_whitespace_only()
+                    {
+                        snap.contents.push(TableInputItem::Span(part));
+                    }
+                }
+            }
+            TableInputItem::TextLine(_) | TableInputItem::Image(_) => {
+                if let Some(col) = find_best_column(item.bbox(), table) {
+                    snapshots[col].contents.push(item.clone());
+                }
+            }
+            TableInputItem::Line(_) | TableInputItem::LineArt(_) => {}
+        }
+    }
+    for snap in &mut snapshots {
+        finalize_column_snapshot(snap, table.page, config);
+    }
+    snapshots
+}
+
+fn find_best_column(bbox: BBox, table: &Table) -> Option<usize> {
+    let cx = bbox.center().0.0;
+    for col in 0..table.col_count() {
+        if cx >= table.col_left(col) && cx <= table.col_right(col) {
+            return Some(col);
+        }
+    }
+    (0..table.col_count()).min_by(|&a, &b| {
+        let ca = 0.5 * (table.col_left(a) + table.col_right(a));
+        let cb = 0.5 * (table.col_left(b) + table.col_right(b));
+        (cx - ca).abs().total_cmp(&(cx - cb).abs())
+    })
+}
+
+fn finalize_column_snapshot(snap: &mut ColumnSnapshot, page: PageIndex, config: &LayoutConfig) {
+    sort_input_items(&mut snap.contents);
+    let mut spans = Vec::new();
+    let mut existing_lines = Vec::new();
+    for item in &snap.contents {
+        match item {
+            TableInputItem::Span(s) => spans.push(s.clone()),
+            TableInputItem::TextLine(l) => existing_lines.push(l.clone()),
+            _ => {}
+        }
+    }
+    let mut lines = line::process_text_lines(page, spans, &[], &[], config);
+    lines.extend(existing_lines);
+    for text_line in lines {
+        if !text_line.is_empty() && !text_line.is_whitespace_only() {
+            snap.text_lines.push(text_line);
+            snap.meaningful_line_count += 1;
+        }
+    }
+}
+
+struct RowBand {
+    contents_by_col: Vec<Vec<TableInputItem>>,
+    top_y: f32,
+    bottom_y: f32,
+    center_y: f32,
+    avg_height: f32,
+    count: usize,
+}
+
+impl RowBand {
+    fn new(col_count: usize) -> Self {
+        Self {
+            contents_by_col: vec![Vec::new(); col_count],
+            top_y: f32::NEG_INFINITY,
+            bottom_y: f32::INFINITY,
+            center_y: 0.0,
+            avg_height: 0.0,
+            count: 0,
+        }
+    }
+
+    fn update_bounds(&mut self, bbox: BBox) {
+        self.top_y = self.top_y.max(bbox.top.0);
+        self.bottom_y = self.bottom_y.min(bbox.bottom.0);
+        let c = self.count as f32;
+        self.center_y = (self.center_y * c + bbox.center().1.0) / (c + 1.0);
+        self.avg_height = (self.avg_height * c + bbox.height().0) / (c + 1.0);
+        self.count += 1;
+    }
+
+    fn has_vertical_overlap(&self, bbox: BBox) -> bool {
+        bbox.bottom.0 <= self.top_y + ROW_ORDER_EPSILON
+            && bbox.top.0 >= self.bottom_y - ROW_ORDER_EPSILON
+    }
+
+    fn is_empty(&self) -> bool {
+        self.contents_by_col.iter().all(Vec::is_empty)
+    }
+}
+
+fn collect_row_bands(table: &Table, snapshots: &[ColumnSnapshot]) -> Vec<RowBand> {
+    let mut lines: Vec<&TextLine> = snapshots
+        .iter()
+        .flat_map(|snap| snap.text_lines.iter())
+        .collect();
+    lines.sort_by(|a, b| {
+        b.bbox
+            .center()
+            .1
+            .0
+            .total_cmp(&a.bbox.center().1.0)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+    });
+    let mut bands: Vec<RowBand> = Vec::new();
+    for text_line in lines {
+        if let Some(band_idx) = find_matching_row_band(&bands, text_line.bbox) {
+            bands[band_idx].update_bounds(text_line.bbox);
+        } else {
+            let mut band = RowBand::new(table.col_count());
+            band.update_bounds(text_line.bbox);
+            bands.push(band);
+        }
+    }
+    for (col, snap) in snapshots.iter().enumerate() {
+        for item in &snap.contents {
+            if let Some(band_idx) = find_best_row_band(&bands, item.bbox()) {
+                bands[band_idx].contents_by_col[col].push(item.clone());
+                bands[band_idx].update_bounds(item.bbox());
+            }
+        }
+    }
+    bands.retain(|b| !b.is_empty());
+    bands.sort_by(|a, b| b.center_y.total_cmp(&a.center_y));
+    for band in &mut bands {
+        for col_items in &mut band.contents_by_col {
+            sort_input_items(col_items);
+        }
+    }
+    bands
+}
+
+fn find_matching_row_band(bands: &[RowBand], bbox: BBox) -> Option<usize> {
+    bands.iter().position(|band| {
+        let eps = MIN_ROW_BAND_EPSILON
+            .max(band.avg_height.min(bbox.height().0) * ROW_BAND_EPSILON_RATIO);
+        (band.center_y - bbox.center().1.0).abs() <= eps || band.has_vertical_overlap(bbox)
+    })
+}
+
+fn find_best_row_band(bands: &[RowBand], bbox: BBox) -> Option<usize> {
+    let overlapping = bands
+        .iter()
+        .enumerate()
+        .filter(|(_, band)| band.has_vertical_overlap(bbox))
+        .min_by(|(_, a), (_, b)| {
+            (a.center_y - bbox.center().1.0)
+                .abs()
+                .total_cmp(&(b.center_y - bbox.center().1.0).abs())
+        })
+        .map(|(idx, _)| idx);
+    if overlapping.is_some() {
+        return overlapping;
+    }
+    bands
+        .iter()
+        .enumerate()
+        .filter(|(_, band)| {
+            (band.center_y - bbox.center().1.0).abs()
+                <= ROW_BAND_ASSIGNMENT_EPSILON + band.avg_height
+        })
+        .min_by(|(_, a), (_, b)| {
+            (a.center_y - bbox.center().1.0)
+                .abs()
+                .total_cmp(&(b.center_y - bbox.center().1.0).abs())
+        })
+        .map(|(idx, _)| idx)
+}
+
+fn rebuild_table_from_bands(
+    original: &Table,
+    bands: Vec<RowBand>,
+) -> Option<(Table, Vec<Vec<TableInputItem>>)> {
+    let row_count = bands.len();
+    let col_count = original.col_count();
+    let mut cells = Vec::with_capacity(row_count * col_count);
+    let mut buckets = Vec::with_capacity(row_count * col_count);
+    let mut rows = Vec::with_capacity(row_count);
+    for (r, band) in bands.into_iter().enumerate() {
+        let mut cell_ids = Vec::with_capacity(col_count);
+        for (c, col_items) in band.contents_by_col.into_iter().enumerate() {
+            let cid = CellId::new(cells.len());
+            let mut cell = TableCell::new(
+                original.page,
+                r,
+                c,
+                1,
+                1,
+                BBox::new(
+                    original.col_left(c),
+                    band.bottom_y,
+                    original.col_right(c),
+                    band.top_y,
+                ),
+            );
+            cell.kind = if r == 0 {
+                TableCellKind::Header
+            } else {
+                TableCellKind::Data
+            };
+            cells.push(cell);
+            buckets.push(col_items);
+            cell_ids.push(cid);
+        }
+        rows.push(TableRow {
+            id: None,
+            row_index: r,
+            bbox: BBox::new(
+                original.bbox.left.0,
+                band.bottom_y,
+                original.bbox.right.0,
+                band.top_y,
+            ),
+            cell_ids,
+            is_header_row: r == 0,
+        });
+    }
+    let mut rebuilt = Table {
+        id: original.id,
+        page: original.page,
+        end_page: original.end_page,
+        bbox: original.bbox,
+        col_count,
+        x_coords: Vec::new(),
+        x_widths: Vec::new(),
+        y_coords: Vec::new(),
+        y_widths: Vec::new(),
+        rows,
+        cells,
+        is_borderless: original.is_borderless,
+        is_text_block: false,
+        level: original.level,
+        previous_table_id: original.previous_table_id,
+        next_table_id: original.next_table_id,
+    };
+    rebuilt.recalculate_coords_from_cells();
+    Some((rebuilt, buckets))
+}
+
+fn is_replacement_quality_better(
+    original: &Table,
+    orig_buckets: &[Vec<TableInputItem>],
+    rebuilt: &Table,
+    rebuilt_buckets: &[Vec<TableInputItem>],
+    config: &LayoutConfig,
+) -> bool {
+    if count_non_empty_rows(rebuilt, rebuilt_buckets)
+        <= count_non_empty_rows(original, orig_buckets)
+    {
+        return false;
+    }
+    if count_non_empty_cols(rebuilt, rebuilt_buckets)
+        < count_non_empty_cols(original, orig_buckets)
+    {
+        return false;
+    }
+    if !has_monotonic_row_order(rebuilt) {
+        return false;
+    }
+    let (orig_oversized, orig_max) = collect_line_stats(original, orig_buckets, config);
+    let (new_oversized, new_max) = collect_line_stats(rebuilt, rebuilt_buckets, config);
+    new_oversized < orig_oversized || new_max < orig_max
+}
+
+fn count_non_empty_rows(table: &Table, buckets: &[Vec<TableInputItem>]) -> usize {
+    table
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|&(r, row)| {
+            row.cell_ids.iter().enumerate().any(|(c, &cid)| {
+                table.cells[cid.index()].row == r
+                    && table.cells[cid.index()].col == c
+                    && buckets
+                        .get(cid.index())
+                        .is_some_and(|items| items.iter().any(TableInputItem::is_meaningful))
+            })
+        })
+        .count()
+}
+
+fn count_non_empty_cols(table: &Table, buckets: &[Vec<TableInputItem>]) -> usize {
+    (0..table.col_count())
+        .filter(|&c| {
+            table.rows.iter().enumerate().any(|(r, row)| {
+                let cid = row.cell_ids[c];
+                table.cells[cid.index()].row == r
+                    && table.cells[cid.index()].col == c
+                    && buckets
+                        .get(cid.index())
+                        .is_some_and(|items| items.iter().any(TableInputItem::is_meaningful))
+            })
+        })
+        .count()
+}
+
+fn has_monotonic_row_order(table: &Table) -> bool {
+    let mut prev_center = f32::INFINITY;
+    let mut prev_bottom = f32::INFINITY;
+    for row in &table.rows {
+        let cur_center = row.bbox.center().1.0;
+        if cur_center >= prev_center || row.bbox.top.0 > prev_bottom + ROW_ORDER_EPSILON {
+            return false;
+        }
+        prev_center = cur_center;
+        prev_bottom = row.bbox.bottom.0;
+    }
+    true
+}
+
+fn collect_line_stats(
+    table: &Table,
+    buckets: &[Vec<TableInputItem>],
+    config: &LayoutConfig,
+) -> (usize, usize) {
+    let mut oversized = 0usize;
+    let mut max_lines = 0usize;
+    for items in buckets {
+        let count = count_meaningful_lines(table.page, items, config);
+        if count >= OVERSIZED_CELL_LINE_COUNT {
+            oversized += 1;
+        }
+        max_lines = max_lines.max(count);
+    }
+    (oversized, max_lines)
+}
+
+fn count_meaningful_lines(
+    page: PageIndex,
+    items: &[TableInputItem],
+    config: &LayoutConfig,
+) -> usize {
+    let mut ordered: Vec<TableInputItem> = items
+        .iter()
+        .filter(|item| item.is_text())
+        .cloned()
+        .collect();
+    if ordered.is_empty() {
+        return 0;
+    }
+    sort_input_items(&mut ordered);
+    let mut spans = Vec::new();
+    let mut extra_lines = 0usize;
+    for item in ordered {
+        match item {
+            TableInputItem::Span(s) => spans.push(s),
+            TableInputItem::TextLine(l) if !l.is_empty() && !l.is_whitespace_only() => {
+                extra_lines += 1;
+            }
+            _ => {}
+        }
+    }
+    let built = line::process_text_lines(page, spans, &[], &[], config);
+    built
+        .iter()
+        .filter(|l| !l.is_empty() && !l.is_whitespace_only())
+        .count()
+        + extra_lines
+}
+
+fn sort_input_items(items: &mut [TableInputItem]) {
+    items.sort_by(|a, b| {
+        b.bbox()
+            .center()
+            .1
+            .0
+            .total_cmp(&a.bbox().center().1.0)
+            .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0))
+    });
+}
+
+pub fn detect_header_rows(
+    table: &mut Table,
+    double_rule_ys: &[f32],
+    rects: &[FilledRect],
+) {
+    let row_count = table.row_count();
+    if row_count == 0 {
+        return;
+    }
+    if row_count == 1 {
+        apply_header_range(table, 1);
+        return;
+    }
+    let max_scan = MAX_HEADER_ROWS_SCAN.min(row_count - 1);
+    let mut header_end = 1usize;
+
+    if let Some(by_rule) = header_rows_from_double_rules(table, double_rule_ys, max_scan) {
+        header_end = header_end.max(by_rule);
+    }
+    header_end = expand_header_for_spans(table, header_end, max_scan);
+    if let Some(by_shade) = header_rows_from_shading(table, rects, max_scan) {
+        header_end = header_end.max(by_shade);
+    }
+    if let Some(by_bold) = header_rows_from_bold(table, max_scan) {
+        header_end = header_end.max(by_bold);
+    }
+    header_end = close_spanning_header_boundary(table, header_end);
+    if header_end >= row_count {
+        header_end = 1;
+    }
+    apply_header_range(table, header_end);
+}
+
+fn header_rows_from_double_rules(
+    table: &Table,
+    double_rule_ys: &[f32],
+    max_scan: usize,
+) -> Option<usize> {
+    let mut found = None;
+    for &dy in double_rule_ys {
+        for r in 1..=max_scan {
+            if let Some(&y_coord) = table.y_coords.get(r)
+                && (y_coord - dy).abs() <= DOUBLE_RULE_Y_TOL
+            {
+                found = Some(found.map_or(r, |prev: usize| prev.max(r)));
+            }
+        }
+    }
+    found
+}
+
+fn expand_header_for_spans(table: &Table, mut header_end: usize, max_scan: usize) -> usize {
+    header_end = close_spanning_header_boundary(table, header_end);
+    let row0_has_group_colspan = table
+        .cells
+        .iter()
+        .any(|cell| cell.row == 0 && cell.col_span > 1 && cell.col_span < table.col_count);
+    let row0_is_banner_span = table
+        .cells
+        .iter()
+        .any(|cell| cell.row == 0 && cell.col_span == table.col_count);
+    if (row0_has_group_colspan || row0_is_banner_span)
+        && header_end < 2
+        && max_scan >= 2
+        && row_looks_like_subheader(table, 1)
+    {
+        header_end = 2;
+        header_end = close_spanning_header_boundary(table, header_end);
+    }
+    header_end
+}
+
+fn close_spanning_header_boundary(table: &Table, mut header_end: usize) -> usize {
+    loop {
+        let mut next_end = header_end;
+        for cell in &table.cells {
+            if cell.row < header_end && cell.row + cell.row_span > next_end {
+                next_end = cell.row + cell.row_span;
+            }
+        }
+        if next_end == header_end || next_end >= table.row_count() {
+            return next_end;
+        }
+        header_end = next_end;
+    }
+}
+
+fn row_looks_like_subheader(table: &Table, row_idx: usize) -> bool {
+    let mut non_empty = 0usize;
+    let mut numeric = 0usize;
+    for cell in &table.cells {
+        if cell.row != row_idx {
+            continue;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty += 1;
+        if is_numeric_value(trimmed) {
+            numeric += 1;
+        }
+    }
+    non_empty > 0 && numeric * 2 < non_empty
+}
+
+fn is_numeric_value(text: &str) -> bool {
+    let mut has_digit = false;
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch) {
+            has_digit = true;
+        } else if !matches!(ch, '.' | ',' | '-' | '+' | '%' | '¥' | '$' | '€' | ' ' | '(' | ')') {
+            return false;
+        }
+    }
+    has_digit
+}
+
+fn header_rows_from_shading(
+    table: &Table,
+    rects: &[FilledRect],
+    max_scan: usize,
+) -> Option<usize> {
+    if rects.is_empty() {
+        return None;
+    }
+    let sample_rows = table.row_count().min(5);
+    let colors: Vec<Option<Rgba>> = (0..sample_rows)
+        .map(|r| dominant_row_fill_color(table.rows[r].bbox, rects))
+        .collect();
+    let header_color = colors[0]?;
+    if colors.len() >= 3 && colors[1] != Some(header_color) && colors[2] == Some(header_color) {
+        return None;
+    }
+    let mut count = 1usize;
+    while count < max_scan && colors.get(count) == Some(&Some(header_color)) {
+        count += 1;
+    }
+    let body_differs = (count..colors.len()).any(|r| colors[r] != Some(header_color));
+    body_differs.then_some(count)
+}
+
+fn dominant_row_fill_color(row_bbox: BBox, rects: &[FilledRect]) -> Option<Rgba> {
+    let row_area = row_bbox.area();
+    if row_area <= 0.0 {
+        return None;
+    }
+    let mut best: Option<(Rgba, f32)> = None;
+    for rect in rects {
+        if rect.color_uncertain || rect.fill_color.is_transparent() || is_near_white(rect.fill_color)
+        {
+            continue;
+        }
+        let cov = row_bbox.overlap_area(rect.bbox) / row_area;
+        if cov >= HEADER_SHADE_MIN_COVERAGE && best.is_none_or(|(_, b)| cov > b) {
+            best = Some((rect.fill_color, cov));
+        }
+    }
+    best.map(|(color, _)| color)
+}
+
+fn is_near_white(color: Rgba) -> bool {
+    color.r >= 248 && color.g >= 248 && color.b >= 248
+}
+
+fn header_rows_from_bold(table: &Table, max_scan: usize) -> Option<usize> {
+    let flags: Vec<bool> = (0..table.row_count())
+        .map(|r| row_is_predominantly_bold(table, r))
+        .collect();
+    if !flags[0] {
+        return None;
+    }
+    let mut count = 1usize;
+    while count < max_scan && flags[count] {
+        count += 1;
+    }
+    let body_non_bold = flags[count..].iter().filter(|&&b| !b).count();
+    let body_len = flags.len() - count;
+    (body_len > 0 && body_non_bold * 2 >= body_len).then_some(count)
+}
+
+fn row_is_predominantly_bold(table: &Table, row_idx: usize) -> bool {
+    let mut bold_chars = 0usize;
+    let mut total_chars = 0usize;
+    for cell in &table.cells {
+        if cell.row == row_idx {
+            count_bold_chars_in_nodes(&cell.contents, &mut bold_chars, &mut total_chars);
+        }
+    }
+    total_chars > 0 && bold_chars * 10 >= total_chars * 7
+}
+
+fn count_bold_chars_in_nodes(nodes: &[LayoutNode], bold: &mut usize, total: &mut usize) {
+    for node in nodes {
+        match node {
+            LayoutNode::TextLine(line) => count_bold_in_line(line, bold, total),
+            LayoutNode::Paragraph(para) => {
+                for line in &para.lines {
+                    count_bold_in_line(line, bold, total);
+                }
+            }
+            LayoutNode::Heading(h) => {
+                for line in &h.paragraph.lines {
+                    count_bold_in_line(line, bold, total);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn count_bold_in_line(line: &TextLine, bold: &mut usize, total: &mut usize) {
+    for span in &line.spans {
+        let count = span.text.chars().filter(|&c| !is_pdf_whitespace(c)).count();
+        *total += count;
+        if span.is_bold || span.font_weight >= 600.0 {
+            *bold += count;
+        }
+    }
+}
+
+fn apply_header_range(table: &mut Table, header_end: usize) {
+    for (r, row) in table.rows.iter_mut().enumerate() {
+        row.is_header_row = r < header_end;
+    }
+    for cell in &mut table.cells {
+        cell.kind = if cell.row < header_end {
+            TableCellKind::Header
+        } else {
+            TableCellKind::Data
+        };
+    }
+}
+
+pub fn detect_special_tables(
+    nodes: Vec<LayoutNode>,
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
+    let mut result = Vec::with_capacity(nodes.len());
+    let mut run: Vec<TextLine> = Vec::new();
+    for node in nodes {
+        match node {
+            LayoutNode::TextLine(line) if matches_korean_special_table_line(&line) => {
+                run.push(line);
+            }
+            other => {
+                if !run.is_empty() {
+                    let lines = std::mem::take(&mut run);
+                    if let Some(table) = build_korean_special_table(lines, config) {
+                        result.push(LayoutNode::Table(table));
+                    }
+                }
+                result.push(other);
+            }
+        }
+    }
+    if !run.is_empty()
+        && let Some(table) = build_korean_special_table(run, config)
+    {
+        result.push(LayoutNode::Table(table));
+    }
+    result
+}
+
+fn matches_korean_special_table_line(line: &TextLine) -> bool {
+    let text = line.text();
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix('(').unwrap_or(trimmed);
+    rest.starts_with("수신") || rest.starts_with("경유") || rest.starts_with("제목")
+}
+
+fn build_korean_special_table(lines: Vec<TextLine>, config: &LayoutConfig) -> Option<Table> {
+    let page = lines.first()?.page;
+    let row_count = lines.len();
+    let mut cells = Vec::new();
+    let mut empty_col = TableBordersCollection::new();
+    let mut consumed = Vec::new();
+    let ctx = TableProcessContext {
+        page,
+        rects: &[],
+        links: &[],
+        config,
+        demote_one_cell: false,
+    };
+    for (r, line) in lines.into_iter().enumerate() {
+        let text = line.text();
+        if let Some(colon_pos) = text.find(':') {
+            let char_colon = text[..colon_pos].chars().count();
+            let total_chars = text.chars().count();
+            let left_line =
+                slice_text_line_chars(&line, 0, char_colon).unwrap_or_else(|| line.clone());
+            let right_line = slice_text_line_chars(&line, char_colon + 1, total_chars)
+                .unwrap_or_else(|| line.clone());
+            let mut c0 = TableCell::new(page, r, 0, 1, 1, left_line.bbox);
+            c0.contents = process_table_cell_content(
+                vec![TableInputItem::TextLine(left_line)],
+                &mut empty_col,
+                &ctx,
+                1,
+                &mut consumed,
+            );
+            let mut c1 = TableCell::new(page, r, 1, 1, 1, right_line.bbox);
+            c1.contents = process_table_cell_content(
+                vec![TableInputItem::TextLine(right_line)],
+                &mut empty_col,
+                &ctx,
+                1,
+                &mut consumed,
+            );
+            cells.push(c0);
+            cells.push(c1);
+        } else {
+            let mut merged = TableCell::new(page, r, 0, 1, 2, line.bbox);
+            merged.contents = process_table_cell_content(
+                vec![TableInputItem::TextLine(line)],
+                &mut empty_col,
+                &ctx,
+                1,
+                &mut consumed,
+            );
+            cells.push(merged);
+        }
+    }
+    Table::from_cells(page, row_count, 2, cells)
+}
+
+fn slice_text_line_chars(line: &TextLine, start: usize, end: usize) -> Option<TextLine> {
+    if start >= end {
+        return None;
+    }
+    let mut offset = 0usize;
+    let mut spans = Vec::new();
+    for span in &line.spans {
+        let len = span.char_len();
+        let seg_start = start.saturating_sub(offset).min(len);
+        let seg_end = end.saturating_sub(offset).min(len);
+        if seg_start < seg_end
+            && let Some(part) = span.slice_chars(seg_start, seg_end)
+            && let Some(trimmed) = part.trimmed()
+        {
+            spans.push(trimmed);
+        }
+        offset += len;
+    }
+    TextLine::from_spans(line.page, spans)
+}
+
+pub fn check_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    let mut prev_pos: Option<(usize, usize)> = None;
+    for page_idx in 0..pages.len() {
+        for node_idx in 0..pages[page_idx].len() {
+            match &pages[page_idx][node_idx] {
+                LayoutNode::Table(curr) if !curr.is_text_block() => {
+                    if let Some((pp, pi)) = prev_pos
+                        && let LayoutNode::Table(prev) = &pages[pp][pi]
+                        && are_neighbor_tables(prev, curr)
+                    {
+                        let prev_id = prev.id;
+                        let curr_id = curr.id;
+                        if let LayoutNode::Table(prev_mut) = &mut pages[pp][pi] {
+                            prev_mut.next_table_id = curr_id;
+                        }
+                        if let LayoutNode::Table(curr_mut) = &mut pages[page_idx][node_idx] {
+                            curr_mut.previous_table_id = prev_id;
+                        }
+                    }
+                    prev_pos = Some((page_idx, node_idx));
+                }
+                LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) => {}
+                other if is_continuation_table_marker(other) => {}
+                _ => {
+                    prev_pos = None;
+                }
+            }
+        }
+    }
+}
+
+fn are_neighbor_tables(prev: &Table, curr: &Table) -> bool {
+    if prev.col_count() == 0 || prev.col_count() != curr.col_count() {
+        return false;
+    }
+    if (prev.bbox.width().0 - curr.bbox.width().0).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+        return false;
+    }
+    if prev.x_coords.len() == prev.col_count() + 1 && curr.x_coords.len() == curr.col_count() + 1 {
+        let base1 = prev.x_coords[0];
+        let base2 = curr.x_coords[0];
+        for col in 0..prev.col_count() {
+            let w1 = prev.x_coords[col + 1] - prev.x_coords[col];
+            let w2 = curr.x_coords[col + 1] - curr.x_coords[col];
+            if (w1 - w2).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+                return false;
+            }
+            let rel1 = prev.x_coords[col] - base1;
+            let rel2 = curr.x_coords[col] - base2;
+            if (rel1 - rel2).abs() > NEIGHBOUR_TABLE_COL_X_EPS {
+                return false;
+            }
+        }
+        return true;
+    }
+    for col in 0..prev.col_count() {
+        let (Some(c1), Some(c2)) = (prev.cell_at(0, col), curr.cell_at(0, col)) else {
+            return false;
+        };
+        if (c1.bbox.width().0 - c2.bbox.width().0).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_continuation_table_marker(node: &LayoutNode) -> bool {
+    let text = match node {
+        LayoutNode::Paragraph(p) => p.text(),
+        LayoutNode::TextLine(l) => l.text(),
+        LayoutNode::Caption(c) => c.paragraph.text(),
+        LayoutNode::Heading(h) => h.paragraph.text(),
+        _ => return false,
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.starts_with("续表")
+        || trimmed.starts_with("接上表")
+        || trimmed.contains("（续）")
+        || trimmed.contains("(续)")
+        || lower.contains("(continued)")
+        || lower.contains("(cont.)")
+        || lower == "continued"
+}
+
+pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    let mut head_locations: HashMap<NodeId, (usize, usize)> = HashMap::new();
+    for page_idx in 0..pages.len() {
+        let mut to_remove = Vec::new();
+        for node_idx in 0..pages[page_idx].len() {
+            let info = match &pages[page_idx][node_idx] {
+                LayoutNode::Table(t) if !t.is_text_block() => Some((t.id, t.previous_table_id, t.page)),
+                _ => None,
+            };
+            let Some((curr_id, prev_id, curr_page)) = info else {
+                continue;
+            };
+            if let Some(pid) = prev_id
+                && let Some(&(head_page, head_idx)) = head_locations.get(&pid)
+                && head_page < page_idx
+                && pages[head_page][head_idx].page() < curr_page
+            {
+                let LayoutNode::Table(curr_table) =
+                    std::mem::replace(&mut pages[page_idx][node_idx], dummy_empty_node(curr_page))
+                else {
+                    unreachable!();
+                };
+                if let LayoutNode::Table(head_table) = &mut pages[head_page][head_idx] {
+                    append_continuation_table(head_table, curr_table);
+                }
+                if let Some(cid) = curr_id {
+                    head_locations.insert(cid, (head_page, head_idx));
+                }
+                to_remove.push(node_idx);
+            } else if let Some(cid) = curr_id {
+                head_locations.insert(cid, (page_idx, node_idx));
+            }
+        }
+        for idx in to_remove.into_iter().rev() {
+            pages[page_idx].remove(idx);
+        }
+    }
+}
+
+fn dummy_empty_node(page: PageIndex) -> LayoutNode {
+    LayoutNode::LineArt(crate::model::LineArtNode {
+        id: None,
+        page,
+        bbox: BBox::default(),
+        rules: Vec::new(),
+    })
+}
+
+fn append_continuation_table(head: &mut Table, curr: Table) {
+    let skip_rows = repeated_header_prefix_rows(head, &curr);
+    let body_has_row_headers = head_body_has_row_headers(head);
+    let row_offset = head.row_count();
+    let mut old_to_new_cell: HashMap<usize, CellId> = HashMap::new();
+
+    for (old_idx, mut cell) in curr.cells.into_iter().enumerate() {
+        if cell.row < skip_rows {
+            continue;
+        }
+        cell.row = cell.row - skip_rows + row_offset;
+        cell.kind = if body_has_row_headers && cell.col == 0 && cell.is_header() {
+            TableCellKind::Header
+        } else {
+            TableCellKind::Data
+        };
+        let new_id = CellId::new(head.cells.len());
+        head.cells.push(cell);
+        old_to_new_cell.insert(old_idx, new_id);
+    }
+    for mut row in curr.rows.into_iter().skip(skip_rows) {
+        row.row_index = row.row_index - skip_rows + row_offset;
+        row.is_header_row = false;
+        row.cell_ids = row
+            .cell_ids
+            .into_iter()
+            .filter_map(|cid| old_to_new_cell.get(&cid.index()).copied())
+            .collect();
+        if row.cell_ids.len() == head.col_count {
+            head.rows.push(row);
+        }
+    }
+    head.end_page = curr.end_page;
+    head.next_table_id = curr.next_table_id;
+}
+
+fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {
+    let head_header_rows = head
+        .rows
+        .iter()
+        .take_while(|r| r.is_header_row)
+        .count()
+        .max(1);
+    if curr.row_count() > head_header_rows
+        && rows_match_header_block(head, 0, curr, 0, head_header_rows)
+        && !any_rowspan_crosses(curr, head_header_rows)
+    {
+        return head_header_rows;
+    }
+    if head_header_rows > 1
+        && curr.row_count() > 1
+        && rows_match_header_block(head, head_header_rows - 1, curr, 0, 1)
+        && !any_rowspan_crosses(curr, 1)
+    {
+        return 1;
+    }
+    0
+}
+
+fn rows_match_header_block(
+    head: &Table,
+    head_start: usize,
+    curr: &Table,
+    curr_start: usize,
+    count: usize,
+) -> bool {
+    if head_start + count > head.row_count() || curr_start + count > curr.row_count() {
+        return false;
+    }
+    let mut matched_non_empty = false;
+    for offset in 0..count {
+        let hr = head_start + offset;
+        let cr = curr_start + offset;
+        for c in 0..head.col_count {
+            let (Some(hc), Some(cc)) = (head.cell_at(hr, c), curr.cell_at(cr, c)) else {
+                return false;
+            };
+            let h_origin = hc.row == hr && hc.col == c;
+            let c_origin = cc.row == cr && cc.col == c;
+            if h_origin != c_origin {
+                return false;
+            }
+            if h_origin {
+                if hc.col_span != cc.col_span || hc.row_span != cc.row_span {
+                    return false;
+                }
+                let ht = normalize_cell_text(&hc.text());
+                let ct = normalize_cell_text(&cc.text());
+                if ht != ct {
+                    return false;
+                }
+                if !ht.is_empty() {
+                    matched_non_empty = true;
+                }
+            }
+        }
+    }
+    matched_non_empty
+}
+
+fn any_rowspan_crosses(table: &Table, split_row: usize) -> bool {
+    table
+        .cells
+        .iter()
+        .any(|cell| cell.row < split_row && cell.row + cell.row_span > split_row)
+}
+
+fn head_body_has_row_headers(head: &Table) -> bool {
+    let header_end = head.rows.iter().take_while(|r| r.is_header_row).count();
+    let body_rows = head.row_count().saturating_sub(header_end);
+    if body_rows == 0 {
+        return false;
+    }
+    let col0_headers = (header_end..head.row_count())
+        .filter(|&r| head.cell_at(r, 0).is_some_and(TableCell::is_header))
+        .count();
+    col0_headers * 2 >= body_rows
+}
+
+fn normalize_cell_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn remap_table_ids(pages: &mut [Vec<LayoutNode>], id_map: &HashMap<NodeId, NodeId>) {
+    for page in pages.iter_mut() {
+        remap_table_ids_in_slice(page, id_map);
+    }
+}
+
+fn remap_table_ids_in_slice(nodes: &mut [LayoutNode], id_map: &HashMap<NodeId, NodeId>) {
+    for node in nodes.iter_mut() {
+        match node {
+            LayoutNode::Table(table) => {
+                table.previous_table_id = table
+                    .previous_table_id
+                    .and_then(|prev| id_map.get(&prev).copied());
+                table.next_table_id = table
+                    .next_table_id
+                    .and_then(|next| id_map.get(&next).copied());
+                for cell in &mut table.cells {
+                    remap_table_ids_in_slice(&mut cell.contents, id_map);
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    remap_table_ids_in_slice(&mut item.contents, id_map);
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => remap_table_ids_in_slice(&mut hf.contents, id_map),
+            _ => {}
+        }
+    }
+}
