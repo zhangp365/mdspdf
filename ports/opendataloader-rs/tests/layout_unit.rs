@@ -10,8 +10,8 @@ use opendataloader_rs::{
         },
     },
     model::{
-        BBox, HeaderFooterKind, ImageBox, LayoutConfig, LayoutNode, LineArtNode, PageIndex,
-        PageStats, PaintOrder, Rgba, TextAlignment, TextLine, TextRenderMode,
+        BBox, HeaderFooterKind, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
+        PageIndex, PageStats, PaintOrder, Rgba, TextAlignment, TextLine, TextRenderMode,
     },
 };
 use support::mock_page::{
@@ -969,4 +969,47 @@ fn parallel_analyze_document_preserves_page_order_and_determinism() {
                 < joined.find(&format!("Page{idx}-Right1")).unwrap()
         );
     }
+}
+
+#[test]
+fn review_e07_background_image_and_tight_byline_preserve_local_two_column_order() {
+    let page = PageIndex::from_zero_based(0);
+    let bg_image = LayoutNode::Image(ImageNode {
+        id: None,
+        page,
+        image: ImageBox {
+            bbox: BBox::new(226.0, 90.0, 741.0, 772.0),
+            pixel_width: 100,
+            pixel_height: 100,
+            area_ratio: 0.4,
+            has_transparency: false,
+            paint_order: PaintOrder(0),
+        },
+    });
+    let lines = [
+        ("BY ANDREW VAN DAM", 435.0, 699.1, 533.0, 710.3),
+        ("In 2018 court ruled", 255.0, 650.0, 477.0, 698.6),
+        ("Since then taxation grew", 255.0, 570.0, 477.0, 640.0),
+        ("We first looked in NY", 255.0, 520.0, 477.0, 560.0),
+        ("the rankings somehow", 491.0, 660.0, 713.0, 690.0),
+        ("It is not that NY eager", 491.0, 580.0, 713.0, 650.0),
+        ("In short NY required", 491.0, 520.0, 713.0, 570.0),
+    ];
+    let mut nodes = vec![
+        bg_image,
+        make_heading_node("Sports betting lead", 15.0, 257.0, 728.0, 710.0, 760.0, 1),
+    ];
+    for (t, l, b, r, top) in lines {
+        nodes.push(make_line_node(t, l, b, r, top));
+    }
+    let ordered = sorted_texts(nodes);
+    let left_end = ordered
+        .iter()
+        .position(|s| s.contains("We first looked in NY"))
+        .unwrap();
+    let right_start = ordered
+        .iter()
+        .position(|s| s.contains("the rankings somehow"))
+        .unwrap();
+    assert!(left_end < right_start, "order={ordered:?}");
 }

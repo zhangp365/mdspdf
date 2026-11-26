@@ -885,8 +885,7 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
         |n| matches!(n, LayoutNode::Paragraph(p) if p.text().contains("Boxed callout quote"))
     ));
 
-    let draw_2col_table = |mut spec: PageSpec, rows: &[(&str, &str)]| {
-        let top = 700.0_f32;
+    let draw_2col_table = |mut spec: PageSpec, top: f32, rows: &[(&str, &str)]| {
         let row_h = 24.0_f32;
         let bot = top - rows.len() as f32 * row_h;
         for r in 0..=rows.len() {
@@ -909,12 +908,14 @@ fn pdfium_end_to_end_three_line_merged_continuation_and_callout_box() {
         PageSpec::new(595.0, 842.0)
             .text("F1", 9.0, 240.0, 800.0, "Annual Report")
             .text("F1", 9.0, 270.0, 40.0, "Page 1"),
+        220.0,
         &[("Code", "Amount"), ("A1", "100"), ("A2", "200")],
     );
     let p2 = draw_2col_table(
         PageSpec::new(595.0, 842.0)
             .text("F1", 9.0, 240.0, 800.0, "Annual Report")
             .text("F1", 9.0, 270.0, 40.0, "Page 2"),
+        700.0,
         &[("Code", "Amount"), ("A3", "300"), ("A4", "400")],
     );
     let mut pdf2 = PdfBuilder::new();
@@ -993,4 +994,34 @@ fn review_two_table_chains_across_three_pages_pdf_keeps_geometry_and_does_not_pa
         assert_eq!(tbl.y_coords.len(), tbl.row_count() + 1);
         let _ = tbl.row_bottom(tbl.row_count() - 1);
     }
+}
+
+#[test]
+fn review_e03_same_header_tables_at_page_tops_remain_separate() {
+    let build_top_grid = |label: &str, value: &str| {
+        let mut p = PageSpec::new(600.0, 800.0);
+        for r in 0..=2 {
+            let y = 720.0 - r as f32 * 30.0;
+            p = p.stroked_line(50.0, y, 350.0, y, 0.5, false);
+        }
+        for c in 0..=2 {
+            let x = 50.0 + c as f32 * 150.0;
+            p = p.stroked_line(x, 720.0, x, 660.0, 0.5, false);
+        }
+        p.text("F1", 10.0, 60.0, 700.0, "Item")
+            .text("F1", 10.0, 210.0, 700.0, "Value")
+            .text("F1", 10.0, 60.0, 670.0, label)
+            .text("F1", 10.0, 210.0, 670.0, value)
+    };
+    let mut pdf = PdfBuilder::new();
+    pdf.add_page(build_top_grid("Alice", "100"));
+    pdf.add_page(build_top_grid("Widget", "500"));
+    let raw = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
+    let doc = analyze_document(&raw, &LayoutConfig::default());
+    let mut p0_tables = Vec::new();
+    let mut p1_tables = Vec::new();
+    collect_tables(&doc.pages[0].nodes, &mut p0_tables);
+    collect_tables(&doc.pages[1].nodes, &mut p1_tables);
+    assert_eq!(p0_tables.len(), 1);
+    assert_eq!(p1_tables.len(), 1);
 }

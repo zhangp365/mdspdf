@@ -15,8 +15,8 @@ use opendataloader_rs::{
     },
     model::{
         BBox, HeaderScope, ImageBox, ImageNode, LayoutConfig, LayoutNode, NodeId, PageIndex,
-        PaintOrder, Paragraph, Rgba, SemanticLevel, StyledSpan, Table, TableCell, TableCellKind,
-        TableMethod, TextLine, VectorLine,
+        PaintOrder, Paragraph, Rgba, RotationDeg, SemanticLevel, StyledSpan, Table, TableCell,
+        TableCellKind, TableMethod, TextLine, VectorLine,
     },
 };
 use support::mock_page::{
@@ -1091,4 +1091,294 @@ fn review_s06_plot_grid_and_bar_chart_labels_are_not_tables() {
             .iter()
             .any(|n| matches!(n, LayoutNode::Table(_)))
     );
+}
+
+#[test]
+fn review_e01_coarse_data_row_splits_while_preserving_merged_headers() {
+    let mut page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            make_raw_span("Period", 58.0, 680.0, 95.0, 690.0, 8.0, 682.0),
+            make_raw_span("Employment", 170.0, 702.0, 240.0, 712.0, 8.0, 704.0),
+            make_raw_span("Total", 145.0, 672.0, 175.0, 682.0, 8.0, 674.0),
+            make_raw_span("Men", 225.0, 672.0, 250.0, 682.0, 8.0, 674.0),
+            make_raw_span("1996", 58.0, 646.0, 85.0, 654.0, 7.0, 648.0),
+            make_raw_span("200,591", 145.0, 646.0, 185.0, 654.0, 7.0, 648.0),
+            make_raw_span("64,897", 225.0, 646.0, 260.0, 654.0, 7.0, 648.0),
+            make_raw_span("1997", 58.0, 636.0, 85.0, 644.0, 7.0, 638.0),
+            make_raw_span("203,133", 145.0, 636.0, 185.0, 644.0, 7.0, 638.0),
+            make_raw_span("66,284", 225.0, 636.0, 260.0, 644.0, 7.0, 638.0),
+            make_raw_span("1998", 58.0, 626.0, 85.0, 634.0, 7.0, 628.0),
+            make_raw_span("205,220", 145.0, 626.0, 185.0, 634.0, 7.0, 628.0),
+            make_raw_span("67,135", 225.0, 626.0, 260.0, 634.0, 7.0, 628.0),
+            make_raw_span("1999", 58.0, 616.0, 85.0, 624.0, 7.0, 618.0),
+            make_raw_span("207,753", 145.0, 616.0, 185.0, 624.0, 7.0, 618.0),
+            make_raw_span("67,761", 225.0, 616.0, 260.0, 624.0, 7.0, 618.0),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(50.0, 290.0, 720.0, 0.8),
+        make_horizontal_line(130.0, 290.0, 696.0, 0.8),
+        make_horizontal_line(50.0, 290.0, 662.0, 2.2),
+        make_horizontal_line(50.0, 290.0, 608.0, 0.8),
+        make_vertical_line(50.0, 608.0, 720.0, 0.8),
+        make_vertical_line(130.0, 608.0, 720.0, 0.8),
+        make_vertical_line(210.0, 608.0, 696.0, 0.8),
+        make_vertical_line(290.0, 608.0, 720.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let tbl = doc.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("expected split statistical table");
+    assert_eq!((tbl.row_count(), tbl.col_count()), (6, 3));
+    assert!(tbl.verify_topology());
+    assert_eq!(tbl.cell_at(0, 0).unwrap().row_span, 2);
+    assert_eq!(tbl.cell_at(0, 1).unwrap().col_span, 2);
+    assert_eq!(tbl.cell_at(2, 1).unwrap().text(), "200,591");
+    assert_eq!(tbl.cell_at(3, 1).unwrap().text(), "203,133");
+}
+
+#[test]
+fn review_e02_diagonal_watermark_and_inverted_geometry_guards() {
+    let mut bad = build_regular_table(0, 50.0, 500.0, 250.0, 560.0, 2, 2, Some(1));
+    bad.y_coords = vec![560.0, 510.0, 530.0];
+    assert!(!bad.verify_geometry());
+    assert!(!bad.verify_topology());
+
+    let mut watermark = make_raw_span("Sample", 120.0, 380.0, 320.0, 720.0, 120.0, 420.0);
+    watermark.rotation = RotationDeg::normalized(45.0);
+    let mut page = make_raw_page(
+        0,
+        792.0,
+        612.0,
+        vec![
+            make_raw_span("Action", 40.0, 540.0, 85.0, 550.0, 9.0, 542.0),
+            make_raw_span("Qty", 200.0, 540.0, 225.0, 550.0, 9.0, 542.0),
+            make_raw_span("Amount", 360.0, 540.0, 405.0, 550.0, 9.0, 542.0),
+            make_raw_span("SELL", 40.0, 515.0, 70.0, 525.0, 9.0, 517.0),
+            make_raw_span("100.0", 200.0, 515.0, 232.0, 525.0, 9.0, 517.0),
+            make_raw_span("1,000.00", 360.0, 515.0, 408.0, 525.0, 9.0, 517.0),
+            make_raw_span("SELL", 40.0, 495.0, 70.0, 505.0, 9.0, 497.0),
+            make_raw_span("200.0", 200.0, 495.0, 232.0, 505.0, 9.0, 497.0),
+            make_raw_span("2,000.00", 360.0, 495.0, 408.0, 505.0, 9.0, 497.0),
+            watermark,
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(35.0, 420.0, 555.0, 0.8),
+        make_horizontal_line(35.0, 420.0, 533.0, 0.8),
+        make_horizontal_line(35.0, 420.0, 488.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let tbl = doc.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("expected statement table");
+    assert!(tbl.verify_topology());
+    for r in 0..tbl.row_count() {
+        assert!(tbl.row_top(r) >= tbl.row_bottom(r));
+    }
+    assert!(!tbl.text().contains("Sample"));
+}
+
+fn spans_from_tuples(items: &[(&str, f32, f32, f32, f32, f32, f32)]) -> Vec<StyledSpan> {
+    items
+        .iter()
+        .map(|&(t, l, b, r, top, fs, base)| make_styled_span(t, l, b, r, top, fs, base))
+        .collect()
+}
+
+#[test]
+fn review_e04_numbered_code_listing_is_rejected() {
+    let page = PageIndex::from_zero_based(0);
+    let empty_col = TableBordersCollection::new();
+    let code_lines = vec![
+        make_horizontal_line(70.0, 520.0, 750.0, 0.5),
+        make_horizontal_line(70.0, 520.0, 690.0, 0.5),
+        make_horizontal_line(70.0, 520.0, 630.0, 0.5),
+    ];
+    let rows = [
+        (715.0_f32, 1, "erl -sync log all"),
+        (700.0, 2, "erl -sync log none"),
+        (665.0, 1, "sync:log(all);"),
+        (650.0, 2, "sync:log(none);"),
+        (635.0, 3, "sync:log([errors, warnings]);"),
+    ];
+    let mut spans = Vec::new();
+    for (y, num, code) in rows {
+        spans.push(make_styled_span(
+            &num.to_string(),
+            82.0,
+            y,
+            88.0,
+            y + 10.0,
+            10.0,
+            y,
+        ));
+        let mut s = make_styled_span(code, 102.0, y, 250.0, y + 10.0, 10.0, y);
+        s.is_monospace = true;
+        spans.push(s);
+    }
+    let page_box = BBox::new(0.0, 0.0, 595.0, 842.0);
+    assert!(
+        cluster::detect_horizontal_rule_tables(
+            page,
+            page_box,
+            &spans,
+            &code_lines,
+            &[false; 3],
+            &empty_col,
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn review_e04_wide_newspaper_and_formula_fragment_are_rejected() {
+    let page = PageIndex::from_zero_based(0);
+    let empty_col = TableBordersCollection::new();
+    let wide_news: Vec<StyledSpan> = (0..5)
+        .flat_map(|i| {
+            let y = 650.0 - i as f32 * 14.0;
+            spans_from_tuples(&[
+                (
+                    "My husband and I enjoy sharing",
+                    50.0,
+                    y,
+                    210.0,
+                    y + 10.0,
+                    10.0,
+                    y,
+                ),
+                (
+                    "Sports betting taxation quadrupled across states.",
+                    255.0,
+                    y,
+                    710.0,
+                    y + 10.0,
+                    10.0,
+                    y,
+                ),
+                (
+                    "Developers of medical therapies stay hopeful.",
+                    755.0,
+                    y,
+                    916.0,
+                    y + 10.0,
+                    10.0,
+                    y,
+                ),
+            ])
+        })
+        .collect();
+    let news_box = BBox::new(0.0, 0.0, 960.0, 1650.0);
+    assert!(cluster::detect_cluster_tables(page, news_box, &wide_news, &empty_col).is_empty());
+
+    let mut n_var = make_styled_span("n", 159.0, 403.0, 162.5, 409.5, 7.0, 404.5);
+    n_var.is_italic = true;
+    let mut m_var = make_styled_span("m", 180.0, 403.0, 184.5, 409.5, 7.0, 404.5);
+    m_var.is_italic = true;
+    let mut minus = make_styled_span("\u{f02d}", 170.0, 407.0, 176.0, 418.0, 12.0, 409.5);
+    minus.font_name = "Symbol".to_string();
+    let mut formula = spans_from_tuples(&[
+        ("1", 141.0, 405.0, 143.5, 411.5, 7.0, 406.5),
+        ("2", 163.0, 406.5, 165.5, 411.2, 5.0, 407.5),
+        ("2", 185.0, 406.5, 187.5, 411.2, 5.0, 407.5),
+    ]);
+    formula.extend([n_var, m_var, minus]);
+    let a4 = BBox::new(0.0, 0.0, 595.0, 842.0);
+    assert!(cluster::detect_cluster_tables(page, a4, &formula, &empty_col).is_empty());
+}
+
+#[test]
+fn review_e05_invoice_cluster_recovers_spanning_groups_and_sublines() {
+    let page = PageIndex::from_zero_based(0);
+    let page_box = BBox::new(0.0, 0.0, 612.0, 792.0);
+    let cyc = "Cycle: Start: 01/Nov/2024, End: 31/Oct/2025";
+    let mobile = "Mobile Service Orders Subscription Fees";
+    let group = "Community Development Pro Annual Fees";
+    let spans = spans_from_tuples(&[
+        ("01/Nov/2020", 20.6, 480.6, 60.4, 488.6, 7.2, 482.1),
+        (mobile, 113.3, 480.6, 242.4, 488.6, 7.2, 482.1),
+        ("1", 408.5, 480.6, 410.4, 488.6, 7.2, 482.1),
+        ("759.69", 463.8, 480.6, 485.0, 488.6, 7.2, 482.1),
+        ("759.69", 568.8, 480.6, 590.0, 488.6, 7.2, 482.1),
+        (cyc, 111.4, 467.8, 253.8, 475.8, 7.2, 469.4),
+        ("01/Mar/2022", 20.6, 454.3, 60.0, 462.3, 7.2, 455.9),
+        (
+            "Host Reporting Services",
+            113.3,
+            454.3,
+            189.6,
+            462.3,
+            7.2,
+            455.9,
+        ),
+        ("1", 408.5, 454.3, 410.4, 462.3, 7.2, 455.9),
+        ("3,150.00", 457.8, 454.3, 485.0, 462.3, 7.2, 455.9),
+        ("3,150.00", 562.8, 454.3, 590.0, 462.3, 7.2, 455.9),
+        (cyc, 111.4, 441.6, 253.8, 449.6, 7.2, 443.1),
+        (group, 21.4, 424.3, 156.2, 432.3, 7.2, 425.9),
+        ("1", 407.5, 424.3, 409.4, 432.3, 7.2, 425.9),
+        ("$1,907.85", 558.8, 424.3, 590.0, 432.3, 7.2, 425.9),
+        ("01/Sep/2020", 20.6, 413.8, 60.0, 421.8, 7.2, 415.4),
+        ("Cemetery Records", 113.3, 413.8, 172.0, 421.8, 7.2, 415.4),
+        (cyc, 111.4, 401.0, 253.8, 409.0, 7.2, 402.6),
+    ]);
+    let tables =
+        cluster::detect_cluster_tables(page, page_box, &spans, &TableBordersCollection::new());
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        (tables[0].table.row_count(), tables[0].table.col_count()),
+        (4, 5)
+    );
+    assert_eq!(tables[0].table.cell_at(2, 0).unwrap().col_span, 2);
+}
+
+#[test]
+fn review_e06_compact_five_column_table_avoids_early_merge() {
+    let page = PageIndex::from_zero_based(0);
+    let page_box = BBox::new(0.0, 0.0, 612.0, 792.0);
+    let spans = spans_from_tuples(&[
+        ("Type", 169.5, 626.0, 189.7, 634.9, 9.0, 628.2),
+        ("Questions", 234.1, 626.0, 272.8, 634.9, 9.0, 628.2),
+        ("Tours", 276.2, 626.0, 298.4, 634.9, 9.0, 628.2),
+        ("Average", 301.9, 626.0, 333.8, 634.9, 9.0, 628.2),
+        ("Q", 337.7, 626.0, 343.9, 634.9, 9.0, 628.2),
+        ("length", 347.7, 626.0, 372.2, 634.9, 9.0, 628.2),
+        ("Average", 375.7, 626.0, 407.6, 634.9, 9.0, 628.2),
+        ("Q", 411.4, 626.0, 417.6, 634.9, 9.0, 628.2),
+        ("length", 421.5, 626.0, 446.0, 634.9, 9.0, 628.2),
+        ("Jeopardy!", 169.6, 603.6, 207.7, 612.6, 9.0, 605.9),
+        ("29,375", 234.1, 603.6, 258.5, 612.6, 9.0, 605.9),
+        ("452", 276.1, 603.6, 289.1, 612.6, 9.0, 605.9),
+        ("14.28", 302.4, 603.6, 322.0, 612.6, 9.0, 605.9),
+        ("98.37", 375.8, 603.6, 396.0, 612.6, 9.0, 605.9),
+        ("Chgk", 169.7, 592.7, 190.2, 601.7, 9.0, 595.0),
+        ("Synchron", 194.0, 592.7, 230.7, 601.7, 9.0, 595.0),
+        ("48,065", 233.9, 592.7, 258.5, 601.7, 9.0, 595.0),
+        ("1,821", 276.7, 592.7, 296.0, 601.7, 9.0, 595.0),
+        ("32", 302.0, 592.7, 310.3, 601.7, 9.0, 595.0),
+        ("234", 375.8, 592.7, 388.8, 601.7, 9.0, 595.0),
+        ("All", 169.5, 570.4, 181.0, 579.4, 9.0, 572.6),
+        ("379,284", 234.0, 570.4, 263.3, 579.4, 9.0, 572.6),
+        ("4,816", 276.1, 570.4, 296.3, 579.4, 9.0, 572.6),
+        ("34", 302.0, 570.4, 310.5, 579.4, 9.0, 572.6),
+        ("244.9", 375.8, 570.4, 395.8, 579.4, 9.0, 572.6),
+    ]);
+    let tables =
+        cluster::detect_cluster_tables(page, page_box, &spans, &TableBordersCollection::new());
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].table.col_count(), 5);
 }
