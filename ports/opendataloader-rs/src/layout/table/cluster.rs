@@ -53,6 +53,11 @@ struct TokenRun {
     bbox: BBox,
     font_size: f32,
     is_bold: bool,
+    is_monospace: bool,
+    is_italic: bool,
+    is_symbol: bool,
+    mono_chars: usize,
+    total_chars: usize,
     text: String,
 }
 
@@ -63,6 +68,7 @@ struct RowBand {
     baseline: f32,
     font_size: f32,
     runs: Vec<TokenRun>,
+    raw_tokens: Vec<TokenRun>,
 }
 
 impl RowBand {
@@ -740,6 +746,7 @@ fn split_grouped_slot(
         if let Some(target) = find_owner_record_above(&mut primary, band.baseline) {
             target.bottom_y = target.bottom_y.min(band.bottom_y);
             target.runs.extend(band.runs.iter().cloned());
+            target.raw_tokens.extend(band.raw_tokens.iter().cloned());
         }
     }
     (primary, group_spans)
@@ -810,8 +817,10 @@ fn merge_row_band_slice(slice: &[&RowBand]) -> RowBand {
     let baseline = slice.first().map_or(bottom_y, |b| b.baseline);
     let font_size = slice.first().map_or(10.0, |b| b.font_size);
     let mut runs = Vec::new();
+    let mut raw_tokens = Vec::new();
     for band in slice {
         runs.extend(band.runs.iter().cloned());
+        raw_tokens.extend(band.raw_tokens.iter().cloned());
     }
     RowBand {
         top_y,
@@ -819,6 +828,7 @@ fn merge_row_band_slice(slice: &[&RowBand]) -> RowBand {
         baseline,
         font_size,
         runs,
+        raw_tokens,
     }
 }
 
@@ -862,6 +872,7 @@ fn merge_wrapped_body_bands(bands: Vec<RowBand>, header_rows: usize) -> Vec<RowB
             if tight_wrap || not_first_col {
                 prev.bottom_y = prev.bottom_y.min(band.bottom_y);
                 prev.runs.extend(band.runs);
+                prev.raw_tokens.extend(band.raw_tokens);
                 continue;
             }
         }
@@ -898,6 +909,7 @@ fn segment_borderless_blocks(bands: &[RowBand]) -> Vec<Vec<RowBand>> {
             let last = current.last_mut().unwrap();
             last.bottom_y = last.bottom_y.min(band.bottom_y);
             last.runs.extend(band.runs.iter().cloned());
+            last.raw_tokens.extend(band.raw_tokens.iter().cloned());
         } else {
             flush_borderless_block(&mut current, &mut blocks);
             typical_gap = None;
@@ -950,23 +962,123 @@ fn build_borderless_table_from_block(
     if block.len() < 2 {
         return None;
     }
-    let (header_slice, body_slice) = if block.len() >= 3 {
-        (&block[..1], &block[1..])
+    let refined_block = resegment_block_by_aligned_gutters(block);
+    let active_block = refined_block.as_deref().unwrap_or(block);
+    let (header_slice, body_slice) = if active_block.len() >= 3 {
+        (&active_block[..1], &active_block[1..])
     } else {
-        (&block[..0], block)
+        (&active_block[..0], active_block)
     };
-    let mut cols = extract_column_intervals(body_slice, block);
+    let mut cols = extract_column_intervals(body_slice, active_block);
     if cols.len() >= 2 {
         refine_cols_with_header_runs(&mut cols, header_slice);
     }
-    if !passes_table_guardrails(block, &cols, page_width, false) {
+    if !passes_table_guardrails(active_block, &cols, page_width, false) {
         return None;
     }
-    let block_bbox = bands_bounding_box(block)?;
-    if looks_like_chart_candidate(block_bbox, block, &cols, page_spans, rects) {
+    let block_bbox = bands_bounding_box(active_block)?;
+    if looks_like_chart_candidate(block_bbox, active_block, &cols, page_spans, rects)
+        || looks_like_math_formula_fragment(block_bbox, active_block, page_spans)
+    {
         return None;
     }
-    build_table_from_bands(page, block, &cols, None, 1, &[], &[], true)
+    build_table_from_bands(page, active_block, &cols, None, 1, &[], &[], true)
+}
+
+fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {
+    let mut intervals: Vec<(f32, f32)> = block
+        .iter()
+        .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
+        .collect();
+    if intervals.len() < 4 {
+        return None;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (left, right) in intervals {
+        if let Some(last) = merged.last_mut()
+            && left <= last.1
+        {
+            last.1 = last.1.max(right);
+        } else {
+            merged.push((left, right));
+        }
+    }
+    let mut gutters: Vec<f32> = Vec::new();
+    let mut has_compact_gutter = false;
+    for pair in merged.windows(2) {
+        let gap_l = pair[0].1;
+        let gap_r = pair[1].0;
+        let gap = gap_r - gap_l;
+        if gap >= MIN_COL_SEPARATOR_GAP {
+            gutters.push(0.5 * (gap_l + gap_r));
+        } else if gap >= 2.0 && gutter_has_strong_column_anchor(block, gap_l, gap_r) {
+            gutters.push(0.5 * (gap_l + gap_r));
+            has_compact_gutter = true;
+        }
+    }
+    if !has_compact_gutter {
+        return None;
+    }
+    Some(
+        block
+            .iter()
+            .map(|b| rebuild_band_runs_with_gutters(b, &gutters))
+            .collect(),
+    )
+}
+
+fn gutter_has_strong_column_anchor(block: &[RowBand], gap_l: f32, gap_r: f32) -> bool {
+    let mid = 0.5 * (gap_l + gap_r);
+    let mut right_lefts: Vec<f32> = Vec::new();
+    let mut left_rights: Vec<f32> = Vec::new();
+    for band in block {
+        let mut tokens: Vec<&TokenRun> = band.raw_tokens.iter().collect();
+        tokens.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        if let Some(r_tok) = tokens.iter().find(|t| t.bbox.left.0 >= mid)
+            && r_tok.bbox.left.0 <= gap_r + 3.5
+        {
+            right_lefts.push(r_tok.bbox.left.0);
+        }
+        if let Some(l_tok) = tokens.iter().rev().find(|t| t.bbox.right.0 <= mid)
+            && l_tok.bbox.right.0 >= gap_l - 3.5
+        {
+            left_rights.push(l_tok.bbox.right.0);
+        }
+    }
+    let min_rows = 3.max(block.len().div_ceil(2));
+    let right_aligned =
+        right_lefts.len() >= min_rows && best_alignment_ratio(&right_lefts, 2.2) >= 0.75;
+    let left_aligned =
+        left_rights.len() >= min_rows && best_alignment_ratio(&left_rights, 2.2) >= 0.75;
+    right_aligned || left_aligned
+}
+
+fn rebuild_band_runs_with_gutters(band: &RowBand, gutters: &[f32]) -> RowBand {
+    let mut sorted = band.raw_tokens.clone();
+    sorted.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    let mut runs: Vec<TokenRun> = Vec::new();
+    for token in sorted {
+        let merge_gap = (token.font_size * CELL_MERGE_GAP_RATIO).max(MIN_CELL_MERGE_GAP);
+        if let Some(last) = runs.last_mut() {
+            let crosses_gutter = gutters
+                .iter()
+                .any(|&gx| last.bbox.right.0 <= gx && token.bbox.left.0 >= gx);
+            if !crosses_gutter && token.bbox.left.0 - last.bbox.right.0 < merge_gap {
+                merge_token_into_run(last, &token);
+                continue;
+            }
+        }
+        runs.push(token);
+    }
+    RowBand {
+        top_y: band.top_y,
+        bottom_y: band.bottom_y,
+        baseline: band.baseline,
+        font_size: band.font_size,
+        runs,
+        raw_tokens: band.raw_tokens.clone(),
+    }
 }
 
 fn bands_bounding_box(bands: &[RowBand]) -> Option<BBox> {
@@ -1097,8 +1209,73 @@ fn spans_share_row(a: &StyledSpan, b: &StyledSpan) -> bool {
         && b.bbox.vertical_intersection_percent(a.bbox) >= 0.5
 }
 
+fn token_run_from_span(span: &StyledSpan) -> TokenRun {
+    let bold = span.is_bold || span.font_weight >= 600.0;
+    let total_chars = span.text.chars().filter(|&c| !is_pdf_whitespace(c)).count();
+    let mono_chars = if span.is_monospace { total_chars } else { 0 };
+    TokenRun {
+        bbox: span.bbox,
+        font_size: span.font_size.0,
+        is_bold: bold,
+        is_monospace: span.is_monospace,
+        is_italic: span.is_italic,
+        is_symbol: span_is_math_symbol(span),
+        mono_chars,
+        total_chars,
+        text: span.text.clone(),
+    }
+}
+
+fn span_is_math_symbol(span: &StyledSpan) -> bool {
+    let font_lower = span.font_name.to_ascii_lowercase();
+    if font_lower.contains("symbol")
+        || font_lower.contains("cmmi")
+        || font_lower.contains("cmsy")
+        || font_lower.contains("math")
+    {
+        return true;
+    }
+    span.text.chars().any(|ch| {
+        ('\u{F000}'..='\u{F0FF}').contains(&ch)
+            || matches!(
+                ch,
+                '∑' | '∫'
+                    | '√'
+                    | '∞'
+                    | '±'
+                    | '×'
+                    | '÷'
+                    | '≤'
+                    | '≥'
+                    | '≠'
+                    | '≈'
+                    | '→'
+                    | '←'
+                    | '−'
+            )
+    })
+}
+
+fn merge_token_into_run(last: &mut TokenRun, token: &TokenRun) {
+    if token.bbox.left.0 - last.bbox.right.0 > token.font_size * 0.16
+        && !last.text.ends_with(char::is_whitespace)
+        && !token.text.starts_with(char::is_whitespace)
+    {
+        last.text.push(' ');
+    }
+    last.text.push_str(&token.text);
+    last.bbox = last.bbox.union(token.bbox);
+    last.is_bold = last.is_bold && token.is_bold;
+    last.is_italic = last.is_italic || token.is_italic;
+    last.is_symbol = last.is_symbol || token.is_symbol;
+    last.mono_chars += token.mono_chars;
+    last.total_chars += token.total_chars;
+    last.is_monospace = last.total_chars > 0 && last.mono_chars * 2 >= last.total_chars;
+}
+
 fn coalesce_row_runs(row: &[&StyledSpan]) -> RowBand {
     let mut runs: Vec<TokenRun> = Vec::new();
+    let mut raw_tokens: Vec<TokenRun> = Vec::with_capacity(row.len());
     let mut top_y = f32::NEG_INFINITY;
     let mut bottom_y = f32::INFINITY;
     let mut baseline_sum = 0.0f32;
@@ -1109,28 +1286,16 @@ fn coalesce_row_runs(row: &[&StyledSpan]) -> RowBand {
         bottom_y = bottom_y.min(span.bbox.bottom.0);
         baseline_sum += span.baseline.0;
         fs_sum += span.font_size.0;
-        let bold = span.is_bold || span.font_weight >= 600.0;
+        let token = token_run_from_span(span);
+        raw_tokens.push(token.clone());
         let merge_gap = (span.font_size.0 * CELL_MERGE_GAP_RATIO).max(MIN_CELL_MERGE_GAP);
         if let Some(last) = runs.last_mut()
             && span.bbox.left.0 - last.bbox.right.0 < merge_gap
         {
-            if span.bbox.left.0 - last.bbox.right.0 > span.font_size.0 * 0.16
-                && !last.text.ends_with(char::is_whitespace)
-                && !span.text.starts_with(char::is_whitespace)
-            {
-                last.text.push(' ');
-            }
-            last.text.push_str(&span.text);
-            last.bbox = last.bbox.union(span.bbox);
-            last.is_bold = last.is_bold && bold;
+            merge_token_into_run(last, &token);
             continue;
         }
-        runs.push(TokenRun {
-            bbox: span.bbox,
-            font_size: span.font_size.0,
-            is_bold: bold,
-            text: span.text.clone(),
-        });
+        runs.push(token);
     }
     let n = row.len().max(1) as f32;
     RowBand {
@@ -1139,6 +1304,7 @@ fn coalesce_row_runs(row: &[&StyledSpan]) -> RowBand {
         baseline: baseline_sum / n,
         font_size: fs_sum / n,
         runs,
+        raw_tokens,
     }
 }
 
@@ -1224,7 +1390,7 @@ fn passes_table_guardrails(
     if !has_horizontal_rules && cols.len() == 2 && bands.len() < 3 {
         return false;
     }
-    if !cols_have_valid_gaps(cols, has_horizontal_rules) {
+    if !cols_have_valid_gaps(bands, cols, has_horizontal_rules) {
         return false;
     }
     let multi_col_rows = bands
@@ -1238,7 +1404,9 @@ fn passes_table_guardrails(
     if !check_rows_monotonic(bands) {
         return false;
     }
-    if cols.len() == 2 && looks_like_two_col_list(bands, cols) {
+    if cols.len() == 2
+        && (looks_like_two_col_list(bands, cols) || looks_like_numbered_code_listing(bands, cols))
+    {
         return false;
     }
     if looks_like_multi_col_prose(bands, cols, page_width, has_horizontal_rules) {
@@ -1294,24 +1462,190 @@ fn looks_like_multi_col_prose(
     if cols.len() == 2 && looks_like_two_col_prose(bands, cols, page_width, has_horizontal_rules) {
         return true;
     }
-    let wide_threshold = (page_width * 0.24).max(140.0);
-    let wide_prose_cols = cols
-        .iter()
-        .filter(|&&col| {
-            let (avg_chars, is_prose) = column_text_profile(bands, col);
-            col.width() >= wide_threshold && is_prose && avg_chars >= 14.0
-        })
-        .count();
-    wide_prose_cols >= 2
+    let wide_threshold = (page_width * 0.24).clamp(120.0, 155.0);
+    let mut wide_prose_cols = 0usize;
+    let mut very_long_prose_cols = 0usize;
+    let mut non_numeric_text_cols = 0usize;
+    for &col in cols {
+        let (avg_chars, is_prose) = column_text_profile(bands, col);
+        if col.width() >= wide_threshold && is_prose && avg_chars >= 14.0 {
+            wide_prose_cols += 1;
+        }
+        if col.width() >= 150.0 && is_prose && avg_chars >= 26.0 {
+            very_long_prose_cols += 1;
+        }
+        if avg_chars >= 8.0 && !column_is_numeric(bands, col) {
+            non_numeric_text_cols += 1;
+        }
+    }
+    if wide_prose_cols >= 2 {
+        return true;
+    }
+    !has_horizontal_rules
+        && bands.len() <= 3
+        && very_long_prose_cols >= 1
+        && non_numeric_text_cols == cols.len()
+        && has_large_cross_col_font_disparity(bands)
 }
 
-fn cols_have_valid_gaps(cols: &[ColInterval], has_horizontal_rules: bool) -> bool {
+fn column_is_numeric(bands: &[RowBand], col: ColInterval) -> bool {
+    let mut total = 0usize;
+    let mut numeric = 0usize;
+    for band in bands {
+        for run in &band.runs {
+            let cx = run.bbox.center().0.0;
+            if cx >= col.left - 2.0 && cx <= col.right + 2.0 {
+                let t = run.text.trim();
+                if !t.is_empty() {
+                    total += 1;
+                    if looks_numeric_cell(t) {
+                        numeric += 1;
+                    }
+                }
+            }
+        }
+    }
+    total > 0 && numeric * 2 >= total
+}
+
+fn has_large_cross_col_font_disparity(bands: &[RowBand]) -> bool {
+    bands.iter().any(|b| {
+        let mut min_fs = f32::INFINITY;
+        let mut max_fs = 0.0f32;
+        for run in &b.runs {
+            if !run.text.trim().is_empty() && run.font_size > 0.0 {
+                min_fs = min_fs.min(run.font_size);
+                max_fs = max_fs.max(run.font_size);
+            }
+        }
+        min_fs.is_finite() && max_fs >= min_fs * 1.35
+    })
+}
+
+fn looks_like_numbered_code_listing(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if cols.len() != 2 || cols[0].width() > 36.0 {
+        return false;
+    }
+    let mut non_empty_left = 0usize;
+    let mut numbered_rows = 0usize;
+    let mut mono_right_rows = 0usize;
+    let mut prev_num: Option<u32> = None;
+    let mut has_seq_increment = false;
+    for band in bands {
+        let left_run = band
+            .runs
+            .iter()
+            .find(|r| r.bbox.center().0.0 <= cols[0].right + 2.0 && !r.text.trim().is_empty());
+        let Some(left) = left_run else {
+            continue;
+        };
+        non_empty_left += 1;
+        let trimmed = left.text.trim();
+        let Ok(num) = trimmed.parse::<u32>() else {
+            prev_num = None;
+            continue;
+        };
+        if num == 0 || num > 9999 {
+            prev_num = None;
+            continue;
+        }
+        if prev_num.is_some_and(|p| num == p + 1) {
+            has_seq_increment = true;
+        }
+        prev_num = Some(num);
+        numbered_rows += 1;
+        let right_has_mono = band
+            .runs
+            .iter()
+            .any(|r| r.bbox.center().0.0 >= cols[1].left - 2.0 && r.is_monospace);
+        if right_has_mono {
+            mono_right_rows += 1;
+        }
+    }
+    numbered_rows >= 2
+        && non_empty_left > 0
+        && numbered_rows * 10 >= non_empty_left * 8
+        && has_seq_increment
+        && mono_right_rows * 10 >= numbered_rows * 6
+}
+
+fn looks_like_math_formula_fragment(
+    bbox: BBox,
+    bands: &[RowBand],
+    page_spans: &[StyledSpan],
+) -> bool {
+    if bands.len() > 3 || bbox.width().0 > 120.0 {
+        return false;
+    }
+    let mut run_count = 0usize;
+    let mut tiny_math_runs = 0usize;
+    let mut total_chars = 0usize;
+    let mut has_italic_var = false;
+    let mut has_symbol_font = false;
+    let mut min_fs = f32::INFINITY;
+    let mut max_fs = 0.0f32;
+    for band in bands {
+        for run in &band.runs {
+            let trimmed = run.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let chars: Vec<char> = trimmed.chars().filter(|&c| !is_pdf_whitespace(c)).collect();
+            run_count += 1;
+            total_chars += chars.len();
+            min_fs = min_fs.min(run.font_size);
+            max_fs = max_fs.max(run.font_size);
+            if run.is_symbol {
+                has_symbol_font = true;
+            }
+            if chars.len() <= 2
+                && chars
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '=' | '/' | '^'))
+            {
+                tiny_math_runs += 1;
+                if run.is_italic && chars.iter().any(|c| c.is_ascii_alphabetic()) {
+                    has_italic_var = true;
+                }
+            }
+        }
+    }
+    if run_count == 0 {
+        return false;
+    }
+    let size_spread = min_fs.is_finite() && min_fs > 0.0 && max_fs >= min_fs * 1.25;
+    if tiny_math_runs == run_count && (has_italic_var || has_symbol_font || size_spread) {
+        return true;
+    }
+    total_chars <= run_count * 2 && has_adjacent_math_operator(bbox, page_spans)
+}
+
+fn has_adjacent_math_operator(bbox: BBox, page_spans: &[StyledSpan]) -> bool {
+    page_spans.iter().any(|s| {
+        if s.is_empty() || s.is_whitespace_only() || !span_is_math_symbol(s) {
+            return false;
+        }
+        let v_overlap = s.bbox.bottom.0 < bbox.top.0 + 4.0 && s.bbox.top.0 > bbox.bottom.0 - 4.0;
+        let h_near = s.bbox.right.0 >= bbox.left.0 - 24.0 && s.bbox.left.0 <= bbox.right.0 + 24.0;
+        v_overlap && h_near
+    })
+}
+
+fn cols_have_valid_gaps(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    has_horizontal_rules: bool,
+) -> bool {
     let min_gap = if has_horizontal_rules {
         MIN_COL_SEPARATOR_GAP * 0.5
     } else {
         MIN_COL_SEPARATOR_GAP
     };
-    cols.windows(2).all(|w| w[1].left - w[0].right >= min_gap)
+    cols.windows(2).all(|w| {
+        let gap = w[1].left - w[0].right;
+        gap >= min_gap
+            || (gap >= 2.0 && gutter_has_strong_column_anchor(bands, w[0].right, w[1].left))
+    })
 }
 
 fn count_occupied_cols(band: &RowBand, cols: &[ColInterval]) -> usize {
