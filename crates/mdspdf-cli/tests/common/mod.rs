@@ -122,3 +122,130 @@ pub fn chinese_pdf(path: &Path) {
     page.set("Contents", content);
     doc.save(path).unwrap();
 }
+
+fn merged_table_grid_commands() -> &'static str {
+    "0.8 w \
+     60 700 m 420 700 l S \
+     180 670 m 420 670 l S \
+     60 640 m 420 640 l S \
+     180 610 m 420 610 l S \
+     60 530 m 420 530 l S \
+     60 530 m 60 700 l S \
+     180 530 m 180 700 l S \
+     300 530 m 300 670 l S \
+     420 530 m 420 700 l S "
+}
+
+fn table_text_commands(cells: &[(&str, f32, f32)]) -> String {
+    let mut out = String::from(merged_table_grid_commands());
+    for (text, x, y) in cells {
+        out.push_str(&format!("BT /F1 10 Tf {x} {y} Td ({text}) Tj ET "));
+    }
+    out
+}
+
+pub fn merged_table_pdf(path: &Path) {
+    pdf(path, 1, false);
+    let mut doc = Document::load(path).unwrap();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica"
+    });
+    let stream_data = table_text_commands(&[
+        ("Region", 72.0, 666.0),
+        ("FY2024 Summary", 225.0, 681.0),
+        ("Revenue", 192.0, 651.0),
+        ("Profit", 312.0, 651.0),
+        ("East", 72.0, 585.0),
+        ("520.0", 192.0, 621.0),
+        ("110.5", 312.0, 621.0),
+        ("480.0", 192.0, 590.0),
+        ("Adjusted", 192.0, 548.0),
+        ("96.2", 312.0, 570.0),
+    ]);
+    let content = doc.add_object(Stream::new(dictionary! {}, stream_data.into_bytes()));
+    let page = *doc.get_pages().get(&1).unwrap();
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set(
+        "Resources",
+        dictionary! {"Font" => dictionary! {"F1" => font}},
+    );
+    page.set("Contents", content);
+    doc.save(path).unwrap();
+}
+
+pub fn chinese_merged_table_pdf(path: &Path) {
+    pdf(path, 1, false);
+    let mut doc = Document::load(path).unwrap();
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+        /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def \
+        /CMapName /ZhTable def /CMapType 2 def \
+        1 begincodespacerange <00> <FF> endcodespacerange \
+        20 beginbfchar \
+        <41> <533A> <42> <57DF> <43> <5E74> <44> <5EA6> <45> <8425> \
+        <46> <6536> <47> <6536> <48> <5165> <49> <5229> <4A> <6DA6> \
+        <4B> <534E> <4C> <4E1C> <4D> <542B> <4E> <7A0E> <4F> <5408> \
+        <50> <8BA1> <51> <660E> <52> <7EC6> <53> <603B> <54> <989D> \
+        endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    let unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "ToUnicode" => unicode
+    });
+    let stream_data = table_text_commands(&[
+        ("AB", 72.0, 666.0),
+        ("CDEF", 225.0, 681.0),
+        ("GH", 192.0, 651.0),
+        ("IJ", 312.0, 651.0),
+        ("KL", 72.0, 585.0),
+        ("OP", 192.0, 621.0),
+        ("ST", 312.0, 621.0),
+        ("MN", 192.0, 590.0),
+        ("QR", 192.0, 548.0),
+        ("OPST", 312.0, 570.0),
+    ]);
+    let content = doc.add_object(Stream::new(dictionary! {}, stream_data.into_bytes()));
+    let page = *doc.get_pages().get(&1).unwrap();
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set(
+        "Resources",
+        dictionary! {"Font" => dictionary! {"F1" => font}},
+    );
+    page.set("Contents", content);
+    doc.save(path).unwrap();
+}
+
+pub fn year_and_code_pdf(path: &Path) {
+    pdf(path, 1, false);
+    let mut doc = Document::load(path).unwrap();
+    let body_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica"
+    });
+    let mono_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier"
+    });
+    let stream_data = concat!(
+        "BT /F1 18 Tf 60 750 Td (Annual Report) Tj ET ",
+        "BT /F1 10 Tf 60 715 Td (2025. Annual review summary for all regions and teams.) Tj ET ",
+        "BT /F1 10 Tf 60 701 Td (Detailed metrics follow in the next section.) Tj ET ",
+        "BT /F2 10 Tf 60 665 Td (fn check\\(x: i32\\) {) Tj ET ",
+        "BT /F2 10 Tf 72 651 Td (x < 10 && x > 0) Tj ET ",
+        "BT /F2 10 Tf 60 637 Td (}) Tj ET"
+    );
+    let content = doc.add_object(Stream::new(dictionary! {}, stream_data.as_bytes().to_vec()));
+    let page = *doc.get_pages().get(&1).unwrap();
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set(
+        "Resources",
+        dictionary! {"Font" => dictionary! {"F1" => body_font, "F2" => mono_font}},
+    );
+    page.set("Contents", content);
+    doc.save(path).unwrap();
+}

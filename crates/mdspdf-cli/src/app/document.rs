@@ -18,14 +18,21 @@ pub(super) fn run_document_convert(
         && matches!(target, Format::Gfm | Format::Markdown | Format::Txt)
     {
         count = strip_images(input, &stripped, source, pandoc, budget)?;
-        ("json", stripped.as_path())
+        ("json", stripped)
+    } else if source == Format::Gfm
+        && matches!(target, Format::Docx | Format::Markdown | Format::Txt)
+    {
+        match bridge_gfm_html_tables(input, temporary.path(), pandoc, budget)? {
+            Some(path) => ("json", path),
+            None => (source.name(), input.to_path_buf()),
+        }
     } else {
-        (source.name(), input)
+        (source.name(), input.to_path_buf())
     };
     pandoc
         .convert(
             &ConvertRequest {
-                input: input_path,
+                input: &input_path,
                 output,
                 from,
                 to: target.name(),

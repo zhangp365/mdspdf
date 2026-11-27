@@ -1,7 +1,7 @@
 mod content;
 mod images;
 mod pdf_ops;
-mod text;
+pub(crate) mod text;
 use anyhow::{Context, Result};
 use content::*;
 use engine_pdfium::PdfiumEngine;

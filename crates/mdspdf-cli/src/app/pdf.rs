@@ -83,12 +83,17 @@ impl PdfConversion<'_> {
                 .chain(args.resource_path.iter().flat_map(std::env::split_paths)),
         )
         .map_err(|e| Failure::from_code(ErrorCode::InvalidArguments, e.to_string()))?;
+        let bridged = bridge_gfm_html_tables(extracted, task_dir, pandoc, deadline)?;
+        let (from, input_path) = match bridged.as_deref() {
+            Some(path) => ("json", path),
+            None => (Format::Gfm.name(), extracted),
+        };
         pandoc
             .convert(
                 &ConvertRequest {
-                    input: extracted,
+                    input: input_path,
                     output,
-                    from: Format::Gfm.name(),
+                    from,
                     to,
                     resource_path: Some(&resource_paths),
                     reference_doc: reference.as_deref(),

@@ -1,3 +1,4 @@
+mod bridge;
 mod document;
 mod docx;
 mod pdf;
@@ -6,6 +7,7 @@ use crate::{
     cli::{Args, Route},
     worker::{PdfTarget, Request, Task, TaskSpec},
 };
+use bridge::*;
 use document::*;
 use docx::*;
 use mdspdf_core::{

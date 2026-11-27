@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use mdspdf_core::{PageNumber, Password, PdfEngine, PdfSource, TextExtractor, versions};
 use std::fs;
+use std::io::Read;
 #[cfg(feature = "test-hooks")]
 use std::process::Command;
 
@@ -27,7 +28,6 @@ fn cancellation_preserves_destination_and_other_instance() {
     assert_eq!(info["pages"], 3);
     assert_eq!(slow.wait().unwrap().code(), Some(130));
     let mut stdout = String::new();
-    use std::io::Read;
     slow.stdout
         .take()
         .unwrap()
@@ -462,7 +462,6 @@ fn pdf_docx_templates_media_and_partial_delivery() {
     let result = report(&[chinese.as_os_str(), "-o".as_ref(), output.as_os_str()], 0);
     assert_eq!(result["template"], "builtin:zh");
     let mut package = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
-    use std::io::Read;
     let mut styles = String::new();
     package
         .by_name("word/styles.xml")
@@ -937,4 +936,176 @@ fn qpdf_and_pdfium_coexist_across_exceptions_and_version_doctor() {
         doctor["pdf_operations"]["engines"]["pdfium"],
         versions::PDFIUM_VERSION
     );
+}
+
+fn read_docx_entry(path: &std::path::Path, entry: &str) -> String {
+    let mut package = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    let mut text = String::new();
+    package
+        .by_name(entry)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+fn assert_contains_all(haystack: &str, expected: &[&str], label: &str) {
+    for needle in expected {
+        assert!(
+            haystack.contains(needle),
+            "missing `{needle}` in {label}:\n{haystack}"
+        );
+    }
+}
+
+#[test]
+fn merged_table_pdf_preserves_spans_and_breaks_across_md_txt_docx() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("merged.pdf");
+    merged_table_pdf(&input);
+    let cells = [
+        "Region",
+        "FY2024 Summary",
+        "Revenue",
+        "Profit",
+        "East",
+        "520.0",
+        "110.5",
+        "480.0",
+        "Adjusted",
+        "96.2",
+    ];
+
+    let md_out = dir.path().join("merged.md");
+    report(&[input.as_os_str(), "-o".as_ref(), md_out.as_os_str()], 0);
+    let md = fs::read_to_string(&md_out).unwrap();
+    assert_contains_all(
+        &md,
+        &["<table>", "rowspan=\"2\"", "colspan=\"2\"", "<br>"],
+        "md",
+    );
+    assert_contains_all(&md, &cells, "md");
+
+    let txt_out = dir.path().join("merged.txt");
+    report(&[input.as_os_str(), "-o".as_ref(), txt_out.as_os_str()], 0);
+    let txt = fs::read_to_string(&txt_out).unwrap();
+    for forbidden in ["<table", "<tr", "<td", "<th", "<br", "rowspan", "colspan"] {
+        assert!(
+            !txt.contains(forbidden),
+            "raw HTML `{forbidden}` leaked into txt:\n{txt}"
+        );
+    }
+    assert_contains_all(&txt, &cells, "txt");
+
+    let docx_out = dir.path().join("merged.docx");
+    report(&[input.as_os_str(), "-o".as_ref(), docx_out.as_os_str()], 0);
+    let doc_xml = read_docx_entry(&docx_out, "word/document.xml");
+    assert_contains_all(
+        &doc_xml,
+        &["<w:tbl>", "<w:gridSpan", "<w:vMerge", "<w:br"],
+        "word/document.xml",
+    );
+    assert_contains_all(&doc_xml, &cells, "word/document.xml");
+}
+
+#[test]
+fn chinese_merged_table_pdf_selects_zh_template_and_preserves_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("zh-merged.pdf");
+    chinese_merged_table_pdf(&input);
+    let docx_out = dir.path().join("zh-merged.docx");
+    let result = report(&[input.as_os_str(), "-o".as_ref(), docx_out.as_os_str()], 0);
+    assert_eq!(result["template"], "builtin:zh", "{result}");
+
+    let styles = read_docx_entry(&docx_out, "word/styles.xml");
+    assert!(styles.contains("宋体") && styles.contains("黑体"));
+
+    let doc_xml = read_docx_entry(&docx_out, "word/document.xml");
+    assert_contains_all(
+        &doc_xml,
+        &[
+            "<w:tbl>",
+            "<w:gridSpan",
+            "<w:vMerge",
+            "<w:br",
+            "区域",
+            "年度营收",
+            "收入",
+            "利润",
+            "华东",
+            "合计",
+            "总额",
+            "含税",
+            "明细",
+        ],
+        "Chinese DOCX",
+    );
+}
+
+#[test]
+fn gfm_html_table_and_br_bridge_into_docx_without_breaking_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let md_in = dir.path().join("mixed.md");
+    fs::write(
+        &md_in,
+        concat!(
+            "# Report\n\n",
+            "| Name | Notes |\n",
+            "|---|---|\n",
+            "| Alpha | First<br>Second |\n\n",
+            "<table>\n",
+            "<thead>\n",
+            "<tr><th rowspan=\"2\">Dept</th><th colspan=\"2\">Totals</th></tr>\n",
+            "<tr><th>Q1</th><th>Q2</th></tr>\n",
+            "</thead>\n",
+            "<tbody>\n",
+            "<tr><td>Core</td><td>10</td><td>20</td></tr>\n",
+            "</tbody>\n",
+            "</table>\n\n",
+            "```html\n<table><tr><td>LiteralCode</td></tr></table>\n```\n",
+        ),
+    )
+    .unwrap();
+    let docx_out = dir.path().join("mixed.docx");
+    report(&[md_in.as_os_str(), "-o".as_ref(), docx_out.as_os_str()], 0);
+    let doc_xml = read_docx_entry(&docx_out, "word/document.xml");
+    assert_contains_all(
+        &doc_xml,
+        &[
+            "<w:gridSpan",
+            "<w:vMerge",
+            "<w:br",
+            "First",
+            "Second",
+            "Dept",
+            "Totals",
+            "Core",
+            "LiteralCode",
+        ],
+        "mixed DOCX",
+    );
+}
+
+#[test]
+fn year_leading_paragraph_and_monospace_code_survive_pdf_to_md_and_docx() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("code-year.pdf");
+    year_and_code_pdf(&input);
+
+    let md_out = dir.path().join("code-year.md");
+    report(&[input.as_os_str(), "-o".as_ref(), md_out.as_os_str()], 0);
+    let md = fs::read_to_string(&md_out).unwrap();
+    assert!(md.contains("2025\\."), "expected escaped year in md:\n{md}");
+    assert!(md.contains("```"), "expected code fence in md:\n{md}");
+    assert!(
+        md.contains("fn check(x: i32) {") && md.contains("x < 10 && x > 0"),
+        "expected raw code lines in md:\n{md}"
+    );
+
+    let docx_out = dir.path().join("code-year.docx");
+    report(&[input.as_os_str(), "-o".as_ref(), docx_out.as_os_str()], 0);
+    let doc_xml = read_docx_entry(&docx_out, "word/document.xml");
+    assert!(doc_xml.contains("2025."));
+    assert!(doc_xml.contains("Annual review summary"));
+    assert!(doc_xml.contains("fn check(x: i32) {"));
 }

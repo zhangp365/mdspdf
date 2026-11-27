@@ -33,19 +33,33 @@ pub(super) fn reference(
 fn is_chinese(text: &str) -> bool {
     let mut cjk = 0usize;
     let mut total = 0usize;
-    for event in pulldown_cmark::Parser::new_ext(text, pulldown_cmark::Options::ENABLE_TABLES) {
-        let (pulldown_cmark::Event::Text(text) | pulldown_cmark::Event::Code(text)) = event else {
-            continue;
-        };
-        for ch in text.chars().filter(|c| c.is_alphanumeric()) {
-            total += 1;
-            if matches!(ch as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
-            {
-                cjk += 1;
+    let options =
+        pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_STRIKETHROUGH;
+    for event in pulldown_cmark::Parser::new_ext(text, options) {
+        match event {
+            pulldown_cmark::Event::Text(text) | pulldown_cmark::Event::Code(text) => {
+                count_language_chars(&text, &mut cjk, &mut total);
             }
+            pulldown_cmark::Event::Html(html) | pulldown_cmark::Event::InlineHtml(html) => {
+                let stripped = crate::worker::text::strip_html_tags(&html);
+                count_language_chars(&stripped, &mut cjk, &mut total);
+            }
+            _ => {}
         }
     }
     total > 0 && cjk * 5 >= total
+}
+
+fn count_language_chars(text: &str, cjk: &mut usize, total: &mut usize) {
+    for ch in text.chars().filter(|c| c.is_alphanumeric()) {
+        *total += 1;
+        if matches!(
+            ch as u32,
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af
+        ) {
+            *cjk += 1;
+        }
+    }
 }
 
 pub(super) fn verify_media(path: &Path, expected: u64) -> Result<(), Failure> {
@@ -94,5 +108,35 @@ mod tests {
         assert!(!is_chinese("Editable English body"));
         assert!(is_chinese("中abcd"));
         assert!(!is_chinese("中abcde"));
+    }
+
+    #[test]
+    fn detects_chinese_inside_html_merged_cell_tables() {
+        let zh_table = "\
+<table>
+<thead>
+<tr><th rowspan=\"2\">区域</th><th colspan=\"2\">年度营收指标</th></tr>
+<tr><th>收入</th><th>利润</th></tr>
+</thead>
+<tbody>
+<tr><td rowspan=\"2\">华东大区</td><td>520</td><td>110</td></tr>
+<tr><td>480</td><td>96</td></tr>
+</tbody>
+</table>
+";
+        assert!(is_chinese(zh_table));
+
+        let en_table = "\
+<table>
+<thead>
+<tr><th rowspan=\"2\">Region</th><th colspan=\"2\">FY2024 Summary</th></tr>
+<tr><th>Revenue</th><th>Profit</th></tr>
+</thead>
+<tbody>
+<tr><td>East</td><td>520</td><td>110</td></tr>
+</tbody>
+</table>
+";
+        assert!(!is_chinese(en_table));
     }
 }
