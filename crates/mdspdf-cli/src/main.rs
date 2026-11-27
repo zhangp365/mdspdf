@@ -136,10 +136,11 @@ fn dispatch(
     }
     if args.version {
         let text = format!(
-            "mdspdf {}\nqpdf {}\npdf-inspector {}\nPandoc >= {}（按需使用系统版本）\n",
+            "mdspdf {}\nqpdf {}\nPDFium {}\nopendataloader-rs {}\nPandoc >= {}（按需使用系统版本）\n",
             env!("CARGO_PKG_VERSION"),
             versions::QPDF_VERSION,
-            versions::INSPECTOR_VERSION,
+            versions::PDFIUM_VERSION,
+            versions::OPENDATALOADER_RS_VERSION,
             versions::PANDOC_MIN_VERSION
         );
         let _ = console::write_stdout_text(&text);

@@ -1,11 +1,10 @@
 [package]
-name = "engine-inspector"
+name = "engine-pdfium"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-serde.workspace = true
 mdspdf-core = { path = "../mdspdf-core" }
-pdf-inspector = { version = "=1.26.1", default-features = false }
+opendataloader-rs = { path = "../../ports/opendataloader-rs" }

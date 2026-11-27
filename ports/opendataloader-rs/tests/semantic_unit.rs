@@ -257,6 +257,36 @@ fn header_footer_close_footer_lines_and_single_page_protection() {
             .iter()
             .any(|n| n.text().contains("首页大标题"))
     );
+
+    let single_line_pages: Vec<_> = (0..4u32)
+        .map(|p| {
+            make_raw_page(
+                p,
+                595.0,
+                842.0,
+                vec![make_raw_span(
+                    &format!("Unique source page {}", p + 1),
+                    30.0,
+                    700.0,
+                    200.0,
+                    712.0,
+                    12.0,
+                    700.0,
+                )],
+            )
+        })
+        .collect();
+    let multi_single = analyze_document(
+        &make_raw_document(single_line_pages),
+        &LayoutConfig::default(),
+    );
+    for (idx, page) in multi_single.pages.iter().enumerate() {
+        assert!(page.headers_footers.is_empty());
+        assert!(page.nodes.iter().any(|n| {
+            n.text()
+                .contains(&format!("Unique source page {}", idx + 1))
+        }));
+    }
 }
 
 #[test]

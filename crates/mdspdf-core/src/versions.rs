@@ -1,5 +1,6 @@
 pub const QPDF_VERSION: &str = "12.4.2";
-pub const INSPECTOR_VERSION: &str = "1.26.1";
+pub const PDFIUM_VERSION: &str = "149.0.7809.0";
+pub const OPENDATALOADER_RS_VERSION: &str = "0.1.0";
 pub const PANDOC_MIN_VERSION: &str = "3.10";
 pub const PANDOC_MIN_MAJOR: u32 = 3;
 pub const PANDOC_MIN_MINOR: u32 = 10;

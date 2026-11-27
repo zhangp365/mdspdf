@@ -1,8 +1,14 @@
 use super::*;
+
+fn record_extractor_engines(report: &mut Value) {
+    report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
+    report["engines"]["opendataloader-rs"] = json!(versions::OPENDATALOADER_RS_VERSION);
+}
+
 pub(super) fn run_info(
     task: &Job,
     info: &PdfInspection,
-    inspector: &dyn TextExtractor,
+    extractor: &dyn TextExtractor,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
@@ -14,7 +20,7 @@ pub(super) fn run_info(
     let selected = (1..=info.pages)
         .map(|page| PageNumber::try_from(page).expect("一基页码"))
         .collect::<Vec<_>>();
-    match task.extract(inspector, &selected) {
+    match task.extract(extractor, &selected) {
         Ok(pages) => {
             report["pages_needing_ocr"] = json!(
                 pages
@@ -29,19 +35,19 @@ pub(super) fn run_info(
             warnings.push(json!({"code": "scan_detection_unavailable", "message": e.to_string()}));
         }
     }
-    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
+    record_extractor_engines(report);
     Ok(())
 }
 
 pub(super) fn run_convert(
     task: &Job,
     info: &PdfInspection,
-    inspector: &dyn TextExtractor,
+    extractor: &dyn TextExtractor,
     pdf: &dyn PdfEngine,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
-    let extracted = readable_pages(task, info, inspector, report, warnings)?;
+    let extracted = readable_pages(task, info, extractor, report, warnings)?;
     let processed = extracted.iter().map(|p| p.page).collect::<Vec<_>>();
     let media = if matches!(
         task.spec,
@@ -64,26 +70,33 @@ pub(super) fn run_convert(
     );
     let mut markdown = String::new();
     for page in extracted.into_iter().filter(|p| !p.needs_ocr) {
+        let mut page_body = if plain {
+            text::plain_text(&page.markdown)
+        } else {
+            page.markdown.trim().to_owned()
+        };
+        if !plain && let Some(media) = &media {
+            for image in media.iter().filter(|i| {
+                i["pages"]
+                    .as_array()
+                    .is_some_and(|p| p.contains(&json!(page.page)))
+            }) {
+                if !page_body.is_empty() {
+                    page_body.push_str("\n\n");
+                }
+                page_body.push_str(&format!(
+                    "![](media/{})",
+                    image["file"].as_str().context("无效图片名")?
+                ));
+            }
+        }
+        if page_body.is_empty() {
+            continue;
+        }
         if !markdown.is_empty() {
             markdown.push_str(if plain { "\x0c" } else { "\n\n" });
         }
-        if plain {
-            markdown.push_str(&text::plain_text(&page.markdown));
-        } else {
-            markdown.push_str(page.markdown.trim());
-            if let Some(media) = &media {
-                for image in media.iter().filter(|i| {
-                    i["pages"]
-                        .as_array()
-                        .is_some_and(|p| p.contains(&json!(page.page)))
-                }) {
-                    markdown.push_str(&format!(
-                        "\n\n![](media/{})",
-                        image["file"].as_str().context("无效图片名")?
-                    ));
-                }
-            }
-        }
+        markdown.push_str(&page_body);
     }
     markdown.push('\n');
     let output = task.output.as_deref().context("缺少输出路径")?;
@@ -91,12 +104,12 @@ pub(super) fn run_convert(
     Ok(())
 }
 
-pub(super) fn run_baseline(task: &Job, inspector: &dyn TextExtractor) -> Result<()> {
+pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<()> {
     let output = task.output.as_deref().context("缺少输出路径")?;
     let report = if let Some(bytes) = &task.decrypted {
-        inspector.baseline_memory(bytes.as_ref())?
+        extractor.baseline_memory(bytes.as_ref())?
     } else {
-        inspector.baseline(&task.inputs[0])?
+        extractor.baseline(&task.inputs[0])?
     };
     fs::write(output, serde_json::to_vec_pretty(&report)?)?;
     Ok(())
@@ -145,13 +158,13 @@ fn docx_media(
 fn readable_pages(
     task: &Job,
     info: &PdfInspection,
-    inspector: &dyn TextExtractor,
+    extractor: &dyn TextExtractor,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
     let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
     let extracted = task
-        .extract(inspector, &pages)
+        .extract(extractor, &pages)
         .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
     let skipped = extracted
         .iter()
@@ -173,7 +186,7 @@ fn readable_pages(
     }
     report["processed_pages"] = json!(processed);
     report["skipped_pages"] = json!(skipped);
-    report["engines"]["pdf-inspector"] = json!(versions::INSPECTOR_VERSION);
+    record_extractor_engines(report);
     if !skipped.is_empty() {
         report["status"] = json!("partial");
         warnings.push(json!({"code": "needs_ocr", "pages": skipped}));

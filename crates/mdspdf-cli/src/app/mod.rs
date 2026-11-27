@@ -220,7 +220,10 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
     let pdf_ok = report["pages"] == 1
         && report["pages_needing_ocr"]
             .as_array()
-            .is_some_and(|p| p.is_empty());
+            .is_some_and(|p| p.is_empty())
+        && report["engines"]["pdfium"].as_str() == Some(versions::PDFIUM_VERSION)
+        && report["engines"]["opendataloader-rs"].as_str()
+            == Some(versions::OPENDATALOADER_RS_VERSION);
     let pandoc = match discover(deadline, raw) {
         Ok(pandoc) => {
             let md = task.join("probe.md");
@@ -254,7 +257,20 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
         "status": "ok",
         "operation": Operation::Doctor.as_str(),
         "outputs": [],
-        "pdf_operations": {"available": pdf_ok, "engines": report["engines"]},
+        "pdf_operations": {
+            "available": pdf_ok,
+            "engines": report["engines"],
+            "pdfium": {
+                "available": pdf_ok,
+                "static": true,
+                "version": versions::PDFIUM_VERSION
+            },
+            "layout_engine": {
+                "name": "opendataloader-rs",
+                "available": pdf_ok,
+                "version": versions::OPENDATALOADER_RS_VERSION
+            }
+        },
         "document_conversion": pandoc,
         "warnings": []
     }))

@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use mdspdf_core::{PageNumber, Password, PdfEngine, PdfSource, TextExtractor, versions};
 use std::fs;
 #[cfg(feature = "test-hooks")]
 use std::process::Command;
@@ -633,7 +634,6 @@ fn password_plaintext_never_enters_request_or_diagnostics() {
 
 #[test]
 fn baseline_path_and_decrypted_memory_agree() {
-    use mdspdf_core::{PdfEngine, TextExtractor};
     let Some(directory) = std::env::var_os("MDSPDF_BASELINE_DIR") else {
         return;
     };
@@ -647,13 +647,11 @@ fn baseline_path_and_decrypted_memory_agree() {
         let pages = (1..=info.pages)
             .map(|p| p.try_into().unwrap())
             .collect::<Vec<_>>();
-        let direct = engine_inspector::InspectorEngine
-            .extract(&path, &pages)
-            .unwrap();
+        let direct = engine_pdfium::PdfiumEngine.extract(&path, &pages).unwrap();
         let bytes = engine_qpdf::QpdfEngine
             .decrypt_to_memory(path.as_path().into())
             .unwrap();
-        let memory = engine_inspector::InspectorEngine
+        let memory = engine_pdfium::PdfiumEngine
             .extract_memory(bytes.as_ref(), &pages)
             .unwrap();
         assert_eq!(
@@ -828,4 +826,115 @@ fn jpeg_soft_mask_is_combined_as_png_alpha() {
         }
     }
     assert_eq!(alpha_count, 2);
+}
+
+#[test]
+fn encrypted_pdf_memory_extraction_matches_plaintext_via_pdfium() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain.pdf");
+    let encrypted = dir.path().join("encrypted.pdf");
+    let pass_file = dir.path().join("pass.txt");
+    pdf(&plain, 3, false);
+    fs::write(&pass_file, "stage5-secret\n").unwrap();
+    report(
+        &[
+            "encrypt".as_ref(),
+            plain.as_os_str(),
+            "--password-file".as_ref(),
+            pass_file.as_os_str(),
+            "-o".as_ref(),
+            encrypted.as_os_str(),
+        ],
+        0,
+    );
+    let pages: Vec<PageNumber> = (1..=3).map(|p| p.try_into().unwrap()).collect();
+    let direct = engine_pdfium::PdfiumEngine.extract(&plain, &pages).unwrap();
+    let password = Password::read(&pass_file).unwrap();
+    let decrypted = engine_qpdf::QpdfEngine
+        .decrypt_to_memory(PdfSource {
+            path: &encrypted,
+            password: Some(&password),
+        })
+        .unwrap();
+    let from_memory = engine_pdfium::PdfiumEngine
+        .extract_memory(decrypted.as_ref(), &pages)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&direct).unwrap(),
+        serde_json::to_value(&from_memory).unwrap()
+    );
+    let base_direct = engine_pdfium::PdfiumEngine.baseline(&plain).unwrap();
+    let base_mem = engine_pdfium::PdfiumEngine
+        .baseline_memory(decrypted.as_ref())
+        .unwrap();
+    assert_eq!(base_direct.pages, base_mem.pages);
+    assert_eq!(base_direct.pages_needing_ocr, base_mem.pages_needing_ocr);
+    assert_eq!(base_direct.markdown, base_mem.markdown);
+}
+
+#[test]
+fn qpdf_and_pdfium_coexist_across_exceptions_and_version_doctor() {
+    let dir = tempfile::tempdir().unwrap();
+    let valid = dir.path().join("valid.pdf");
+    pdf(&valid, 1, false);
+    let valid_bytes = fs::read(&valid).unwrap();
+    let bad_xref = dir.path().join("bad-xref.pdf");
+    fs::write(
+        &bad_xref,
+        b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 99 0 R >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n",
+    )
+    .unwrap();
+    let bad_flate = b"%PDF-1.5\n1 0 obj\n<< /Type /XRef /Size 2 /W [1 2 1] /Filter /FlateDecode /Length 24 >>\nstream\n\x78\x9cINVALID_ZLIB_PAYLOAD!!\nendstream\nendobj\nstartxref\n9\n%%EOF\n";
+    let bad_flate_path = dir.path().join("bad-flate.pdf");
+    fs::write(&bad_flate_path, bad_flate).unwrap();
+
+    for _ in 0..3 {
+        assert!(engine_qpdf::QpdfEngine.page_count(&bad_xref).is_err());
+        assert!(
+            engine_qpdf::QpdfEngine
+                .decrypt_to_memory(PdfSource::from(bad_flate_path.as_path()))
+                .is_err()
+        );
+        assert!(engine_pdfium::PdfiumEngine.baseline(&bad_xref).is_err());
+        assert!(
+            engine_pdfium::PdfiumEngine
+                .baseline_memory(bad_flate)
+                .is_err()
+        );
+        let ok = engine_pdfium::PdfiumEngine
+            .baseline_memory(&valid_bytes)
+            .unwrap();
+        assert_eq!(ok.pages, 1);
+        assert!(ok.markdown.unwrap().contains("Unique source page 1"));
+        assert_eq!(engine_qpdf::QpdfEngine.page_count(&valid).unwrap(), 1);
+    }
+
+    let version_out = run(&["--version".as_ref()]);
+    assert!(version_out.status.success());
+    let version_text = String::from_utf8(version_out.stdout).unwrap();
+    assert!(
+        version_text.contains(versions::PDFIUM_VERSION),
+        "{version_text}"
+    );
+    assert!(
+        version_text.contains(versions::OPENDATALOADER_RS_VERSION),
+        "{version_text}"
+    );
+    assert!(!version_text.contains("pdf-inspector"), "{version_text}");
+
+    let doctor = report(&["doctor".as_ref()], 0);
+    assert_eq!(doctor["pdf_operations"]["available"], true);
+    assert_eq!(doctor["pdf_operations"]["pdfium"]["static"], true);
+    assert_eq!(
+        doctor["pdf_operations"]["pdfium"]["version"],
+        versions::PDFIUM_VERSION
+    );
+    assert_eq!(
+        doctor["pdf_operations"]["layout_engine"]["version"],
+        versions::OPENDATALOADER_RS_VERSION
+    );
+    assert_eq!(
+        doctor["pdf_operations"]["engines"]["pdfium"],
+        versions::PDFIUM_VERSION
+    );
 }

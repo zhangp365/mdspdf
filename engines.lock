@@ -30,12 +30,6 @@
       "jpeg_nbits_table": "mdspdf_qpdf_jpeg_nbits_table"
     }
   },
-  "pdf-inspector": {
-    "version": "1.26.1",
-    "source": "crates.io",
-    "default_features": false,
-    "checksum": "see Cargo.lock"
-  },
   "pandoc": {
     "minimum_version": "3.10",
     "policy": "M0 暂以实测版本作为兼容下限，不推断更早版本兼容；双平台验收结果见 docs/M0验收.md。",

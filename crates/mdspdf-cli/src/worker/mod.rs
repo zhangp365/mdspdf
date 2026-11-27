@@ -4,7 +4,7 @@ mod pdf_ops;
 mod text;
 use anyhow::{Context, Result};
 use content::*;
-use engine_inspector::InspectorEngine;
+use engine_pdfium::PdfiumEngine;
 use engine_qpdf::QpdfEngine;
 use mdspdf_core::{
     DecryptedPdf, ErrorCode, Failure, Operation, PageNumber, PageOrder, PageSelection, Password,
@@ -154,13 +154,13 @@ impl Job {
     }
     fn extract(
         &self,
-        inspector: &dyn TextExtractor,
+        extractor: &dyn TextExtractor,
         pages: &[PageNumber],
     ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
         if let Some(bytes) = &self.decrypted {
-            inspector.extract_memory(bytes.as_ref(), pages)
+            extractor.extract_memory(bytes.as_ref(), pages)
         } else {
-            inspector.extract(&self.inputs[0], pages)
+            extractor.extract(&self.inputs[0], pages)
         }
     }
 }
@@ -243,7 +243,7 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
             Request::Task(task) => perform(
                 task,
                 &QpdfEngine,
-                &InspectorEngine,
+                &PdfiumEngine,
                 request.parent().context("缺少任务目录")?,
             ),
             #[cfg(feature = "test-hooks")]
@@ -265,7 +265,7 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
 fn perform(
     task: Task,
     pdf: &dyn PdfEngine,
-    inspector: &dyn TextExtractor,
+    extractor: &dyn TextExtractor,
     workspace: &Path,
 ) -> Result<Value> {
     let password = if matches!(task.spec, TaskSpec::Encrypt { .. }) {
@@ -308,7 +308,7 @@ fn perform(
         &task,
         &inspections,
         pdf,
-        inspector,
+        extractor,
         &mut report,
         &mut warnings,
     )?;
@@ -398,12 +398,12 @@ fn dispatch(
     task: &Job,
     inspections: &[PdfInspection],
     pdf: &dyn PdfEngine,
-    inspector: &dyn TextExtractor,
+    extractor: &dyn TextExtractor,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
     match task.spec.operation() {
-        Operation::Info => run_info(task, &inspections[0], inspector, report, warnings)?,
+        Operation::Info => run_info(task, &inspections[0], extractor, report, warnings)?,
         Operation::Merge => run_merge(task, inspections, pdf, report)?,
         Operation::ExtractPages => run_extract_pages(task, &inspections[0], pdf, report)?,
         Operation::Split => run_split(task, &inspections[0], pdf, report)?,
@@ -412,7 +412,7 @@ fn dispatch(
             run_rewrite(task, &inspections[0], pdf, report, warnings)?
         }
         Operation::Convert | Operation::ExtractText => {
-            run_convert(task, &inspections[0], inspector, pdf, report, warnings)?
+            run_convert(task, &inspections[0], extractor, pdf, report, warnings)?
         }
         Operation::Validate => run_validate(task, &inspections[0], pdf, report, warnings)?,
         Operation::ExtractImages => {
@@ -429,7 +429,7 @@ fn dispatch(
             report["images"] = manifest["images"].clone();
             report["skipped_images"] = manifest["skipped_images"].clone();
         }
-        Operation::Baseline => run_baseline(task, inspector)?,
+        Operation::Baseline => run_baseline(task, extractor)?,
         _ => anyhow::bail!("未知工作操作"),
     }
     Ok(())

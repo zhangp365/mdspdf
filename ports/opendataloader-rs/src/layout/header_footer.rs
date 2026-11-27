@@ -34,6 +34,9 @@ pub fn process_headers_and_footers_with_slots(
     let header_counts = detect_counts(pages, &filtered_sorted, true);
 
     for slot_idx in 0..pages.len() {
+        if filtered_sorted[slot_idx].len() <= 1 {
+            continue;
+        }
         let slot = SelectedPageSlot::new(slot_idx);
         let page_box = page_boxes.get(slot_idx).copied().flatten();
         let header_indices = select_region_indices(
