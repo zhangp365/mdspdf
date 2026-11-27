@@ -21,6 +21,7 @@ tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
 export PATH="/opt/pandoc-3.10/bin:$PATH"
 export CARGO_TARGET_DIR=/work/target/linux
 python3 xtask/native.py --with-qpdf-cli
+python3 xtask/sync_licenses.py --check --require-native
 python3 -m unittest discover -s xtask -p 'test_native_checks.py'
 cargo test --locked -p opendataloader-rs --no-default-features
 cargo fmt --all -- --check

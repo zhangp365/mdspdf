@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from check_binary import check_windows_archive
 from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
+from sync_licenses import check_licenses, check_native_parity
 
 
 class NativeChecks(unittest.TestCase):
@@ -66,6 +67,15 @@ class NativeChecks(unittest.TestCase):
         check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFText_CountChars'), nm_output=nm_ok)
         with self.assertRaises(RuntimeError):
             check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFPage_TransformAnnots'), nm_output=nm_ok)
+
+    def test_validates_release_license_bundle_and_detects_drift(self):
+        check_licenses(native_dir=Path('nonexistent-native-dir'), require_native=False)
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = Path(temporary) / 'pdfium'
+            (fake / 'licenses').mkdir(parents=True)
+            (fake / 'LICENSE').write_text('drifted license', encoding='utf-8')
+            with self.assertRaises(RuntimeError):
+                check_native_parity(Path(temporary))
 
 
 if __name__ == '__main__':
