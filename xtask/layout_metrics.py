@@ -1,6 +1,8 @@
 """Stage 0 的内容/结构观测；字符覆盖与相似度均不等于人工质量评分。"""
 from collections import Counter
+import csv
 from difflib import SequenceMatcher, unified_diff
+import hashlib
 from html.parser import HTMLParser
 import json
 import re
@@ -65,25 +67,60 @@ def nodes(node, tag):
             yield from nodes(item, tag)
 
 
+def table_rows_from_ast(table):
+    head, bodies, foot = table["c"][3:6]
+    return head[1] + [row for body in bodies for row in body[2] + body[3]] + foot[1]
+
+
 def table_data(ast):
     tables = []
     for table in nodes(ast, "Table"):
-        head, bodies, foot = table["c"][3:6]
-        rows = head[1] + [row for body in bodies for row in body[2] + body[3]] + foot[1]
+        rows = table_rows_from_ast(table)
         tables.append([[compact(visible(cell[4])) for cell in row[1]] for row in rows])
     return tables
+
+
+def table_span_count(ast):
+    spans = 0
+    for table in nodes(ast, "Table"):
+        for row in table_rows_from_ast(table):
+            for cell in row[1]:
+                if cell[2] > 1 or cell[3] > 1:
+                    spans += 1
+    return spans
+
+
+def parse_html_tables(ast, pandoc):
+    blocks = [
+        node["c"][1]
+        for node in nodes(ast, "RawBlock")
+        if node["c"][0] == "html" and "<table" in node["c"][1].lower()
+    ]
+    if not blocks:
+        return [], 0
+    payload = "\n".join(blocks).encode("utf-8")
+    html_ast = json.loads(
+        subprocess.check_output([pandoc, "--from=html", "--to=json"], input=payload, timeout=30)
+    )
+    return table_data(html_ast), table_span_count(html_ast)
 
 
 def ast_metrics(markdown, pandoc):
     ast = json.loads(subprocess.check_output([pandoc, "--from=gfm", "--to=json"], input=markdown.encode("utf-8"), timeout=30))
     text = visible(ast["blocks"])
-    tables = table_data(ast)
-    return {"visible_text": text, "tables": tables, "table_count": len(tables),
-            "table_rows": sum(map(len, tables)), "table_cells": sum(len(row) for table in tables for row in table),
+    gfm_tables = table_data(ast)
+    html_tables, html_spans = parse_html_tables(ast, pandoc)
+    all_tables = gfm_tables + html_tables
+    return {"visible_text": text, "tables": gfm_tables, "table_count": len(gfm_tables),
+            "table_rows": sum(map(len, gfm_tables)), "table_cells": sum(len(row) for table in gfm_tables for row in table),
+            "html_tables": html_tables, "html_table_blocks": len(html_tables),
+            "all_tables": all_tables, "total_table_count": len(all_tables),
+            "total_table_rows": sum(map(len, all_tables)),
+            "total_table_cells": sum(len(row) for table in all_tables for row in table),
+            "merged_span_cells": table_span_count(ast) + html_spans,
             "code_blocks": len(list(nodes(ast, "CodeBlock"))), "headings": len(list(nodes(ast, "Header"))),
             "paragraphs": len(list(nodes(ast, "Para"))), "images": len(list(nodes(ast, "Image"))),
             "ordered_list_starts": [n["c"][0][0] for n in nodes(ast, "OrderedList")],
-            "html_table_blocks": sum("<table" in n["c"][1].lower() for n in nodes(ast, "RawBlock") if n["c"][0] == "html"),
             "cjk_space_candidates": len(re.findall(rf"(?<=[{CJK}])[ \t]+(?=[{CJK}])", text)),
             "cjk_characters": len(re.findall(rf"[{CJK}]", text)),
             "replacement_characters": text.count("\ufffd"),
@@ -105,7 +142,6 @@ def coverage(expected, actual):
 
 
 def compare_engines(baseline, candidate, references, output, manifest, pandoc):
-    import csv
     samples = json.loads(manifest.read_text(encoding="utf-8"))["samples"]
     runs = {}
     for name, folder in [("inspector", baseline), ("java", candidate)]:
@@ -128,8 +164,6 @@ def compare_engines(baseline, candidate, references, output, manifest, pandoc):
         report["engine_markdown_similarity"] = round(SequenceMatcher(None, before, after, autojunk=False).ratio(), 6)
         if "markdown" in sample:
             reference = (references / (sample["id"] + ".md")).read_text(encoding="utf-8")
-            # compare_markdown 主入口已按清单 SHA 校验参考稿；此处仍单独核对。
-            import hashlib
             if hashlib.sha256(reference.encode()).hexdigest() != sample["markdown"]["sha256"]:
                 # Windows read_text 的通用换行不能改变原始参考稿摘要。
                 if hashlib.sha256((references / (sample["id"] + ".md")).read_bytes()).hexdigest() != sample["markdown"]["sha256"]:

@@ -26,7 +26,7 @@ PDFium 与 `opendataloader-rs` 已作为默认内容提取与版面分析引擎�
 cargo test --locked -p opendataloader-rs --no-default-features
 ```
 
-Stage 1A 静态联编历史记录见 [PDFium 静态联编验收](docs/PDFium-Stage1A验收.md)。
+Stage 1A 静态联编历史记录见 [PDFium 静态联编验收](docs/PDFium-Stage1A验收.md)，全量三方基线对比、双平台打包验收与架构审查见 [PDFium 移植验收](docs/PDFium移植验收.md)。
 
 运行 PDF 操作无需安装 qpdf 或 PDFium。Markdown/PDF 转 DOCX 需要系统 `PATH` 中的 Pandoc 3.10+；安装地址：[Pandoc 官方安装指南](https://pandoc.org/installing.html)。
 
@@ -44,10 +44,11 @@ python xtask/acceptance.py --binary target/release/mdspdf.exe
 python xtask/m1_acceptance.py --binary target/release/mdspdf.exe
 python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
 python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium
+python xtask/sync_licenses.py --check --require-native
 ```
 
 Linux 将示例二进制路径改为 `target/release/mdspdf`，容器脚本的路径为 `target/linux/release/mdspdf`。Windows 的依赖检查需在能找到 `dumpbin` 的开发者命令行运行。
 
 故障注入仅在 `test-hooks` 特性下编译。45 份公开 PDF 的来源、采集命令，以及 8 组 Markdown 和 8 组 Word 的参考文件见[测试 README](tests/README.md)。
 
-项目采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)。完整第三方发行材料及净环境发行验收在 M3 完成。
+项目采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)；静态链接原生库与上游移植组件的完整第三方声明与原始许可已归集至 [第三方许可汇总](assets/licenses/THIRD_PARTY_NOTICES.md)（供 M3 `mdspdf licenses` 打包）。净环境发行验收在 M3 完成。

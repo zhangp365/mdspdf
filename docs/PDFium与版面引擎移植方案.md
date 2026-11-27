@@ -1,6 +1,6 @@
 # PDFium 与版面引擎移植方案（替代 `pdf-inspector`）
 
-> 状态：**Stage 0 效果基线已完成存档，Stage 1A 静态联编已双平台验收通过**（2026-11-24，分别见 [Stage 0 预研对照](pdfium-layout-预研对照.md) 与 [PDFium-Stage1A验收.md](PDFium-Stage1A验收.md)）。静态单二进制技术路线已锁定，**无需启用动态库降级预案**。本文档保留已完成阶段的证据，并列出 Stage 1B–6 的详细执行方案。
+> 状态：**Stage 0–6 全部实施与双平台验收已完成**（2026-11-27，见 [Stage 0 预研对照](pdfium-layout-预研对照.md)、[Stage 1A 静态联编验收](PDFium-Stage1A验收.md) 与 [PDFium移植验收.md](PDFium移植验收.md)）。静态 `PDFium 149.0.7809.0` + 纯 Rust `opendataloader-rs 0.1.0` 已直接替换 `engine-inspector`，双平台单二进制体积较 M2 分别净减 2.03 MiB / 4.01 MiB，第三方许可发行材料已归集至 `assets/licenses/`。以下保留完整实施路线与验收基线作为技术存档。
 
 ---
 

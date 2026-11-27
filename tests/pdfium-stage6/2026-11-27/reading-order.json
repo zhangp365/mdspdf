@@ -1,0 +1,202 @@
+[
+  {
+    "id": "07-gazette-two-columns",
+    "criterion": "左栏至右栏，方括号小节依次出现",
+    "anchors": [
+      "进一步完善单位",
+      "【理论学习】",
+      "【概述】",
+      "外干部61人",
+      "【少数民族人才培养】",
+      "【加强学习，参政议政】",
+      "【党外知识分子工作】"
+    ],
+    "inspector": {
+      "positions": [
+        0,
+        43,
+        507,
+        748,
+        773,
+        839,
+        1109
+      ],
+      "all_present": true,
+      "order_correct": true
+    },
+    "java": {
+      "positions": [
+        4,
+        47,
+        511,
+        752,
+        777,
+        843,
+        1113
+      ],
+      "all_present": true,
+      "order_correct": true
+    },
+    "pdfium_rs": {
+      "positions": [
+        4,
+        47,
+        511,
+        752,
+        777,
+        843,
+        1113
+      ],
+      "all_present": true,
+      "order_correct": true
+    }
+  },
+  {
+    "id": "10-catalog-two-columns",
+    "criterion": "左栏八门课程完成后进入右栏两门课程",
+    "anchors": [
+      "KIN 755 Exercise",
+      "KIN 763 Motivation",
+      "KIN 766 Sociocultural",
+      "KIN 781 Muscle",
+      "KIN 795 Seminar",
+      "KIN 895 Master's Project",
+      "KIN 896 Directed",
+      "KIN 897 Independent Research",
+      "KIN 898 Master's Thesis",
+      "KIN 899 Independent Study"
+    ],
+    "inspector": {
+      "positions": [
+        55,
+        390,
+        693,
+        912,
+        1239,
+        1526,
+        2026,
+        2261,
+        2570,
+        2936
+      ],
+      "all_present": true,
+      "order_correct": true
+    },
+    "java": {
+      "positions": [
+        55,
+        911,
+        1356,
+        1575,
+        1902,
+        2188,
+        2688,
+        2922,
+        201,
+        567
+      ],
+      "all_present": true,
+      "order_correct": false
+    },
+    "pdfium_rs": {
+      "positions": [
+        55,
+        390,
+        693,
+        912,
+        1239,
+        1526,
+        2026,
+        2261,
+        2570,
+        2936
+      ],
+      "all_present": true,
+      "order_correct": true
+    }
+  },
+  {
+    "id": "31-art-history-spread",
+    "criterion": "左页正文续至右页上半段，再进入第二节",
+    "anchors": [
+      "与通常一般意义上理解",
+      "我们使用“比较美术学”的概念",
+      "很容易引起误读",
+      "二、“比较美术学”的中西视域"
+    ],
+    "inspector": {
+      "positions": [
+        466,
+        1274,
+        0,
+        1618
+      ],
+      "all_present": true,
+      "order_correct": false
+    },
+    "java": {
+      "positions": [
+        0,
+        808,
+        1026,
+        1492
+      ],
+      "all_present": true,
+      "order_correct": true
+    },
+    "pdfium_rs": {
+      "positions": [
+        0,
+        808,
+        1026,
+        1492
+      ],
+      "all_present": true,
+      "order_correct": true
+    }
+  },
+  {
+    "id": "43-word-en-budget-columns",
+    "criterion": "连续正文读完后再输出脚注，不在跨栏续段中插入脚注",
+    "anchors": [
+      "as of November 20,",
+      "2025. Because",
+      "In calendar year 2025",
+      "Smaller Sources of Revenues",
+      "Calculated duties are estimates"
+    ],
+    "inspector": {
+      "positions": [
+        1891,
+        -1,
+        2629,
+        3131,
+        1908
+      ],
+      "all_present": false,
+      "order_correct": false
+    },
+    "java": {
+      "positions": [
+        1956,
+        2168,
+        2699,
+        3201,
+        1973
+      ],
+      "all_present": true,
+      "order_correct": false
+    },
+    "pdfium_rs": {
+      "positions": [
+        1956,
+        2168,
+        2699,
+        3201,
+        1973
+      ],
+      "all_present": true,
+      "order_correct": false
+    }
+  }
+]

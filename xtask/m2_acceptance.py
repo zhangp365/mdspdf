@@ -155,6 +155,33 @@ def verify_stage5_tables_and_jpeg(work, root, record):
     jpeg_images = work / "jpeg-images"
     img_result = record("pdf jpeg+smask images", "extract-images", jpeg_pdf, "-o", jpeg_images)
     assert len(img_result["images"]) == 1 and img_result["images"][0]["format"] == "png", img_result
+    verify_stage6_partial_delivery(work, record)
+
+
+def write_mixed_ocr_pdf(path):
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>",
+        pdf_stream(b"", b"BT /F1 12 Tf 72 720 Td (Stage 6 readable page one content for partial delivery check.) Tj ET"),
+        pdf_stream(b"", b""),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    write_minimal_pdf(path, objects)
+
+
+def verify_stage6_partial_delivery(work, record):
+    mixed_pdf = work / "混合 扫描.pdf"
+    write_mixed_ocr_pdf(mixed_pdf)
+    blocked = work / "partial-blocked.md"
+    denied = record("pdf needs_ocr blocks default", mixed_pdf, "-o", blocked, code=4)
+    assert denied["error"]["code"] == "needs_ocr" and not blocked.exists(), denied
+    delivered = work / "partial-delivered.md"
+    partial = record("pdf allow-partial delivery", mixed_pdf, "--allow-partial", "-o", delivered, code=7)
+    assert partial["status"] == "partial", partial
+    assert partial["processed_pages"] == [1] and partial["skipped_pages"] == [2], partial
+    assert "Stage 6 readable page one content" in delivered.read_text(encoding="utf-8")
 
 
 def main():

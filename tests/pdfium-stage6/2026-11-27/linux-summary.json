@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-27T09:59:15.387888+08:00",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "machine": "x86_64",
+  "binary": "/work/target/linux/release/mdspdf",
+  "binary_bytes": 14485744,
+  "binary_sha256": "a9b51d04c90bd9c459f1c04e6cddd91aa71dfa4e368f17955f061577daf94bf1",
+  "git_head": "08bd57f3b46a74bf33572b854e6085177017f407",
+  "samples": 45,
+  "pages": 61,
+  "memory_method": "POSIX RUSAGE_CHILDREN ru_maxrss (peak RSS)",
+  "engines": {
+    "inspector": {
+      "total_wall_ms": 7122,
+      "median_wall_ms": 69,
+      "p95_wall_ms": 861,
+      "total_extraction_ms": 1527,
+      "median_extraction_ms": 22,
+      "median_peak_job_mib": null,
+      "max_peak_job_mib": null,
+      "mean_reference_char_coverage": 0.95774,
+      "mean_reference_md_similarity": 0.717755,
+      "mean_docx_cell_recall": 0.848485,
+      "total_gfm_tables": 50,
+      "total_html_tables": 0,
+      "total_tables": 50,
+      "total_merged_span_cells": 0,
+      "total_cjk_space_candidates": 807
+    },
+    "java": {
+      "total_wall_ms": 71104,
+      "median_wall_ms": 1443,
+      "p95_wall_ms": 2327,
+      "total_extraction_ms": null,
+      "median_extraction_ms": null,
+      "median_peak_job_mib": null,
+      "max_peak_job_mib": null,
+      "mean_reference_char_coverage": 0.958664,
+      "mean_reference_md_similarity": 0.705928,
+      "mean_docx_cell_recall": 0.949495,
+      "total_gfm_tables": 37,
+      "total_html_tables": 0,
+      "total_tables": 37,
+      "total_merged_span_cells": 0,
+      "total_cjk_space_candidates": 567
+    },
+    "pdfium_rs": {
+      "total_wall_ms": 10340,
+      "median_wall_ms": 220,
+      "p95_wall_ms": 296,
+      "total_extraction_ms": 2694,
+      "median_extraction_ms": 51,
+      "median_peak_job_mib": 11.66,
+      "max_peak_job_mib": 78.97,
+      "mean_reference_char_coverage": 0.958709,
+      "mean_reference_md_similarity": 0.883323,
+      "mean_docx_cell_recall": 0.939394,
+      "total_gfm_tables": 14,
+      "total_html_tables": 20,
+      "total_tables": 34,
+      "total_merged_span_cells": 69,
+      "total_cjk_space_candidates": 87
+    }
+  },
+  "rust_vs_java": {
+    "nonempty_samples": 40,
+    "mean_char_coverage": 0.998933,
+    "mean_seq_similarity": 0.96554
+  },
+  "reading_order_pass": {
+    "inspector": 2,
+    "java": 2,
+    "pdfium_rs": 3
+  },
+  "scan_ocr_check": {
+    "25-image-handwritten-chinese": [
+      1
+    ],
+    "26-image-textbook-chinese": [
+      1
+    ],
+    "27-scan-handwritten-letter": [
+      1
+    ],
+    "28-scan-archival-spread": [
+      1
+    ],
+    "29-scan-formula-book": [
+      1
+    ],
+    "30-scan-with-ocr-layer": []
+  },
+  "sample_45": {
+    "inspector": {
+      "row_count": 30,
+      "exact_rows": 30,
+      "exact_cells": 150,
+      "total_expected_cells": 150,
+      "order_correct": false
+    },
+    "java": {
+      "row_count": 30,
+      "exact_rows": 30,
+      "exact_cells": 150,
+      "total_expected_cells": 150,
+      "order_correct": true
+    },
+    "pdfium_rs": {
+      "row_count": 30,
+      "exact_rows": 30,
+      "exact_cells": 150,
+      "total_expected_cells": 150,
+      "order_correct": true
+    }
+  },
+  "docx_38_45": [
+    {
+      "id": "38-word-zh-market-notice",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:zh",
+      "wall_ms": 762,
+      "peak_job_bytes": 59637760,
+      "reference_tables": 0,
+      "reference_cells": 0,
+      "docx_bytes": 11598,
+      "actual_tables": 0,
+      "actual_cells": 0,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 1.0,
+      "cell_recall": null
+    },
+    {
+      "id": "39-word-zh-contract-clauses",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:zh",
+      "wall_ms": 817,
+      "peak_job_bytes": 59473920,
+      "reference_tables": 0,
+      "reference_cells": 0,
+      "docx_bytes": 12129,
+      "actual_tables": 0,
+      "actual_cells": 0,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 1.0,
+      "cell_recall": null
+    },
+    {
+      "id": "40-word-bilingual-references",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:zh",
+      "wall_ms": 1077,
+      "peak_job_bytes": 60620800,
+      "reference_tables": 0,
+      "reference_cells": 0,
+      "docx_bytes": 11676,
+      "actual_tables": 0,
+      "actual_cells": 0,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 1.0,
+      "cell_recall": null
+    },
+    {
+      "id": "41-word-zh-tax-form",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:zh",
+      "wall_ms": 1380,
+      "peak_job_bytes": 57016320,
+      "reference_tables": 6,
+      "reference_cells": 37,
+      "docx_bytes": 13031,
+      "actual_tables": 3,
+      "actual_cells": 32,
+      "grid_span_count": 11,
+      "v_merge_count": 2,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 0.988197,
+      "cell_recall": 0.818182
+    },
+    {
+      "id": "42-word-zh-engineering-diagram",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:zh",
+      "wall_ms": 899,
+      "peak_job_bytes": 63242240,
+      "reference_tables": 0,
+      "reference_cells": 0,
+      "docx_bytes": 48877,
+      "actual_tables": 0,
+      "actual_cells": 0,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 1,
+      "char_recall": 1.0,
+      "cell_recall": null
+    },
+    {
+      "id": "43-word-en-budget-columns",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:default",
+      "wall_ms": 1617,
+      "peak_job_bytes": 110592000,
+      "reference_tables": 0,
+      "reference_cells": 0,
+      "docx_bytes": 13275,
+      "actual_tables": 0,
+      "actual_cells": 0,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 0.998062,
+      "cell_recall": null
+    },
+    {
+      "id": "44-word-en-technical-manual",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:default",
+      "wall_ms": 1034,
+      "peak_job_bytes": 59310080,
+      "reference_tables": 1,
+      "reference_cells": 8,
+      "docx_bytes": 11676,
+      "actual_tables": 1,
+      "actual_cells": 8,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 2,
+      "media_count": 0,
+      "char_recall": 1.0,
+      "cell_recall": 1.0
+    },
+    {
+      "id": "45-word-ko-research-table",
+      "exit_code": 0,
+      "status": "ok",
+      "template": "builtin:default",
+      "wall_ms": 1604,
+      "peak_job_bytes": 111738880,
+      "reference_tables": 1,
+      "reference_cells": 155,
+      "docx_bytes": 11720,
+      "actual_tables": 1,
+      "actual_cells": 155,
+      "grid_span_count": 0,
+      "v_merge_count": 0,
+      "line_break_count": 0,
+      "media_count": 0,
+      "char_recall": 1.0,
+      "cell_recall": 1.0
+    }
+  ]
+}

@@ -1,0 +1,221 @@
+{
+  "passed": 43,
+  "pandoc": "pandoc 3.10",
+  "checks": [
+    {
+      "name": "matrix seed",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "reject gfm",
+      "exit": 2,
+      "status": "error"
+    },
+    {
+      "name": "gfm->markdown",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "gfm->html",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "gfm->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "gfm->plain",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "markdown->gfm",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "reject markdown",
+      "exit": 2,
+      "status": "error"
+    },
+    {
+      "name": "markdown->html",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "markdown->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "markdown->plain",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "html->gfm",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "html->markdown",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "reject html",
+      "exit": 2,
+      "status": "error"
+    },
+    {
+      "name": "html->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "html->plain",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "docx->gfm",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "docx->markdown",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "docx->html",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "reject docx",
+      "exit": 2,
+      "status": "error"
+    },
+    {
+      "name": "docx->plain",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf->gfm",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf->markdown",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf->html",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf->plain",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "extract text",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "empty images",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "encrypt R6",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "missing password",
+      "exit": 3,
+      "status": "error"
+    },
+    {
+      "name": "encrypted text",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "decrypt user",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "decrypt owner",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "owner-only encryption",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "owner-only read",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "encrypted optimization",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "reject encrypted encryption",
+      "exit": 2,
+      "status": "error"
+    },
+    {
+      "name": "pdf merged-table->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf zh-merged-table->docx",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf jpeg+flate text",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf jpeg+smask images",
+      "exit": 0,
+      "status": "ok"
+    },
+    {
+      "name": "pdf needs_ocr blocks default",
+      "exit": 4,
+      "status": "error"
+    },
+    {
+      "name": "pdf allow-partial delivery",
+      "exit": 7,
+      "status": "partial"
+    }
+  ]
+}
