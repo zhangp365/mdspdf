@@ -7,6 +7,154 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import zlib
+
+
+TABLE_GRID_OPS = (
+    "0.8 w "
+    "60 700 m 420 700 l S "
+    "180 670 m 420 670 l S "
+    "60 640 m 420 640 l S "
+    "180 610 m 420 610 l S "
+    "60 530 m 420 530 l S "
+    "60 530 m 60 700 l S "
+    "180 530 m 180 700 l S "
+    "300 530 m 300 670 l S "
+    "420 530 m 420 700 l S "
+)
+
+ZH_TABLE_CMAP = (
+    b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+    b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
+    b"/CMapName /ZhTable def /CMapType 2 def "
+    b"1 begincodespacerange <00> <FF> endcodespacerange "
+    b"20 beginbfchar "
+    b"<41> <533A> <42> <57DF> <43> <5E74> <44> <5EA6> <45> <8425> "
+    b"<46> <6536> <47> <6536> <48> <5165> <49> <5229> <4A> <6DA6> "
+    b"<4B> <534E> <4C> <4E1C> <4D> <542B> <4E> <7A0E> <4F> <5408> "
+    b"<50> <8BA1> <51> <660E> <52> <7EC6> <53> <603B> <54> <989D> "
+    b"endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+)
+
+
+def pdf_stream(attributes, data):
+    prefix = b"<< " + attributes + (b" " if attributes else b"")
+    return prefix + f"/Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+
+
+def write_minimal_pdf(path, objects):
+    pdf = bytearray(b"%PDF-1.7\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += f"{index} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode()
+    pdf += b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets[1:])
+    pdf += f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    path.write_bytes(pdf)
+
+
+def write_table_pdf(path, cells, cmap=None):
+    ops = TABLE_GRID_OPS + "".join(
+        f"BT /F1 10 Tf {x} {y} Td ({text}) Tj ET " for text, x, y in cells
+    )
+    font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        pdf_stream(b"", ops.encode("ascii")),
+    ]
+    if cmap is None:
+        objects.append(font + b" >>")
+    else:
+        objects.append(font + b" /ToUnicode 6 0 R >>")
+        objects.append(pdf_stream(b"", cmap))
+    write_minimal_pdf(path, objects)
+
+
+def write_jpeg_flate_pdf(path, jpeg_bytes):
+    content = b"q 64 0 0 64 40 40 cm /Im1 Do Q BT /F1 12 Tf 40 140 Td (mdspdf JPEG static link) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>",
+        pdf_stream(b"/Filter /FlateDecode", zlib.compress(content)),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        pdf_stream(
+            b"/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /SMask 7 0 R",
+            jpeg_bytes,
+        ),
+        pdf_stream(
+            b"/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            zlib.compress(bytes([128]) * 256),
+        ),
+    ]
+    write_minimal_pdf(path, objects)
+
+
+def verify_stage5_tables_and_jpeg(work, root, record):
+    merged_pdf = work / "merged-table.pdf"
+    write_table_pdf(
+        merged_pdf,
+        [
+            ("Region", 72, 666),
+            ("FY2024 Summary", 225, 681),
+            ("Revenue", 192, 651),
+            ("Profit", 312, 651),
+            ("East", 72, 585),
+            ("520.0", 192, 621),
+            ("110.5", 312, 621),
+            ("480.0", 192, 590),
+            ("Adjusted", 192, 548),
+            ("96.2", 312, 570),
+        ],
+    )
+    merged_docx = work / "merged-table.docx"
+    record("pdf merged-table->docx", merged_pdf, "-o", merged_docx)
+    with zipfile.ZipFile(merged_docx) as package:
+        assert package.testzip() is None
+        doc_xml = package.read("word/document.xml").decode("utf-8")
+        for token in ("<w:tbl>", "<w:gridSpan", "<w:vMerge", "<w:br", "Region", "FY2024 Summary", "480.0", "Adjusted", "96.2"):
+            assert token in doc_xml, (token, doc_xml)
+
+    zh_pdf = work / "zh-merged-table.pdf"
+    write_table_pdf(
+        zh_pdf,
+        [
+            ("AB", 72, 666),
+            ("CDEF", 225, 681),
+            ("GH", 192, 651),
+            ("IJ", 312, 651),
+            ("KL", 72, 585),
+            ("OP", 192, 621),
+            ("ST", 312, 621),
+            ("MN", 192, 590),
+            ("QR", 192, 548),
+            ("OPST", 312, 570),
+        ],
+        cmap=ZH_TABLE_CMAP,
+    )
+    zh_docx = work / "zh-merged-table.docx"
+    zh_result = record("pdf zh-merged-table->docx", zh_pdf, "-o", zh_docx)
+    assert zh_result["template"] == "builtin:zh", zh_result
+    with zipfile.ZipFile(zh_docx) as package:
+        assert package.testzip() is None
+        styles_xml = package.read("word/styles.xml").decode("utf-8")
+        assert "宋体" in styles_xml and "黑体" in styles_xml
+        zh_xml = package.read("word/document.xml").decode("utf-8")
+        for token in ("<w:tbl>", "<w:gridSpan", "<w:vMerge", "<w:br", "区域", "年度营收", "华东", "含税", "明细"):
+            assert token in zh_xml, (token, zh_xml)
+
+    jpeg_pdf = work / "JPEG 中文路径.pdf"
+    write_jpeg_flate_pdf(jpeg_pdf, (root / "tests/fixtures/tiny.jpg").read_bytes())
+    jpeg_txt = work / "jpeg-flate.txt"
+    record("pdf jpeg+flate text", "extract-text", jpeg_pdf, "-o", jpeg_txt)
+    assert "mdspdf JPEG static link" in jpeg_txt.read_text(encoding="utf-8")
+    jpeg_images = work / "jpeg-images"
+    img_result = record("pdf jpeg+smask images", "extract-images", jpeg_pdf, "-o", jpeg_images)
+    assert len(img_result["images"]) == 1 and img_result["images"][0]["format"] == "png", img_result
 
 
 def main():
@@ -100,6 +248,7 @@ def main():
         assert result["output_encrypted"] and result["input_bytes"] > 0
         result = record("reject encrypted encryption", "encrypt", encrypted, "--password-file", password, "-o", work / "twice.pdf", code=2)
         assert result["error"]["code"] == "invalid_arguments"
+        verify_stage5_tables_and_jpeg(work, root, record)
     data = {"passed": len(results), "pandoc": subprocess.check_output(["pandoc", "--version"], text=True).splitlines()[0], "checks": results}
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

@@ -15,7 +15,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python -m unittest discover -s xtask -p "test_native_checks.py"
       - run: cargo test --locked -p opendataloader-rs --no-default-features
-      - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks,mdspdf-cli/pdfium-spike -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --features mdspdf-cli/test-hooks
       - run: cargo build --locked --release -p mdspdf-cli
@@ -25,16 +25,10 @@ jobs:
           $vsInstall = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
           $compiler = Get-ChildItem "$vsInstall/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -Last 1
           $env:PATH = "$($compiler.DirectoryName);$env:PATH"
-          python xtask/check_binary.py target/release/mdspdf.exe
-          python xtask/pdfium_acceptance.py --output target/pdfium-stage1a/windows
+          python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium
       - run: python xtask/acceptance.py --binary target/release/mdspdf.exe
       - run: python xtask/m1_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
       - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pdfium-stage1a-windows
-          path: target/pdfium-stage1a/windows/*.json
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -44,8 +38,3 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work
           ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
           bash xtask/ci-linux.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pdfium-stage1a-linux
-          path: target/pdfium-stage1a/linux/*.json

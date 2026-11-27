@@ -20,16 +20,15 @@ cargo build --locked --release -p mdspdf-cli
 
 Windows 的脚本会初始化 Visual Studio 环境，全部原生库使用 `/MT`，Rust 使用静态 CRT。Linux 发行构建须在 glibc 2.35 环境完成，不能用较新宿主构建后声称兼容；容器验证入口为 `xtask/ci-linux.sh`，镜像固定在 CI 配置中。
 
-PDFium Stage 1A 的 workspace 测试和联编探针要求 **MSVC 14.44+（Visual Studio 2022 17.14+）**，Linux 使用固定 Rust 工具链自带的 LLD 和 `llvm-tools`。`native.py` 会额外下载校验完整 PDFium 静态归档；已有 qpdf 时可运行 `python xtask/native.py --only-pdfium`。升级本阶段代码后须完整运行一次 `native.py`，以重新构建带内部符号前缀的 libjpeg。
+PDFium 与 `opendataloader-rs` 已作为默认内容提取与版面分析引擎静态联编进 `mdspdf`。Windows 构建要求 **MSVC 14.44+（Visual Studio 2022 17.14+）**，Linux 使用固定 Rust 工具链自带的 LLD 和 `llvm-tools`。`native.py` 会下载并校验完整 PDFium 静态归档与带内部符号前缀的 qpdf/libjpeg；已有 qpdf 时可运行 `python xtask/native.py --only-pdfium`。
 
 ```text
 cargo test --locked -p opendataloader-rs --no-default-features
-python xtask/pdfium_acceptance.py --output target/pdfium-stage1a/local
 ```
 
-该验收会分别构建 qpdf 基线与 qpdf + PDFium 探针，执行文字、颜色、JPEG/Flate 解码与渲染检查，保存依赖、体积及结果 JSON。Stage 1A 记录见 [PDFium 静态联编验收](docs/PDFium-Stage1A验收.md)。CLI 内容提取仍由现有引擎完成，正式替换安排在 Stage 5。
+Stage 1A 静态联编历史记录见 [PDFium 静态联编验收](docs/PDFium-Stage1A验收.md)。
 
-运行 PDF 操作无需安装 qpdf。Markdown 转 DOCX 需要系统 `PATH` 中的 Pandoc 3.10+；安装地址：[Pandoc 官方安装指南](https://pandoc.org/installing.html)。
+运行 PDF 操作无需安装 qpdf 或 PDFium。Markdown/PDF 转 DOCX 需要系统 `PATH` 中的 Pandoc 3.10+；安装地址：[Pandoc 官方安装指南](https://pandoc.org/installing.html)。
 
 ## 命令文档
 
@@ -44,7 +43,7 @@ cargo test --locked --workspace --features mdspdf-cli/test-hooks
 python xtask/acceptance.py --binary target/release/mdspdf.exe
 python xtask/m1_acceptance.py --binary target/release/mdspdf.exe
 python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
-python xtask/check_binary.py target/release/mdspdf.exe
+python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium
 ```
 
 Linux 将示例二进制路径改为 `target/release/mdspdf`，容器脚本的路径为 `target/linux/release/mdspdf`。Windows 的依赖检查需在能找到 `dumpbin` 的开发者命令行运行。
