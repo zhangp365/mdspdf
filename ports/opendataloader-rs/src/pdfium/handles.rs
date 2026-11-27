@@ -75,6 +75,13 @@ impl FileReader {
     }
 }
 
+fn c_ulong_to_u64(value: c_ulong) -> u64 {
+    #[allow(clippy::useless_conversion)]
+    {
+        u64::from(value)
+    }
+}
+
 unsafe extern "C" fn read_file_block(
     param: *mut c_void,
     position: c_ulong,
@@ -84,7 +91,7 @@ unsafe extern "C" fn read_file_block(
     if param.is_null() || buf.is_null() {
         return 0;
     }
-    let pos = u64::from(position);
+    let pos = c_ulong_to_u64(position);
     let Ok(len) = usize::try_from(size) else {
         return 0;
     };
@@ -262,7 +269,7 @@ pub(super) fn load_error(code: c_ulong) -> ExtractError {
         _ => "unknown PDFium load error",
     };
     ExtractError::LoadFailed {
-        code: u64::from(code),
+        code: c_ulong_to_u64(code),
         message,
     }
 }

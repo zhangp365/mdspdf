@@ -34,10 +34,6 @@ impl TextExtractor for PdfiumEngine {
     }
 }
 
-pub fn probe_memory(bytes: &[u8]) -> Result<opendataloader_rs::pdfium::ProbeReport> {
-    Ok(opendataloader_rs::pdfium::probe(bytes)?)
-}
-
 fn to_page_indices(pages: &[PageNumber]) -> Vec<PageIndex> {
     pages
         .iter()
