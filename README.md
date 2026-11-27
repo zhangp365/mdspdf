@@ -1,6 +1,6 @@
 # mdspdf
 
-面向 Agent 的 PDF CLI，当前已实现 **M2 文件与内容操作**。M2 功能和验证见 [M2 验收记录](docs/M2验收.md)，M1 历史记录见 [M1 验收记录](docs/M1验收.md)，底层打包原型见 [M0 验收记录](docs/M0验收.md)，总体方案见 [MVP 方案](docs/mdspdf：面向%20Agent%20的%20PDF%20通用%20CLI（Rust%20胶水层%20MVP%20方案）.md)。
+面向 Agent 的 PDF CLI，当前已实现 **M2 文件与内容操作**并完成 **PDFium + `opendataloader-rs` 引擎移植（Stage 0–6）**。最新三方基线与双平台验收见 [PDFium 移植验收](docs/PDFium移植验收.md)，总体方案见 [MVP 方案](docs/mdspdf：面向%20Agent%20的%20PDF%20通用%20CLI（Rust%20胶水层%20MVP%20方案）.md)；历史里程碑记录见 [M2 验收记录](docs/M2验收.md)、[M1 验收记录](docs/M1验收.md) 与 [M0 验收记录](docs/M0验收.md)。
 
 ## 构建
 

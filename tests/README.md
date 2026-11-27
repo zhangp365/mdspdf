@@ -103,6 +103,17 @@ python xtask/m2_evaluate.py --binary target/release/mdspdf.exe --inputs target/p
 
 评估脚本保存逐份报告、日志和 `summary.csv`。38–45 的字符召回率按 NFC 归一化并忽略空白，计算参考文字字符多重集合的覆盖比例，不反映字符顺序；同时比较 DOCX 表格数、单元格数和媒体数。`reading_order` 与 `layout_notes` 留给原 PDF / Markdown 的逐页视觉复核。自动评估不把空白列计为通过。
 
-安装了 LibreOffice 时向评估命令添加 `--soffice PATH`，验证 DOCX 可转成 PDF；Windows 仍需在 Word 中人工打开 38–45，记录表格和页眉页脚等版式。结果及限制见 [M2 验收记录](../docs/M2验收.md)。
+安装了 LibreOffice 时向评估命令添加 `--soffice PATH`，验证 DOCX 可转成 PDF；Windows 仍需在 Word 中人工打开 38–45，记录表格和页眉页脚等版式。M2 历史结果见 [M2 验收记录](../docs/M2验收.md)。
 
 内置模板可用 `python xtask/make_templates.py --pandoc PATH_TO_PANDOC_3_10` 复现，来源版本与文件 SHA-256 保存在 engines.lock。
+
+## PDFium 移植三方基线对比（Stage 6）
+
+现行版本已切换为静态 PDFium + `opendataloader-rs`，可基于冻结的 Stage 0 存档复跑三方量化对比与样本 38–45 DOCX 验证：
+
+```text
+python xtask/freeze_stage0.py --verify
+python xtask/stage6_baseline.py --binary target/release/mdspdf.exe --jar target/tools/opendataloader-2.5.24/opendataloader-pdf-cli-2.5.24.jar --output target/pdfium-stage6/rerun
+```
+
+双平台机器证据归档于 [tests/pdfium-stage6/2026-11-27](pdfium-stage6/2026-11-27/windows-summary.json)，完整对照结论见 [PDFium 移植验收](../docs/PDFium移植验收.md)。

@@ -1,10 +1,10 @@
 # mdspdf：面向 Agent 的 PDF 通用 CLI
 
-版本 v0.6 草案 · 2026-11-20
+版本 v0.7 · 2026-11-27（已同步静态 PDFium + `opendataloader-rs` 架构与当前实施状态）
 
 ## 1. 目标与首版范围
 
-`mdspdf` 是面向 Agent 的 Rust PDF CLI。首版为 Windows x64 和 Linux x86_64 各发行一个可执行文件，内置 pdf-inspector 和静态链接的 qpdf，可离线完成 PDF 读取、默认 Markdown 提取和页面操作。生成 Word、转换 HTML 等操作按需调用系统 Pandoc，缺少依赖时向 Agent 返回安装和重试指引。
+`mdspdf` 是面向 Agent 的 Rust PDF CLI。首版为 Windows x64 和 Linux x86_64 各发行一个可执行文件，内置静态链接的 PDFium、纯 Rust 版面分析引擎 `opendataloader-rs` 和静态链接的 qpdf，可离线完成 PDF 读取、版面分析、默认 Markdown 提取和页面操作。生成 Word、转换 HTML 等操作按需调用系统 Pandoc，缺少依赖时向 Agent 返回安装和重试指引。
 
 - **读内容**。查看 PDF 信息和扫描页提示，提取文字型 PDF 的内容，输出纯文本、Markdown 或可编辑的 Word 文档。
 - **处理文件和页面**。校验、合并、拆分、选页、重排、旋转、结构优化、加解密、提取内嵌图片。
@@ -16,25 +16,27 @@
 
 | 组件 | 职责 | 集成方式 |
 | --- | --- | --- |
-| pdf-inspector | 读取 PDF 内容，逐页提取文字、位置和 Markdown，标记疑似需要 OCR 的页面 | Rust crate 编译进 `mdspdf`，关闭本地 OCR 功能 |
+| PDFium | 解析 PDF 页面内容流，抽取文字、字形度量、路径线条和图像位置原语，判定疑似需要 OCR 的页面 | 以静态库链接进 `mdspdf`（禁用 V8、XFA 和 PartitionAlloc），经 `ports/opendataloader-rs` 的直接 C FFI 调用 |
+| `opendataloader-rs` | 纯 Rust 规则版面分析引擎（移植自 `opendataloader-pdf` 与 `veraPDF-wcag-algs` 核心算法），完成多栏阅读顺序、标题/列表/页眉页脚、有框/无框及跨页续表和中文间距处理，生成 Markdown | 主仓自包含 Rust crate（`ports/opendataloader-rs`，对 `mdspdf-core` 零依赖）编译进 `mdspdf` |
 | qpdf | 校验 PDF、读取文件结构、编辑页面、加解密和访问图片流 | 以静态库链接进 `mdspdf`，Rust 经 C ABI 直接调用 |
 | Pandoc | 转换文档格式，应用 DOCX 模板 | 按需启动系统 `PATH` 中的 Pandoc 可执行文件 |
 
 `mdspdf` 负责解析参数、选择能力、校验输入、管理临时文件、提交产物、统一报告和错误。按职责设置适配器，页码、密码文件、产物路径都使用 `mdspdf` 自身的约定。
 
-- **PDF → Markdown** 由 pdf-inspector 提取并写出。
+- **PDF → Markdown** 由 PDFium 抽取选中页原语、经 `opendataloader-rs` 完成版面分析并写出（简单表为 GFM 管道表，含合并单元格或多段块的复杂表为精简内联 HTML `<table>`）。
 - **合并、拆分和页面编辑** 由 qpdf 处理。
-- **PDF → Word** 由 pdf-inspector 提取结构，`mdspdf` 通过 qpdf 读取内嵌图片，再交给 Pandoc 写出 DOCX。
+- **PDF → Word** 由 PDFium 与 `opendataloader-rs` 提取结构（合并单元格经 Pandoc AST 桥接保留 `gridSpan` / `vMerge`），`mdspdf` 通过 qpdf 读取内嵌图片，再交给 Pandoc 写出 DOCX。
 - **DOCX、Markdown、HTML 互转** 由系统 Pandoc 处理。
 
-### 2.1 qpdf 的 Rust 调用
+### 2.1 qpdf 与 PDFium 的 Rust 调用
 
 - 合并、拆分、抽页、重排、旋转、校验、结构优化和加解密使用 QPDFJob。页数、元数据和对象流读取优先复用 `qpdf-c.h`。Rust 统一经 `engine-qpdf` 的窄 C ABI 调用，C++ 封装层负责调用 qpdf、规范化错误和管理库对象。
 - C ABI 仅传定宽整数、布局明确的 C 结构体、带显式长度的字符或字节指针，以及不透明句柄。借用缓冲区的有效期由接口定义。分配方提供对应的释放函数，例如封装层用 `qpdf_oh_free_buffer` 释放 qpdf 分配的流缓冲区。`std::string`、`FILE*`、容器和分配器状态都留在各自一侧。即使构建使用同一 CRT，也遵守这份所有权约定。
 - 所有调用 qpdf 的 `extern "C"` 封装声明为 `noexcept`，在函数内部用 `try/catch` 拦截 qpdf 异常、标准 C++ 异常和未知异常，映射为状态码及可读取的诊断。异常路径也要正确释放资源。若使用 Rust 日志回调，回调在 Rust 侧拦截可展开的 panic 并返回错误。CI 从 C++ 封装内部注入异常，验证 Rust 收到错误码、进程继续工作、产物未提交，不让异常真的进入 Rust。
 - 图片提取由 qpdf 枚举页面资源并读取图片流，`mdspdf` 负责将支持的图片流转换为可打开的 JPEG 或 PNG，并记录源页码。不支持的编码、颜色空间或蒙版单独报告，原始解码像素不能直接当作图片文件写出。
+- PDFium 通过 `ports/opendataloader-rs` 直接声明所需 C FFI 并由 RAII 句柄管理资源。工作进程级采用 `Once` 单次 `FPDF_InitLibrary()` 配合 `Mutex<()>` 复用会话；大文件经 `FPDF_LoadCustomDocument` 流式读取；加密输入先经 qpdf 解密到内存后再由 PDFium 内存加载，明文不落盘。双原生库共存时，通过 `libjpeg-turbo` 内部符号前缀与 Linux 下静态 `libc++`/`libc++abi` 符号隔离避免符号冲突。
 
-[pdf-inspector Rust API](https://github.com/firecrawl/pdf-inspector/blob/v1.26.1/docs/rust-api.md) · [qpdf 库概览](https://qpdf.readthedocs.io/en/stable/overview.html) · [qpdf C API](https://github.com/qpdf/qpdf/blob/main/include/qpdf/qpdf-c.h) · [QPDFJob 接口](https://qpdf.readthedocs.io/en/stable/qpdf-job.html) · [Rust FFI 的异常边界](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding)
+[PDFium](https://pdfium.googlesource.com/pdfium/) · [PDFium 与版面引擎移植方案](PDFium与版面引擎移植方案.md) · [qpdf 库概览](https://qpdf.readthedocs.io/en/stable/overview.html) · [qpdf C API](https://github.com/qpdf/qpdf/blob/main/include/qpdf/qpdf-c.h) · [QPDFJob 接口](https://qpdf.readthedocs.io/en/stable/qpdf-job.html) · [Rust FFI 的异常边界](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding)
 
 ### 2.2 调用系统 Pandoc
 
@@ -90,12 +92,12 @@ mdspdf report.docx -o report.md
 
 | 源格式 ↓ / 目标格式 → | MD / GFM | TXT | DOCX | HTML | PDF |
 | --- | --- | --- | --- | --- | --- |
-| PDF | pdf-inspector | pdf-inspector | pdf-inspector + qpdf → Pandoc（见第 4 节） | pdf-inspector → GFM → Pandoc | ✗ |
+| PDF | PDFium + `opendataloader-rs` | PDFium + `opendataloader-rs` | PDFium + `opendataloader-rs` + qpdf → Pandoc（见第 4 节） | PDFium + `opendataloader-rs` → GFM/HTML → Pandoc | ✗ |
 | MD / GFM | Pandoc | Pandoc | Pandoc | Pandoc | ✗ |
 | DOCX | Pandoc | Pandoc | — | Pandoc | ✗ |
 | HTML | Pandoc | Pandoc | Pandoc | — | ✗ |
 
-`✗` 表示不支持的格式，`—` 表示同格式转换不开放，两者均返回 2 和 `unsupported_format`。TXT 仅作目标。PDF 转 Markdown 默认由 pdf-inspector 直接写出 GFM，显式 `-t markdown` 时调用 Pandoc 转换提取结果。PDF 合并和抽页使用各自的操作。
+`✗` 表示不支持的格式，`—` 表示同格式转换不开放，两者均返回 2 和 `unsupported_format`。TXT 仅作目标。PDF 转 Markdown 默认由内置 PDFium + `opendataloader-rs` 直接写出 GFM（复杂合并表保留精简内联 HTML `<table>`），显式 `-t markdown` 时调用 Pandoc 转换提取结果。PDF 合并和抽页使用各自的操作。
 
 ### 3.2 PDF 子命令
 
@@ -143,7 +145,7 @@ mdspdf qpdf --show-npages invoice.pdf
 
 `mdspdf qpdf …` 通过 QPDFJob 执行 `--show-npages`、`--check` 等检查选项，并保留 qpdf 的输出和退出状态。入口帮助列出支持项。写入 PDF 使用 `mdspdf` 自有命令，统一校验输出路径、覆盖策略和产物提交。 [qpdf 检查选项](https://qpdf.readthedocs.io/en/stable/cli.html#pdf-inspection)
 
-pdf-inspector 的读取能力通过 `info`、`extract-text` 和 PDF → Markdown 提供。适配器保留位置数据，供后续结构化接口使用。
+PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`extract-text` 和 PDF → Markdown / DOCX / HTML 提供。`ports/opendataloader-rs` 保留页面原语与版面 AST，供后续结构化接口使用。
 
 ### 3.4 签名 PDF 预检
 
@@ -173,11 +175,11 @@ pdf-inspector 的读取能力通过 `info`、`extract-text` 和 PDF → Markdown
 
 ## 4. PDF 转 Word 和 Markdown
 
-1. **预检**。核对输入、选页和加密状态。需要 Pandoc 的路径先检查依赖，再提取页面。对选中页面逐页判断文字质量，快速抽样仅用于概况。统一转换 pdf-inspector 与 CLI 的页码基数。
+1. **预检**。核对输入、选页和加密状态。需要 Pandoc 的路径先检查依赖，再提取页面。加密输入先经 qpdf 解密到内存后交由 PDFium 内存加载，明文不落盘。通过 `engine-pdfium` 统一转换 0-based 内部页索引（`PageIndex`）与 CLI 1-based 页码，仅加载和抽取选中页面，并逐页判断文字质量与扫描页信号。
 2. **处理扫描页**。选中范围有无法提取的扫描页时，默认返回 `needs_ocr`，不提交产物。使用 `--allow-partial` 并指定输出文件后，可以生成包含可读页面的文档，同时报告已输出页和缺失页。全范围没有可读内容时仍失败。
-3. **提取结构**。使用 pdf-inspector 的逐页 Markdown 接口，保留源 PDF 页码。对选页、中文、跨页表格和多栏阅读顺序做样本验证。
+3. **提取结构**。由 PDFium 抽取选中页的文字、字形、线条和图像原语，经 `opendataloader-rs` 完成多栏阅读顺序、标题/列表识别、有框/无框及跨页续表识别与中文间距处理，保留源 PDF 页码。简单表输出 GFM 管道表，含合并单元格或多段块的复杂表输出精简内联 HTML `<table>`。
 4. **回填图片**。Word 流程通过 qpdf 读取选中页的内嵌图片，按源页码关联并追加到对应页内容附近。记录近似位置警告，验证跨页复用图片和图像格式不受支持时的行为。图片未能回填时登记对应页和原因。
-5. **写出**。GFM 直接写出。Word 流程由 Rust 整理提取结果和图片引用，再调用系统 Pandoc 生成 DOCX。检查 DOCX 包和媒体关系后提交产物。验收时将文字、标题、表格和布局与原 PDF 对照。
+5. **写出**。GFM 直接写出。Word 流程由 Rust 整理提取结果、通过 Pandoc AST 桥接保留内联 HTML 表的合并跨度（`gridSpan` / `vMerge`）并附加图片引用，再调用系统 Pandoc 生成 DOCX。检查 DOCX 包和媒体关系后提交产物。验收时将文字、标题、表格和布局与原 PDF 对照。
 
 内置默认 Word 模板和中文模板。用户用 `--reference-doc style.docx` 指定模板时优先使用该文件。内置模板可通过配置选择，默认根据提取文字的语言选择。参考文档提供样式、页边距、纸张和页眉页脚。 [Pandoc 参考文档选项](https://pandoc.org/MANUAL.html#option--reference-doc)
 
@@ -221,7 +223,7 @@ pdf-inspector 的读取能力通过 `info`、`extract-text` 和 PDF → Markdown
   "outputs": ["report.docx"],
   "processed_pages": [1, 2],
   "skipped_pages": [3],
-  "engines": {"pdf-inspector": "x.y.z", "qpdf": "x.y.z", "pandoc": "x.y.z"},
+  "engines": {"pdfium": "x.y.z", "opendataloader-rs": "x.y.z", "qpdf": "x.y.z", "pandoc": "x.y.z"},
   "warnings": [{"code": "needs_ocr", "pages": [3]}]
 }
 ```
@@ -262,32 +264,32 @@ pdf-inspector 的读取能力通过 `info`、`extract-text` 和 PDF → Markdown
 
 ```text
 mdspdf / mdspdf.exe
-├─ Rust CLI 与编译进来的 pdf-inspector
-├─ 静态链接的 qpdf 与非系统依赖
+├─ Rust CLI 与纯 Rust 版面分析引擎 opendataloader-rs
+├─ 静态链接的 PDFium、qpdf 与非系统依赖（zlib、libjpeg-turbo 等）
 └─ 内嵌的版本清单、模板、使用说明和许可文本
 ```
 
 1. **锁定组件**。`engines.lock` 记录内置引擎和原生依赖的版本、源码来源、构建选项及下载件的 SHA-256。另记录 Pandoc 的最低兼容版本及两个平台验收使用的版本。发布构建检查最终文件的体积和动态库依赖。
-2. **静态链接 qpdf**。以固定源码版本构建 qpdf 和 C++ 封装层，压缩、JPEG 和加密等非系统依赖也固定版本并静态链接。各平台执行 6.1 节的构建约束和 CI 检查。
+2. **静态链接原生引擎**。以固定源码版本构建 qpdf、C++ 封装层与非系统依赖（压缩、JPEG 和原生加密），并静态链接固定归档版本的 PDFium（禁用 V8、XFA 与 PartitionAlloc）。通过 `libjpeg-turbo` 内部符号前缀和 Linux 下静态 `libc++`/`libc++abi` 符号隔离避免链接冲突。各平台执行 6.1 节的构建约束和 CI 检查。
 3. **运行方式**。内置工作进程从 `mdspdf` 自身启动，系统 Pandoc 从其安装位置启动。临时目录只存放任务数据和中间产物，可放在 Linux 的 `noexec` 挂载点。
 4. **平台发布**。两个目标均通过第 9 节净环境验收后发行。Windows 核对动态依赖、发行签名和终端执行策略。Linux 核对系统库基线与 `noexec` 临时目录场景。
 
-`mdspdf --version` 显示自身和内置引擎版本。`mdspdf doctor --json` 验证 pdf-inspector 与 qpdf 能否读取内置样本，并报告 Pandoc 的路径、版本和可用状态。检测到兼容版本时，再执行一次最小转换。报告分别列出 PDF 操作与文档转换的可用状态。 [qpdf 构建选项](https://qpdf.readthedocs.io/en/stable/installation.html)
+`mdspdf --version` 显示自身和内置引擎版本（`qpdf`、`PDFium`、`opendataloader-rs` 及 Pandoc 最低兼容版本）。`mdspdf doctor --json` 验证 PDFium、`opendataloader-rs` 与 qpdf 能否读取内置样本，并报告 Pandoc 的路径、版本和可用状态。检测到兼容版本时，再执行一次最小转换。报告分别列出 PDF 操作与文档转换的可用状态。 [qpdf 构建选项](https://qpdf.readthedocs.io/en/stable/installation.html)
 
 ### 6.1 原生运行时和 ABI 的发布约束
 
 | 平台 | 固定构建策略 | CI 发布检查 |
 | --- | --- | --- |
-| Windows x64 | Rust 目标为 `x86_64-pc-windows-msvc`，使用 `-C target-feature=+crt-static`。发行构建的 qpdf、C++ 封装及全部原生依赖统一使用 `/MT`。使用 vcpkg 时固定为 `x64-windows-static`。CMake 目标使用 `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` | 检查编译参数和链接指令。检测 `/MD`、`/MDd` 或 CRT 冲突即失败，禁止屏蔽链接冲突。用 `dumpbin /DEPENDENTS` 核对直接依赖，在无额外 VC++ 运行库的干净 Windows 环境运行 |
-| Linux x86_64 | 使用 GNU 目标，最低 glibc **2.35**。Rust 最终链接和所有原生依赖使用同一个基线 sysroot。静态链接 `libstdc++` 和所需的 GCC 异常展开运行时，glibc 使用系统库 | 用 `readelf` 检查动态依赖和符号版本，拒绝高于 `GLIBC_2.35` 的需求或对 `libstdc++.so`、`libgcc_s.so` 的动态依赖。在 glibc 2.35 环境实际运行 PDF 操作，并验证该环境可安装的兼容 Pandoc |
+| Windows x64 | Rust 目标为 `x86_64-pc-windows-msvc`，使用 `-C target-feature=+crt-static`。发行构建的 qpdf、C++ 封装、PDFium 静态归档及全部原生依赖统一使用 `/MT`（`MT_StaticRelease`），工具链要求 MSVC **14.44+**（Visual Studio 2022 17.14+）。CMake 目标使用 `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` | 检查编译参数、MSVC 版本和链接指令。检测 `/MD`、`/MDd` 或 CRT 冲突即失败，禁止屏蔽链接冲突。用 `dumpbin /DEPENDENTS` 核对直接依赖，拒绝 PDFium/qpdf/VC++ 动态库，在无额外 VC++ 运行库的干净 Windows 环境运行 |
+| Linux x86_64 | 使用 GNU 目标，基线为 Ubuntu 22.04（最高 glibc **2.35**）。qpdf 静态链接 `libstdc++`，PDFium 随附的静态 `libc++`/`libc++abi` 经符号隔离后静态链接，并显式静态链接 `libgcc_eh`，使用固定 Rust 工具链自带的 LLD 链接；glibc 使用系统库 | 用 `readelf` 检查动态依赖和符号版本，拒绝高于 `GLIBC_2.35` 的需求或对 `libstdc++.so`、`libc++.so`、`libgcc_s.so`、`libpdfium.so` 的动态依赖。在 glibc 2.35 环境实际运行 PDF 操作，并验证该环境可安装的兼容 Pandoc |
 
 静态链接统一 Windows 运行时配置。跨 C ABI 的数据类型、所有权和异常处理仍按 2.1 节执行。Linux 基线以最终产物的符号表和真实运行结果判定。 [Rust 静态 CRT 设置](https://doc.rust-lang.org/reference/linkage.html#r-link.crt.crt-static) · [MSVC 运行时选项](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library) · [vcpkg Windows 三元组](https://learn.microsoft.com/en-us/vcpkg/users/platforms/windows) · [GCC 静态运行时链接选项](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)
 
 ## 7. 许可证与发行材料
 
-`mdspdf` 自有源码和单文件发行件采用 **GPL-3.0-or-later**（GNU GPL 第 3 版或任何后续版本）。仓库根目录的 `LICENSE` 收录 GPL 第 3 版全文，Cargo 包元数据使用相同的 SPDX 标识。GPL 第 3 版兼容 qpdf 的 Apache-2.0。 [Apache 2.0 与 GPL 兼容性](https://apache.org/licenses/GPL-compatibility.html)
+`mdspdf` 自有源码和单文件发行件采用 **GPL-3.0-or-later**（GNU GPL 第 3 版或任何后续版本）。仓库根目录的 `LICENSE` 收录 GPL 第 3 版全文，Cargo 包元数据使用相同的 SPDX 标识。GPL 第 3 版兼容 qpdf（Apache-2.0）、PDFium（BSD-3-Clause AND Apache-2.0 及随附兼容许可依赖）、`opendataloader-pdf` 移植来源（Apache-2.0）以及 `veraPDF-wcag-algs` 移植来源（GPL-3.0-or-later OR MPL-2.0）。 [Apache 2.0 与 GPL 兼容性](https://apache.org/licenses/GPL-compatibility.html)
 
-随发行件交付的第三方组件、模板及其中随附的字体保留各自的版权、许可和适用的 NOTICE，由 `mdspdf licenses` 列出。同一发行页提供与二进制对应的完整源码，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。 [GPL 第 3 版第 1、6 节](https://www.gnu.org/licenses/gpl-3.0.html)
+随发行件交付的第三方组件、模板及其中随附的字体保留各自的版权、许可和适用的 NOTICE，统一归集在 `assets/licenses/`（汇总见 [第三方许可声明](../assets/licenses/THIRD_PARTY_NOTICES.md)，并由 `xtask/sync_licenses.py` 校验防漂移），在 M3 由 `mdspdf licenses` 列出。同一发行页提供与二进制对应的完整源码，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。 [GPL 第 3 版第 1、6 节](https://www.gnu.org/licenses/gpl-3.0.html)
 
 ## 8. 项目结构
 
@@ -295,15 +297,17 @@ mdspdf / mdspdf.exe
 mdspdf/
 ├─ Cargo.toml
 ├─ crates/
-│  ├─ mdspdf-cli/           # 路由、进程监管、帮助和机器可读报告
+│  ├─ mdspdf-cli/           # 路由、进程监管、帮助、Pandoc AST 桥接和机器可读报告
 │  ├─ mdspdf-core/          # 操作编排、页码、工作数据和产物提交
-│  ├─ engine-inspector/     # Rust 提取接口和页码映射
+│  ├─ engine-pdfium/        # PDFium + opendataloader-rs 适配层和页码映射
 │  ├─ engine-qpdf/          # qpdf 静态链接、C ABI 和 PDF 操作
 │  └─ engine-pandoc/        # 检测系统 Pandoc、准备参数和转换资源
-├─ assets/                  # 模板、SKILL.md、第三方许可与声明
+├─ ports/
+│  └─ opendataloader-rs/    # 自包含纯 Rust 版面分析引擎与 PDFium C FFI（对 mdspdf-core 零依赖）
+├─ assets/                  # 模板、SKILL.md、第三方许可与声明（assets/licenses/）
 ├─ engines.lock
 ├─ LICENSE                  # 项目的 GPL 第 3 版许可文本
-├─ xtask/                   # 获取固定组件、生成资源、验证发行件
+├─ xtask/                   # 获取固定组件、生成资源、校验许可与验证发行件
 └─ tests/                   # PDF 样本、预期产物和端到端任务
 ```
 
@@ -311,7 +315,7 @@ mdspdf/
 
 ### 8.1 工作进程与超时
 
-主进程负责路由、超时、取消和产物提交。需要 pdf-inspector 或 qpdf 时，主进程用同一可执行文件启动内置工作模式，由工作进程调用内置引擎。工作进程读取密码文件并在内存中将凭证交给库，进程参数只传密码文件路径。需要 Pandoc 时，主进程启动系统 Pandoc 子进程。依赖探测、提取和转换共用一次任务时限。
+主进程负责路由、超时、取消和产物提交。需要 PDFium/`opendataloader-rs` 或 qpdf 时，主进程用同一可执行文件启动内置工作模式，由工作进程调用内置引擎。工作进程读取密码文件并在内存中将凭证交给库，进程参数只传密码文件路径。需要 Pandoc 时，主进程启动系统 Pandoc 子进程。依赖探测、提取和转换共用一次任务时限。
 
 - Windows 为每次任务建立独立的 Job Object，在子进程开始执行前完成关联。Linux 为每个直接启动的子进程建立独立进程组。超时或取消时终止对应的进程及组内子进程，等待退出并清理临时产物。 [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Linux 进程组](https://man7.org/linux/man-pages/man2/setpgid.2.html)
 - 主进程限制子进程的日志和产物大小。超时或超限返回 6，用户中断返回 130。工作进程通过结构化结果交回执行状态和临时产物，最终校验与提交由主进程完成。
@@ -339,12 +343,12 @@ mdspdf/
 - **状态和质量**。JSON 可独立解析。混排文件全选时默认无产物，显式允许部分交付时得到退出码 7 和准确缺失页。DOCX 在 Word 和 LibreOffice 中验证可打开。按文字完整率、阅读顺序、表格单元格准确率、图文对应和耗时评估真实样本，M0 后确定分类型阈值。
 - **覆盖率**。按目标用户的真实请求频率统计完成的任务，记录需 OCR、文字水印、图片转 PDF、整页渲染、特殊表单、签名、强压缩和高保真还原等未完整交付的需求。首版工期在 M0 确认两个目标的打包和样本质量后重新估算。
 
-**已有验证**。Windows 上的小样本验证了 pdf-inspector Python 绑定的逐页扫描识别，以及使用 Pandoc 3.10 的 PDF → Markdown → DOCX 流程。qpdf 静态链接和工作进程超时机制待 M0 验证。完整的净环境验收在 M3 进行。
+**已有验证**。M0、M1、M2 及静态 PDFium + `opendataloader-rs` 引擎移植（Stage 0–6）均已在 Windows x64 与 Linux x86_64（Ubuntu 22.04 / glibc 2.35）完成双平台自动化验收，详见 [M0 验收记录](M0验收.md)、[M1 验收记录](M1验收.md)、[M2 验收记录](M2验收.md) 与 [PDFium 移植验收](PDFium移植验收.md)。净环境断网验收、`mdspdf licenses`、并发压力与 Microsoft Word 人工复核在 M3 进行。
 
 ## 10. 后续路线
 
 1. **扩展到五个发行目标**。在 Windows x64 和 Linux x86_64 的基础上，增加 Linux aarch64、macOS arm64 和 macOS x86_64。逐个补齐原生链接、系统版本基线、进程超时、Pandoc 兼容性和净环境验收。macOS 另验证发行签名与下载后的启动。
 2. **扩大 PDF 操作范围**。按任务频率评估文字水印、图片转 PDF、表单、书签、附件和签名有效性验证。优先验证 qpdf 的库接口和可保留的文档结构。
-3. **整页导图与更高保真转换**。评估 pdf-inspector 的可选 PDFium 渲染能力和单文件分发成本。优化图片定位、跨页表格和多栏阅读顺序。
+3. **整页导图与更高保真转换**。基于已静态集成的 PDFium 评估整页渲染导图能力；持续优化复杂公式、跨栏脚注隔离与图片精确定位。
 4. **云端 OCR**。独立立项时确定识别结果和可搜索 PDF 的交付方式，用户授权后才上传文件。首版以 `needs_ocr` 报告缺失页。
 5. **其他发行渠道**。GitHub Releases 为首发渠道。根据文件体积和平台验证结果，再评估 Homebrew、Scoop、pip 或 npm 渠道。
