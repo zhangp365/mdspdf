@@ -2,7 +2,7 @@ use super::text_utils::{
     are_close_eps, char_slice, char_slice_from, common_end_char_len, common_start_char_len,
     first_whitespace_char_index, is_upper_case_string,
 };
-use crate::model::{NumberingStyle, PageIndex, TextLine};
+use crate::model::{NumberingStyle, PageIndex, TextLine, is_pdf_whitespace};
 
 const UNORDERED_LABELS: &[char] = &[
     '\u{002D}', '\u{2022}', '\u{25CF}', '\u{2714}', '\u{2717}', '\u{2794}', '\u{27A2}', '\u{E00A}',
@@ -298,8 +298,8 @@ fn validate_pair(
     let p_suf = prev.suffix.as_deref().unwrap_or("");
     let c_pre = curr.prefix.as_deref().unwrap_or("");
     let c_suf = curr.suffix.as_deref().unwrap_or("");
-    if !check_prefix_and_suffix(algo, p_pre, p_suf, p_num)
-        || !check_prefix_and_suffix(algo, c_pre, c_suf, c_num)
+    if !check_prefix_and_suffix(algo, p_pre, p_suf, p_num, false)
+        || !check_prefix_and_suffix(algo, c_pre, c_suf, c_num, false)
     {
         return false;
     }
@@ -345,8 +345,8 @@ fn have_different_suffix_chars(prev: Option<&str>, curr: Option<&str>) -> bool {
     if p0 == c0 {
         return false;
     }
-    let p1_matches = p_chars.next().is_some_and(|p1| p1 == c0);
-    let c1_matches = c_chars.next().is_some_and(|c1| c1 == p0);
+    let p1_matches = is_pdf_whitespace(p0) && p_chars.next().is_some_and(|p1| p1 == c0);
+    let c1_matches = is_pdf_whitespace(c0) && c_chars.next().is_some_and(|c1| c1 == p0);
     !(p1_matches || c1_matches)
 }
 
@@ -704,7 +704,7 @@ fn get_algo_intervals(
 ) -> Vec<TextListInterval> {
     match algo {
         AlgoKind::Arabic => get_arabic_intervals(items, increment, is_header_footer),
-        _ => get_letter_intervals(algo, items, increment),
+        _ => get_letter_intervals(algo, items, increment, is_header_footer),
     }
 }
 
@@ -746,7 +746,9 @@ impl ArabicRun {
             let tail = char_slice_from(&info.list_item, self.start);
             let token_len = regex_start_len(AlgoKind::Arabic, tail);
             let suffix = char_slice_from(tail, token_len);
-            if is_year_like_narrative(&self.prefix, self.number, suffix) {
+            if is_prose_list_prefix(&self.prefix, suffix)
+                || is_year_like_narrative(&self.prefix, self.number, suffix)
+            {
                 return true;
             }
         }
@@ -849,6 +851,7 @@ fn get_letter_intervals(
     algo: AlgoKind,
     items: &[ListItemTextInfo],
     increment: i32,
+    is_header_footer: bool,
 ) -> Vec<TextListInterval> {
     let mut out = Vec::new();
     let mut buf: Vec<ListItemTextInfo> = Vec::new();
@@ -856,7 +859,9 @@ fn get_letter_intervals(
     for i in 0..items.len() {
         if let Some(active) = run.as_mut() {
             active.number += increment;
-            if let Some(token_len) = match_next_letter_item(algo, active, &items[i]) {
+            if let Some(token_len) =
+                match_next_letter_item(algo, active, &items[i], is_header_footer)
+            {
                 buf.push(build_item_with_parts(
                     &items[i],
                     &active.prefix,
@@ -876,7 +881,8 @@ fn get_letter_intervals(
             run = None;
         }
         if i + 1 < items.len()
-            && let Some((started, token_len)) = start_letter_run(algo, &items[i], &items[i + 1])
+            && let Some((started, token_len)) =
+                start_letter_run(algo, &items[i], &items[i + 1], is_header_footer)
         {
             buf = vec![build_item_with_parts(
                 &items[i],
@@ -903,6 +909,7 @@ fn match_next_letter_item(
     algo: AlgoKind,
     active: &LetterRun,
     info: &ListItemTextInfo,
+    is_header_footer: bool,
 ) -> Option<usize> {
     let expected = format_number(algo, active.number)?;
     let expected_len = expected.chars().count();
@@ -927,7 +934,13 @@ fn match_next_letter_item(
     if tail_len == expected_len && info.has_one_line {
         return None;
     }
-    if !check_prefix_and_suffix(algo, &active.prefix, suffix, active.number) {
+    if !check_prefix_and_suffix(
+        algo,
+        &active.prefix,
+        suffix,
+        active.number,
+        is_header_footer,
+    ) {
         return None;
     }
     Some(expected_len)
@@ -937,6 +950,7 @@ fn start_letter_run(
     algo: AlgoKind,
     first: &ListItemTextInfo,
     second: &ListItemTextInfo,
+    is_header_footer: bool,
 ) -> Option<(LetterRun, usize)> {
     let common = common_start_char_len(&first.list_item, &second.list_item);
     let start = not_regex_start_len(algo, &first.list_item, common);
@@ -950,7 +964,7 @@ fn start_letter_run(
     let suffix = char_slice_from(tail, token_len);
     let is_upper = check_case(algo, token)?;
     let number = parse_number(algo, token)?;
-    if !check_prefix_and_suffix(algo, &prefix, suffix, number) {
+    if !check_prefix_and_suffix(algo, &prefix, suffix, number, is_header_footer) {
         return None;
     }
     if tail.chars().count() == token_len && first.has_one_line {
@@ -1030,7 +1044,16 @@ fn recalculate_prefix_len(algo: AlgoKind, text: &str, prefix_len: usize) -> usiz
     }
 }
 
-fn check_prefix_and_suffix(algo: AlgoKind, prefix: &str, suffix: &str, number: i32) -> bool {
+fn check_prefix_and_suffix(
+    algo: AlgoKind,
+    prefix: &str,
+    suffix: &str,
+    number: i32,
+    is_header_footer: bool,
+) -> bool {
+    if !is_header_footer && is_prose_list_prefix(prefix, suffix) {
+        return false;
+    }
     match algo {
         AlgoKind::Roman | AlgoKind::RomanUpper | AlgoKind::RomanLower => {
             let prev_ok = prefix.chars().last().is_none_or(|c| !c.is_alphabetic());
@@ -1044,19 +1067,56 @@ fn check_prefix_and_suffix(algo: AlgoKind, prefix: &str, suffix: &str, number: i
             let punct = suffix.starts_with(['、', '．', '.', '）', ')']);
             open_paren || chapter || punct
         }
-        AlgoKind::Arabic => !is_year_like_narrative(prefix, number, suffix),
+        AlgoKind::Arabic => is_header_footer || !is_year_like_narrative(prefix, number, suffix),
         _ => true,
     }
 }
 
+fn is_prose_list_prefix(prefix: &str, suffix: &str) -> bool {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut alpha_words = 0usize;
+    let mut first_alpha_word = None;
+    for token in trimmed.split_whitespace() {
+        if token.chars().any(char::is_alphabetic) {
+            alpha_words += 1;
+            if first_alpha_word.is_none() {
+                first_alpha_word = Some(token);
+            }
+            if alpha_words >= 2 {
+                return true;
+            }
+        }
+    }
+    alpha_words == 1
+        && prefix.chars().last().is_some_and(is_pdf_whitespace)
+        && first_alpha_word
+            .is_some_and(|w| w.chars().next().is_some_and(|c| c.is_ascii_lowercase()))
+        && !starts_with_list_delimiter(suffix)
+}
+
+fn starts_with_list_delimiter(suffix: &str) -> bool {
+    suffix
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch, '.' | ')' | '）' | ']' | '】' | ':' | '：' | '、' | '．'))
+}
+
 fn is_year_like_narrative(prefix: &str, number: i32, suffix: &str) -> bool {
-    if !prefix.is_empty() || !(1900..=2100).contains(&number) {
+    if !(1900..=2100).contains(&number) {
+        return false;
+    }
+    let trimmed_prefix = prefix.trim();
+    if matches!(trimmed_prefix, "#" | "§" | "No." | "NO." | "no.") {
         return false;
     }
     let Some(first) = suffix.chars().next() else {
         return false;
     };
-    first == '年' || first == '-' || (first.is_whitespace() && !suffix.trim_start().is_empty())
+    matches!(first, '年' | '-' | '–' | '—' | ',' | '，' | ';' | '；')
+        || (first.is_whitespace() && !suffix.trim_start().is_empty())
 }
 
 fn algo_pair_style(algo: AlgoKind, is_upper: bool) -> NumberingStyle {

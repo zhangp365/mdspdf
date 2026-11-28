@@ -385,7 +385,8 @@ fn get_text_label_list_intervals(
                 continue;
             };
             let value = line.text();
-            if value.is_empty() || line.is_hidden {
+            if value.is_empty() || line.is_hidden || is_hyphen_continuation_line(page, line, &value)
+            {
                 continue;
             }
             let info = create_list_item_text_info(i, line, value);
@@ -408,6 +409,68 @@ fn get_text_label_list_intervals(
     }
     result.reverse();
     result
+}
+
+fn is_hyphen_continuation_line(page: &[LayoutNode], line: &TextLine, text: &str) -> bool {
+    if !is_hyphen_continuation_start(text) {
+        return false;
+    }
+    let Some(above) = nearest_overlapping_line_above(page, line) else {
+        return false;
+    };
+    merge_leading_probability_lines(above, line) >= LIST_ITEM_PROBABILITY
+        && ends_with_hyphen_break(above)
+}
+
+fn is_hyphen_continuation_start(text: &str) -> bool {
+    let mut chars = text.trim_start_matches(is_pdf_whitespace).chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    chars.next().is_some_and(|ch| {
+        ch.is_ascii_alphabetic() || matches!(ch, ',' | ';' | ':' | '\'' | '’' | '-')
+    })
+}
+
+fn nearest_overlapping_line_above<'a>(
+    page: &'a [LayoutNode],
+    line: &TextLine,
+) -> Option<&'a TextLine> {
+    let mut nearest: Option<&TextLine> = None;
+    for node in page {
+        let LayoutNode::TextLine(cand) = node else {
+            continue;
+        };
+        if cand.is_hidden
+            || cand.is_empty()
+            || cand.baseline.0 <= line.baseline.0
+            || !cand.bbox.are_horizontally_overlapping(line.bbox)
+        {
+            continue;
+        }
+        if nearest.is_none_or(|prev| cand.baseline.0 < prev.baseline.0) {
+            nearest = Some(cand);
+        }
+    }
+    nearest
+}
+
+fn ends_with_hyphen_break(line: &TextLine) -> bool {
+    if line.ends_with_pdf_hyphen() {
+        return true;
+    }
+    let text = line.text();
+    let trimmed = text.trim_end_matches(is_pdf_whitespace);
+    if trimmed.ends_with('\u{00AD}') {
+        return true;
+    }
+    trimmed
+        .strip_suffix('-')
+        .and_then(|stem| stem.chars().next_back())
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
 }
 
 fn match_list_item(

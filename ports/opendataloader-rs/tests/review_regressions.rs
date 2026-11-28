@@ -860,3 +860,111 @@ fn r08_pdfium_rotated_text_crop_removes_outside_characters() {
     assert!(!text.contains("ABC"), "outside crop text survived: {text}");
     assert!(text.contains("EF"), "visible rotated text lost: {text}");
 }
+
+#[test]
+fn r09_hyphen_continuation_and_prose_years_not_split_into_lists() {
+    let raw_line = |text: &str, y: f32, hyphen: bool| {
+        let mut span = make_raw_span(text, 72.0, y, 290.0, y + 10.0, 10.0, y);
+        span.ends_with_pdf_hyphen = hyphen;
+        span
+    };
+    let page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            raw_line("Revenues from those sources totaled $183 bil-", 700.0, true),
+            raw_line("lion in 2025, or 0.6 percent of GDP.", 686.0, false),
+            raw_line("In baseline projections, about 80 per-", 654.0, true),
+            raw_line("cent of excise tax receipts come from fuel.", 640.0, false),
+            raw_line(
+                "Excise tax revenues are projected to rise from $108 bil-",
+                608.0,
+                true,
+            ),
+            raw_line("lion in 2026 to $119 billion in 2036.", 594.0, false),
+        ],
+    );
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(
+        !doc.pages[0]
+            .nodes
+            .iter()
+            .any(|node| matches!(node, LayoutNode::List(_))),
+        "unexpected list in {:?}",
+        doc.pages[0].nodes
+    );
+    let md = opendataloader_rs::render_page(
+        &doc.pages[0],
+        &opendataloader_rs::MarkdownConfig::default(),
+    );
+    assert!(md.contains("$183 billion in 2025"), "{md}");
+    assert!(md.contains("about 80 percent of excise"), "{md}");
+    assert!(md.contains("$108 billion in 2026 to $119 billion"), "{md}");
+    assert!(!md.contains("- lion"), "{md}");
+}
+
+#[test]
+fn r10_prose_prefixes_rejected_while_valid_lists_and_headers_preserved() {
+    let line = |text: &str, y: f32| make_raw_span(text, 72.0, y, 360.0, y + 10.0, 10.0, y);
+    let prose_page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            line("in 2025, receipts rose sharply.", 700.0),
+            line("in 2026 to $119 billion.", 670.0),
+            line("the total rose by 10 percent first.", 630.0),
+            line("the total rose by 11 percent next.", 600.0),
+            line("Amendment by section 321(b)(1) effective soon.", 560.0),
+            line("Amendment by section 322(a) effective later.", 530.0),
+        ],
+    );
+    let prose_doc = analyze_document(
+        &make_raw_document(vec![prose_page]),
+        &LayoutConfig::default(),
+    );
+    assert!(
+        !prose_doc.pages[0]
+            .nodes
+            .iter()
+            .any(|node| matches!(node, LayoutNode::List(_))),
+        "prose lines misclassified as list: {:?}",
+        prose_doc.pages[0].nodes
+    );
+
+    let build_valid_page = |p: u32, hdr_num: u32| {
+        make_raw_page(
+            p,
+            612.0,
+            792.0,
+            vec![
+                make_raw_span(
+                    &format!("Chapter 4 Revenue Outlook {hdr_num}"),
+                    72.0,
+                    750.0,
+                    320.0,
+                    760.0,
+                    9.0,
+                    750.0,
+                ),
+                line("Step 1 Connect power supply.", 680.0),
+                line("Step 2 Verify status lights.", 664.0),
+                line("1. First spaced item.", 620.0),
+                line("2 . Second spaced item.", 604.0),
+            ],
+        )
+    };
+    let valid_doc = analyze_document(
+        &make_raw_document(vec![build_valid_page(0, 93), build_valid_page(1, 94)]),
+        &LayoutConfig::default(),
+    );
+    assert_eq!(valid_doc.pages[0].headers_footers.len(), 1);
+    assert_eq!(valid_doc.pages[1].headers_footers.len(), 1);
+    let list_count = valid_doc.pages[0]
+        .nodes
+        .iter()
+        .filter(|node| matches!(node, LayoutNode::List(_)))
+        .count();
+    assert_eq!(list_count, 2, "nodes={:?}", valid_doc.pages[0].nodes);
+}
