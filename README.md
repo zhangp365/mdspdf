@@ -34,7 +34,7 @@ Stage 1A 静态联编历史记录见 [PDFium 静态联编验收](docs/PDFium-Sta
 
 全部设计命令、当前实现状态、参数、转换矩阵、页码规则、JSON 报告及退出码集中在[命令参考](docs/命令参考.md)。该文档同时列出 M3 规划，帮助区分已可用和待实现的能力。
 
-针对 Agent 首次调用的兼容修改及验证边界见 [M1 盲测报告](docs/M1-Agent盲测.md#针对盲测的命令修订)。
+针对 Agent 首次调用的兼容修改及验证边界见 [M1 盲测报告](docs/test/M1-Agent盲测.md#针对盲测的命令修订) 与 [全命令盲测报告](docs/test/全命令-Agent盲测.md#针对盲测的命令修订与变更)。
 
 ## 验证与基线
 
@@ -51,4 +51,4 @@ Linux 将示例二进制路径改为 `target/release/mdspdf`，容器脚本的�
 
 故障注入仅在 `test-hooks` 特性下编译。45 份公开 PDF 的来源、采集命令，以及 8 组 Markdown 和 8 组 Word 的参考文件见[测试 README](tests/README.md)。
 
-项目采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)；静态链接原生库与上游移植组件的完整第三方声明与原始许可已归集至 [第三方许可汇总](assets/licenses/THIRD_PARTY_NOTICES.md)（供 M3 `mdspdf licenses` 打包）。净环境发行验收在 M3 完成。
+项目采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)；静态链接原生库与上游移植组件的完整第三方声明与原始许可已归集至 [第三方许可汇总](assets/licenses/THIRD_PARTY_NOTICES.md)，并内嵌于二进制供 `mdspdf licenses`（及 `--json`）离线输出。净环境发行验收在 M3 完成。

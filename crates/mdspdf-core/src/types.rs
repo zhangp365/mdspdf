@@ -14,7 +14,7 @@ pub enum Operation {
     Rotate,
     Baseline,
     Doctor,
-    Skill,
+    Licenses,
     ExtractText,
     Encrypt,
     Decrypt,
@@ -26,7 +26,7 @@ impl Operation {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "info" => Some(Self::Info),
-            "validate" => Some(Self::Validate),
+            "validate" | "check" => Some(Self::Validate),
             "convert" => Some(Self::Convert),
             "merge" => Some(Self::Merge),
             "extract-pages" | "select" => Some(Self::ExtractPages),
@@ -34,7 +34,7 @@ impl Operation {
             "rotate" => Some(Self::Rotate),
             "baseline" => Some(Self::Baseline),
             "doctor" => Some(Self::Doctor),
-            "skill" => Some(Self::Skill),
+            "licenses" | "license" => Some(Self::Licenses),
             "extract-text" => Some(Self::ExtractText),
             "encrypt" => Some(Self::Encrypt),
             "decrypt" => Some(Self::Decrypt),
@@ -55,7 +55,7 @@ impl Operation {
             Self::Rotate => "rotate",
             Self::Baseline => "baseline",
             Self::Doctor => "doctor",
-            Self::Skill => "skill",
+            Self::Licenses => "licenses",
             Self::ExtractText => "extract-text",
             Self::Encrypt => "encrypt",
             Self::Decrypt => "decrypt",
@@ -118,10 +118,25 @@ impl Operation {
         )
     }
 
+    pub fn allows_positional_output(self) -> bool {
+        matches!(
+            self,
+            Self::ExtractPages
+                | Self::Split
+                | Self::Rotate
+                | Self::Baseline
+                | Self::ExtractText
+                | Self::ExtractImages
+                | Self::Optimize
+                | Self::Encrypt
+                | Self::Decrypt
+        )
+    }
+
     pub fn rejects_output(self) -> bool {
         matches!(
             self,
-            Self::Info | Self::Validate | Self::Skill | Self::Doctor
+            Self::Info | Self::Validate | Self::Doctor | Self::Licenses
         )
     }
 
@@ -138,7 +153,7 @@ impl Operation {
     }
 
     pub fn expects_no_inputs(self) -> bool {
-        matches!(self, Self::Skill | Self::Doctor)
+        matches!(self, Self::Doctor | Self::Licenses)
     }
 
     pub fn allows_option(self, option: &str) -> bool {
@@ -151,8 +166,8 @@ impl Operation {
             "-p" | "--pages" => self.allows_pages(),
             "--every" | "--size" | "--pages-per-part" => self == Self::Split,
             "--password-file" => !self.expects_no_inputs(),
-            "--owner-password-file" => self == Self::Encrypt,
-            "--degrees" => self == Self::Rotate,
+            "--user-password-file" | "--owner-password-file" => self == Self::Encrypt,
+            "--degrees" | "--angle" => self == Self::Rotate,
             "--force" => self.allows_force(),
             "--ignore-signatures" => self.is_pdf_rewrite(),
             "--allow-partial" => matches!(self, Self::Convert | Self::ExtractText),

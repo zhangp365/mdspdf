@@ -2,7 +2,7 @@
 
 `mdspdf` 自有源码与单二进制发行件采用 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**，许可全文见仓库根目录 [LICENSE](../../LICENSE)。
 
-本目录（`assets/licenses/`）汇总单文件发行件直接包含或基于其移植的全部第三方组件声明、原始许可文本与修改记录，并由同目录 [manifest.json](manifest.json) 锁定文件列表、版本与 SHA-256，供 M3 `mdspdf licenses` 直接打包与输出。
+本目录（`assets/licenses/`）汇总单文件发行件直接包含或基于其移植的全部第三方组件声明、原始许可文本与修改记录，并由同目录 [manifest.json](manifest.json) 锁定文件列表、版本与 SHA-256，已由 `mdspdf licenses` 直接内嵌打包与输出。
 
 ## 1. 静态链接的 PDFium 与其内置依赖
 

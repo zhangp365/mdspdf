@@ -148,6 +148,7 @@ fn parse_prefix_timeout(prefix: &[OsString]) -> Result<TimeoutSeconds, Failure> 
         || args.every.is_some()
         || args.degrees.is_some()
         || args.password_file.is_some()
+        || args.user_password_file.is_some()
         || args.owner_password_file.is_some()
         || args.docx_template.is_some()
         || args.reference_doc.is_some()

@@ -108,7 +108,7 @@ Codex 的第一次恢复启动未显式沿用初始任务权限，CLI 默认采�
 | 猜测 `merge first.pdf second.pdf merged.pdf` | 仅在最后一个 PDF 位置路径确认不存在时推断为输出；已有路径仍是输入，需明确 `-o` |
 | `help merge` 和 `help` 返回 2 | 接入总帮助及主题帮助，含 `select`、`qpdf`、`pandoc`；子命令帮助首屏提供对应任务示例 |
 
-新增 `blind_report_first_commands_deliver_complete_results`，在独立临时目录逐条回放本报告五类任务的 **15 条首命令**，全部通过。验收包含默认文本元数据、12 页提取的完整性及顺序、合并页序、选页的重复页，以及每 5 页拆分后的实际内容。另用 `help_routes_and_input_output_boundaries` 验证帮助、命名输入顺序、已有末尾 PDF 不被误当输出，以及转换的覆盖保护。完整参数和规划清单见[命令参考](命令参考.md)。
+新增 `blind_report_first_commands_deliver_complete_results`，在独立临时目录逐条回放本报告五类任务的 **15 条首命令**，全部通过。验收包含默认文本元数据、12 页提取的完整性及顺序、合并页序、选页的重复页，以及每 5 页拆分后的实际内容。另用 `help_routes_and_input_output_boundaries` 验证帮助、命名输入顺序、已有末尾 PDF 不被误当输出，以及转换的覆盖保护。完整参数和规划清单见[命令参考](../命令参考.md)。
 
 本轮在 Windows x64 上通过全工作区 14 项测试、含与不含 `test-hooks` 的全目标 Clippy（警告视为错误）、release 构建、M0 / M1 真实 Pandoc 验收及静态运行时依赖检查。没有重新执行 Linux 验收。可用以下命令单独复验本轮新增回归：
 
@@ -121,7 +121,7 @@ cargo test --locked -p mdspdf-cli --test m1 help_routes_and_input_output_boundar
 
 ## 证据与复验
 
-逐次调用、首条命令快照评分、观察到的模型、会话 ID、输入哈希、最终回答和 DOCX 单元格结果保存在 [results.json](../tests/agent-blind/2026-11-22-glm/results.json)。同目录保存全部初始提示词。
+逐次调用、首条命令快照评分、观察到的模型、会话 ID、输入哈希、最终回答和 DOCX 单元格结果保存在 [results.json](../../tests/agent-blind/2026-11-22-glm/results.json)。同目录保存全部初始提示词。
 
 原始 JSONL、stderr、逐次 stdout、文件快照、最终文件和被测二进制保存在 `target/m1-agent-blind/2026-11-22-glm/`；其同级的 `2026-11-22-glm-evidence.zip` 为完整证据包。依赖和产物均为合成测试数据，不含外部用户文档。
 

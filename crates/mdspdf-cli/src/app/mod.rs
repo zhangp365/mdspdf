@@ -139,9 +139,13 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     let reference = args.reference_doc.as_deref().map(input).transpose()?;
     let mut protected = inputs.clone();
     protected.extend(reference.iter().cloned());
-    for password in [&args.password_file, &args.owner_password_file]
-        .into_iter()
-        .flatten()
+    for password in [
+        &args.password_file,
+        &args.user_password_file,
+        &args.owner_password_file,
+    ]
+    .into_iter()
+    .flatten()
     {
         protected.push(input(password)?);
     }
@@ -313,15 +317,16 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
         },
         Operation::Optimize => TaskSpec::Optimize,
         Operation::Decrypt => TaskSpec::Decrypt,
-        Operation::Encrypt => TaskSpec::Encrypt {
-            user: args.password_file.clone(),
-            owner: args
+        Operation::Encrypt => {
+            let user = args.encrypt_user_password_file().cloned();
+            let owner = args
                 .owner_password_file
                 .as_ref()
-                .or(args.password_file.as_ref())
+                .or(user.as_ref())
                 .cloned()
-                .expect("已校验密码参数"),
-        },
+                .expect("已校验密码参数");
+            TaskSpec::Encrypt { user, owner }
+        }
         _ => {
             return Err(Failure::from_code(
                 ErrorCode::UnsupportedOption,

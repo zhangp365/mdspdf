@@ -211,8 +211,8 @@
   "files": [
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "bytes": 5496,
-      "sha256": "5f577f3a2803cd270fb83e310df5c04ac4cacff4010bbb175bf4040a218de4d2"
+      "bytes": 5502,
+      "sha256": "c6a138c68553d5a85d2e7f476ff9889e15783b6b384f9c8781d5e6e62422a945"
     },
     {
       "path": "native/jpeg-LICENSE.md",

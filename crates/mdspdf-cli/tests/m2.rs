@@ -1109,3 +1109,346 @@ fn year_leading_paragraph_and_monospace_code_survive_pdf_to_md_and_docx() {
     assert!(doc_xml.contains("Annual review summary"));
     assert!(doc_xml.contains("fn check(x: i32) {"));
 }
+
+#[test]
+fn blind_revision_pdf_rewrites_and_check_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf");
+    pdf(&source, 4, false);
+    let checked = report(&["check".as_ref(), source.as_os_str()], 0);
+    assert_eq!(checked["operation"], "validate");
+    assert_eq!(checked["pages"], 4);
+
+    let rotated = dir.path().join("rotated.pdf");
+    let rot = report(
+        &[
+            "rotate".as_ref(),
+            source.as_os_str(),
+            rotated.as_os_str(),
+            "--pages".as_ref(),
+            "2,4".as_ref(),
+            "--angle".as_ref(),
+            "90".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(rot["rotated_pages"], serde_json::json!([2, 4]));
+    let rot_doc = lopdf::Document::load(&rotated).unwrap();
+    for (num, id) in rot_doc.get_pages() {
+        let angle = rot_doc
+            .get_dictionary(id)
+            .unwrap()
+            .get(b"Rotate")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0);
+        assert_eq!(angle, if num == 2 || num == 4 { 90 } else { 0 });
+    }
+
+    let optimized = dir.path().join("optimized.pdf");
+    let opt = report(
+        &[
+            "optimize".as_ref(),
+            source.as_os_str(),
+            optimized.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(opt["pages"], 4);
+
+    let user = dir.path().join("user.txt");
+    let owner = dir.path().join("owner.txt");
+    fs::write(&user, "user-secret\n").unwrap();
+    fs::write(&owner, "owner-secret\n").unwrap();
+    let locked = dir.path().join("locked.pdf");
+    let enc = report(
+        &[
+            "encrypt".as_ref(),
+            source.as_os_str(),
+            locked.as_os_str(),
+            "--user-password-file".as_ref(),
+            user.as_os_str(),
+            "--owner-password-file".as_ref(),
+            owner.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(enc["output_encrypted"], true);
+    assert!(!enc.to_string().contains("secret"));
+
+    let unlocked = dir.path().join("unlocked.pdf");
+    let dec = report(
+        &[
+            "decrypt".as_ref(),
+            locked.as_os_str(),
+            unlocked.as_os_str(),
+            "--password-file".as_ref(),
+            user.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(dec["output_encrypted"], false);
+    assert_eq!(dec["was_encrypted"], true);
+}
+
+#[test]
+fn blind_revision_extraction_split_and_baseline_positional_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf");
+    pdf(&source, 4, false);
+
+    let out_txt = dir.path().join("out.txt");
+    let text = report(
+        &[
+            "extract-text".as_ref(),
+            "--pages".as_ref(),
+            "2-4".as_ref(),
+            source.as_os_str(),
+            out_txt.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(text["processed_pages"], serde_json::json!([2, 3, 4]));
+    let body = fs::read_to_string(&out_txt).unwrap();
+    assert!(!body.contains("source page 1") && body.contains("source page 4"));
+
+    let base_out = dir.path().join("baseline.json");
+    report(
+        &[
+            "baseline".as_ref(),
+            source.as_os_str(),
+            base_out.as_os_str(),
+        ],
+        0,
+    );
+    let base: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&base_out).unwrap()).unwrap();
+    assert_eq!(base["pages"], 4);
+
+    let parts_dir = dir.path().join("parts");
+    let split = report(
+        &[
+            "split".as_ref(),
+            source.as_os_str(),
+            parts_dir.as_os_str(),
+            "--every".as_ref(),
+            "2".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(split["outputs"].as_array().unwrap().len(), 2);
+
+    let img_pdf = dir.path().join("img.pdf");
+    images::readable_fixture(&img_pdf);
+    let img_dir = dir.path().join("images");
+    let imgs = report(
+        &[
+            "extract-images".as_ref(),
+            img_pdf.as_os_str(),
+            img_dir.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(imgs["images"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn blind_revision_preserves_overwrite_and_password_protections() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf");
+    pdf(&source, 2, false);
+    let existing = dir.path().join("existing.pdf");
+    fs::write(&existing, b"keep-existing").unwrap();
+    assert_eq!(
+        report(
+            &[
+                "optimize".as_ref(),
+                source.as_os_str(),
+                existing.as_os_str()
+            ],
+            2
+        )["error"]["code"],
+        "output_exists"
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"keep-existing");
+    assert_eq!(
+        report(
+            &[
+                "optimize".as_ref(),
+                source.as_os_str(),
+                source.as_os_str(),
+                "--force".as_ref(),
+            ],
+            2
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+
+    let password = dir.path().join("user.txt");
+    fs::write(&password, "keep-secret").unwrap();
+    assert_eq!(
+        report(
+            &[
+                "encrypt".as_ref(),
+                source.as_os_str(),
+                "--user-password-file".as_ref(),
+                password.as_os_str(),
+                "--force".as_ref(),
+                "-o".as_ref(),
+                password.as_os_str(),
+            ],
+            2
+        )["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(fs::read_to_string(&password).unwrap(), "keep-secret");
+
+    let existing_dir = dir.path().join("exists-dir");
+    fs::create_dir(&existing_dir).unwrap();
+    assert_eq!(
+        report(
+            &[
+                "split".as_ref(),
+                source.as_os_str(),
+                existing_dir.as_os_str()
+            ],
+            2
+        )["error"]["code"],
+        "output_exists"
+    );
+}
+
+#[test]
+fn blind_revision_removes_skill_and_keeps_strict_option_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf");
+    pdf(&source, 2, false);
+    let password = dir.path().join("user.txt");
+    fs::write(&password, "keep-secret").unwrap();
+
+    let removed = report(&["skill".as_ref()], 2);
+    assert!(
+        removed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("未知子命令")
+    );
+    assert_eq!(
+        report(&["help".as_ref(), "skill".as_ref()], 2)["error"]["code"],
+        "invalid_arguments"
+    );
+
+    let help = run(&["--help".as_ref()]);
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    for needle in [
+        "--degrees/--angle",
+        "--user-password-file",
+        "--owner-password-file",
+        "licenses",
+        "check",
+    ] {
+        assert!(help_text.contains(needle), "missing {needle} in help");
+    }
+    assert!(!help_text.contains("skill"));
+
+    for bad in [
+        vec!["split", "source.pdf", "--to", "pages"],
+        vec!["split", "source.pdf", "--outdir", "parts"],
+        vec!["--encrypt", "source.pdf", "out.pdf"],
+        vec!["--pandoc", "notes.md", "-o", "notes.html"],
+    ] {
+        let args = bad.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>();
+        assert_eq!(run(&args).status.code(), Some(2), "{bad:?}");
+    }
+
+    let pass_typo = report(
+        &[
+            "encrypt".as_ref(),
+            source.as_os_str(),
+            "-o".as_ref(),
+            dir.path().join("enc.pdf").as_os_str(),
+            "--user-pass-file".as_ref(),
+            password.as_os_str(),
+        ],
+        2,
+    );
+    assert!(
+        pass_typo["suggestions"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--user-password-file"),
+        "{pass_typo}"
+    );
+}
+
+#[test]
+fn licenses_command_embeds_complete_notices_and_manifest() {
+    let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/licenses/manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(manifest_path).unwrap()).unwrap();
+    let manifest_files = manifest["files"].as_array().unwrap();
+
+    let text_out = run(&["licenses".as_ref()]);
+    assert!(text_out.status.success());
+    let text = String::from_utf8(text_out.stdout).unwrap();
+    assert_contains_all(
+        &text,
+        &[
+            "GPL-3.0-or-later",
+            "GNU GENERAL PUBLIC LICENSE",
+            "PDFium",
+            "qpdf",
+            "opendataloader-pdf",
+            "The FreeType Project",
+            "copyright ©",
+            "===== LICENSE =====",
+            "===== native/qpdf-NOTICE.md =====",
+            "===== upstream/opendataloader-pdf-NOTICE.txt =====",
+        ],
+        "licenses text",
+    );
+    assert!(!text.contains('\u{FFFD}'));
+
+    let alias_json = report(&["license".as_ref()], 0);
+    assert_eq!(alias_json["operation"], "licenses");
+    assert_eq!(alias_json["project"]["license"], "GPL-3.0-or-later");
+    assert_eq!(alias_json["components"], manifest["components"]);
+    assert_eq!(alias_json["locked_versions"], manifest["locked_versions"]);
+    let notices = alias_json["notices"].as_array().unwrap();
+    assert_eq!(notices.len(), manifest_files.len() + 2);
+    for entry in manifest_files {
+        let path = entry["path"].as_str().unwrap();
+        let found = notices
+            .iter()
+            .find(|item| item["path"] == path)
+            .unwrap_or_else(|| panic!("missing notice {path}"));
+        assert!(!found["content"].as_str().unwrap().is_empty(), "{path}");
+        assert_eq!(found["sha256"], entry["sha256"], "{path}");
+    }
+
+    for help_args in [
+        vec!["help", "licenses"],
+        vec!["help", "license"],
+        vec!["licenses", "--help"],
+    ] {
+        let args = help_args
+            .iter()
+            .map(std::ffi::OsStr::new)
+            .collect::<Vec<_>>();
+        let out = run(&args);
+        assert!(out.status.success(), "{help_args:?}");
+        assert!(String::from_utf8(out.stdout).unwrap().contains("NOTICE"));
+    }
+
+    assert_eq!(
+        report(&["licenses".as_ref(), "extra.pdf".as_ref()], 2)["error"]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        report(&["licenses".as_ref(), "-o".as_ref(), "out.txt".as_ref()], 2)["error"]["code"],
+        "invalid_arguments"
+    );
+}

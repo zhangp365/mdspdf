@@ -24,7 +24,7 @@
 
 - 下载与构建参数、SHA-256 锁定在仓库根目录 `engines.lock`。
 - `python xtask/native.py` 会保留原始 `target/native/<target>/pdfium/LICENSE` 与 `pdfium/licenses/`，并在 Linux 生成 `pdfium/symbol-renames.txt` 与 `pdfium/mdspdf-patches.json`。
-- `python xtask/sync_licenses.py --check` 校验 `assets/licenses/` 发行材料与上游锁和已安装原生归档保持一致，供后续 M3 `mdspdf licenses` 直接打包。
+- `python xtask/sync_licenses.py --check` 校验 `assets/licenses/` 发行材料与上游锁和已安装原生归档保持一致，已由 `mdspdf licenses` 内嵌打包与输出。
 
 来源：
 - [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf)

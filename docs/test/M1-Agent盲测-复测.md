@@ -85,7 +85,7 @@ mdspdf split source.pdf --pages-per-part 5 --output parts
 mdspdf select source.pdf selected.pdf --pages 5,1-3,1
 ```
 
-新增 `rerun_blind_report_first_commands_deliver_complete_results`，原样回放本报告的 15 条首命令并逐项核验产物：默认信息字段完整，Markdown 保留 12 页文字且顺序正确，合并及选页核对实际页序，拆分核对 5/5/2 页及连续内容。`rerun_aliases_and_positional_selection_preserve_protections` 另覆盖非法每份页数、重复参数、stdout 限制、已有目录、文件覆盖、同输入和签名保护。帮助、内嵌说明及[命令参考](命令参考.md)同步更新。
+新增 `rerun_blind_report_first_commands_deliver_complete_results`，原样回放本报告的 15 条首命令并逐项核验产物：默认信息字段完整，Markdown 保留 12 页文字且顺序正确，合并及选页核对实际页序，拆分核对 5/5/2 页及连续内容。`rerun_aliases_and_positional_selection_preserve_protections` 另覆盖非法每份页数、重复参数、stdout 限制、已有目录、文件覆盖、同输入和签名保护。帮助、内嵌说明及[命令参考](../命令参考.md)同步更新。
 
 本次 Windows x64 全工作区 16 项测试、含与不含 `test-hooks` 的全目标 Clippy（警告视为错误）、release 构建、M1 真实 Pandoc 验收及二进制依赖检查均通过。另用 release 二进制直接读取第二轮机器记录中的 15 条首命令逐条回放，全部成功，核对实际内容且输入字节保持不变。修复后的 release 为 13,156,864 字节，SHA-256 为 `317eb8e3d8ea5703632a69c503311f3a27b0ba6770bd528b51f7704e9b93c960`；本次没有重新执行 Linux 验收。
 
@@ -107,8 +107,8 @@ Codex 解包核验后清理临时目录的命令被宿主策略拦截，留下 `
 
 ## 记录及复验
 
-- [分项机器记录](../tests/agent-blind/2026-11-22-glm-rerun/results.json)：真实参数、每次退出码、首次快照评分、输入哈希、宿主模型、会话 ID 和最终回答。
-- 同目录保存 18 份原始初始提示词；[初轮记录](../tests/agent-blind/2026-11-22-glm/results.json)保持原样。
+- [分项机器记录](../../tests/agent-blind/2026-11-22-glm-rerun/results.json)：真实参数、每次退出码、首次快照评分、输入哈希、宿主模型、会话 ID 和最终回答。
+- 同目录保存 18 份原始初始提示词；[初轮记录](../../tests/agent-blind/2026-11-22-glm/results.json)保持原样。
 - 原始日志、逐次 stdout/stderr、产物快照、最终文件和实际二进制：`target/m1-agent-blind/2026-11-22-glm-rerun/`。
 - 完整证据包：`target/m1-agent-blind/2026-11-22-glm-rerun-evidence.zip`，发布时扫描凭据并检查被测二进制哈希。
 

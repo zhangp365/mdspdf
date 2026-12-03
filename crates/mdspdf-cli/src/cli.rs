@@ -13,25 +13,25 @@ pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
 示例：
   mdspdf info report.pdf
   mdspdf report.pdf -o report.docx
-  mdspdf encrypt report.pdf --password-file password.txt -o locked.pdf
-  mdspdf extract-images report.pdf -o images/
   mdspdf report.pdf -o report.md
   mdspdf merge a.pdf b.pdf -o merged.pdf
   mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf
   mdspdf split report.pdf -o parts/
   mdspdf split report.pdf --every 5 -o parts/
-  mdspdf split report.pdf --pages-per-part 5 --out parts/
+  mdspdf rotate report.pdf --degrees 90 -o rotated.pdf
+  mdspdf encrypt report.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf
+  mdspdf extract-images report.pdf -o images/
 
-命令：info、convert、merge、extract-pages（别名 select）、split、validate、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、skill
+命令：info、validate（别名 check）、convert、merge、extract-pages（别名 select）、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、licenses（别名 license）
 帮助：mdspdf help [命令] 或 mdspdf 命令 --help
 高级入口：qpdf --help、pandoc --help；版本：--version
-M3 规划：licenses
 
 输入：位置参数或 -i/--input FILE；输出：-o/--output/--out FILE
-转换可写 mdspdf source.pdf report.md；选页可写 mdspdf select source.pdf selected.pdf --pages 5,1-3,1。
+转换可写 mdspdf source.pdf report.md；显式单输入写产物命令（select、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline）支持 <命令> <输入> <输出>。
 合并末尾输出仅在路径不存在时识别。
 通用参数：--json、--force、--timeout-seconds N（默认 60）、--password-file FILE
-PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N
+PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N；旋转：--degrees/--angle 90|180|270（顺时针）
+加密：--password-file/--user-password-file FILE、--owner-password-file FILE
 改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。
 转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR、--docx-template auto|default|zh
 --json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。
@@ -42,6 +42,32 @@ Windows 安装：winget install --source winget --exact --id JohnMacFarlane.Pand
 Linux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。
 https://pandoc.org/installing.html
 "#;
+
+const AVAILABLE_COMMANDS: &str = "info、validate（check）、convert、merge、extract-pages（select）、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、licenses（license）、qpdf、pandoc";
+
+const KNOWN_COMMANDS: &[&str] = &[
+    "info",
+    "validate",
+    "check",
+    "convert",
+    "merge",
+    "extract-pages",
+    "select",
+    "split",
+    "rotate",
+    "optimize",
+    "encrypt",
+    "decrypt",
+    "extract-text",
+    "extract-images",
+    "baseline",
+    "doctor",
+    "licenses",
+    "license",
+    "help",
+    "qpdf",
+    "pandoc",
+];
 
 const VALUE_OPTIONS: &[&str] = &[
     "-i",
@@ -59,7 +85,9 @@ const VALUE_OPTIONS: &[&str] = &[
     "--size",
     "--pages-per-part",
     "--degrees",
+    "--angle",
     "--password-file",
+    "--user-password-file",
     "--owner-password-file",
     "--reference-doc",
     "--docx-template",
@@ -111,28 +139,32 @@ pub fn print_help(command: Option<Operation>) {
             "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-part 5 --out parts/\n--size、--pages-per-part 是 --every 的别名；--out 是 --output 的别名。\n默认每页一份，N 须为正整数；输出须为新目录。"
         }
         Some(Operation::Rotate) => {
-            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\n角度为 90、180 或 270；可用 --pages 指定页面，按集合处理。"
+            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\nmdspdf rotate in.pdf out.pdf --angle 90 [--pages 2,4]\n--angle 是 --degrees 的别名；顺时针旋转 90、180 或 270 度；可用 --pages 指定页面，按集合处理。"
         }
-        Some(Operation::Validate) => "mdspdf validate in.pdf [--json]\n校验 PDF 结构，不改写文件。",
+        Some(Operation::Validate) => {
+            "mdspdf validate in.pdf [--json]\n别名 check；校验 PDF 结构，不改写文件。"
+        }
         Some(Operation::Baseline) => {
-            "mdspdf baseline in.pdf -o baseline.json\n采集当前引擎的 PDF 提取基线。"
+            "mdspdf baseline in.pdf -o baseline.json\nmdspdf baseline in.pdf baseline.json\n采集当前引擎的 PDF 提取基线。"
         }
         Some(Operation::Doctor) => "mdspdf doctor [--json]\n检查内置 PDF 引擎与系统 Pandoc 状态。",
-        Some(Operation::Skill) => "mdspdf skill\n输出内嵌的 Agent 使用说明。",
+        Some(Operation::Licenses) => {
+            "mdspdf licenses [--json]\n别名 license；列出项目与随发行件交付的第三方版权、许可及 NOTICE。"
+        }
         Some(Operation::ExtractText) => {
-            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\n省略 -o 写 stdout；--json 必须指定输出文件；--allow-partial 允许跳过 OCR 页。"
+            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\n省略输出写 stdout；--json 必须指定输出文件；--allow-partial 允许跳过 OCR 页。"
         }
         Some(Operation::ExtractImages) => {
-            "mdspdf extract-images in.pdf [--pages 1-3] -o images/\n导出内嵌图片到新目录；不支持的图片通过 skipped_images 报告。"
+            "mdspdf extract-images in.pdf [--pages 1-3] -o images/\nmdspdf extract-images in.pdf images/ [--pages 1-3]\n导出内嵌图片到新目录；不支持的图片通过 skipped_images 报告。"
         }
         Some(Operation::Optimize) => {
-            "mdspdf optimize in.pdf -o out.pdf\n优化 PDF 结构；报告体积变化，未缩小仍提交。"
+            "mdspdf optimize in.pdf -o out.pdf\nmdspdf optimize in.pdf out.pdf\n优化 PDF 结构；报告体积变化，未缩小仍提交。"
         }
         Some(Operation::Encrypt) => {
-            "mdspdf encrypt in.pdf --password-file user.txt [--owner-password-file owner.txt] -o locked.pdf\nAES-256；至少提供一个密码文件；只给用户密码时兼作所有者密码；已加密输入请先 decrypt。"
+            "mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf\nmdspdf encrypt in.pdf locked.pdf --password-file user.txt\nAES-256；--user-password-file 与 --password-file 等价（不可同用）；至少提供一个密码文件；只给用户密码时兼作所有者密码；已加密输入请先 decrypt。"
         }
         Some(Operation::Decrypt) => {
-            "mdspdf decrypt locked.pdf --password-file password.txt -o out.pdf\n接受打开密码或所有者密码；未加密输入仍写出副本并警告。"
+            "mdspdf decrypt locked.pdf --password-file password.txt -o out.pdf\nmdspdf decrypt locked.pdf out.pdf --password-file password.txt\n接受打开密码或所有者密码；未加密输入仍写出副本并警告。"
         }
         _ => "",
     };
@@ -160,7 +192,7 @@ pub struct Args {
     pub pages: Option<String>,
     #[arg(long, visible_aliases = ["size", "pages-per-part"])]
     pub every: Option<u32>,
-    #[arg(long)]
+    #[arg(long, visible_alias = "angle")]
     pub degrees: Option<u16>,
     #[arg(long)]
     pub reference_doc: Option<PathBuf>,
@@ -168,6 +200,8 @@ pub struct Args {
     pub docx_template: Option<String>,
     #[arg(long)]
     pub password_file: Option<PathBuf>,
+    #[arg(long)]
+    pub user_password_file: Option<PathBuf>,
     #[arg(long)]
     pub owner_password_file: Option<PathBuf>,
     #[arg(long)]
@@ -218,6 +252,12 @@ impl Args {
         Ok(args)
     }
 
+    pub fn encrypt_user_password_file(&self) -> Option<&PathBuf> {
+        self.user_password_file
+            .as_ref()
+            .or(self.password_file.as_ref())
+    }
+
     pub fn infer_output(&mut self, command: Option<Operation>) {
         if self.output.is_some() || !self.trailing_positional {
             return;
@@ -228,7 +268,8 @@ impl Args {
             && Format::suffix(&self.inputs[1]).is_some()
             && (Format::suffix(&self.inputs[0]) != Some(Format::Pdf)
                 || Format::suffix(&self.inputs[1]) != Some(Format::Pdf));
-        let extract_pages = command == Some(Operation::ExtractPages) && self.inputs.len() == 2;
+        let single_input_output =
+            command.is_some_and(Operation::allows_positional_output) && self.inputs.len() == 2;
         let merge = self.inputs.len() >= 3
             && matches!(command, None | Some(Operation::Merge))
             && self.from.is_none()
@@ -241,13 +282,13 @@ impl Args {
                 .inputs
                 .last()
                 .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
-        if conversion || extract_pages || merge {
+        if conversion || single_input_output || merge {
             self.output = self.inputs.pop();
         }
     }
 }
 
-pub fn explicit(raw: &[OsString]) -> Option<(usize, ExplicitCommand)> {
+fn first_positional(raw: &[OsString]) -> Option<(usize, &OsString)> {
     let mut i = 1;
     while i < raw.len() {
         let text = raw[i].to_string_lossy();
@@ -262,9 +303,14 @@ pub fn explicit(raw: &[OsString]) -> Option<(usize, ExplicitCommand)> {
             i += 1;
             continue;
         }
-        return parse_explicit_word(&text).map(|cmd| (i, cmd));
+        return Some((i, &raw[i]));
     }
     None
+}
+
+pub fn explicit(raw: &[OsString]) -> Option<(usize, ExplicitCommand)> {
+    let (index, word) = first_positional(raw)?;
+    parse_explicit_word(&word.to_string_lossy()).map(|cmd| (index, cmd))
 }
 
 fn parse_explicit_word(word: &str) -> Option<ExplicitCommand> {
@@ -344,7 +390,7 @@ pub struct Route {
     pub target: Option<Format>,
 }
 
-pub fn route(args: &Args, explicit: Option<Operation>) -> Result<Route, Failure> {
+pub fn route(args: &Args, explicit: Option<Operation>, raw: &[OsString]) -> Result<Route, Failure> {
     let source = if args.inputs.len() == 1 {
         Format::resolve(
             args.inputs.first().map(PathBuf::as_path),
@@ -354,7 +400,7 @@ pub fn route(args: &Args, explicit: Option<Operation>) -> Result<Route, Failure>
         None
     };
     let target = Format::resolve(args.output.as_deref(), args.to.as_deref())?;
-    let operation = select_operation(args, explicit, source, target)?;
+    let operation = select_operation(args, explicit, source, target, raw)?;
     validate_inputs(args, operation)?;
     validate_flags(args, operation)?;
     if operation == Operation::Convert {
@@ -373,6 +419,7 @@ fn select_operation(
     explicit: Option<Operation>,
     source: Option<Format>,
     target: Option<Format>,
+    raw: &[OsString],
 ) -> Result<Operation, Failure> {
     if let Some(command) = explicit {
         return Ok(command);
@@ -406,6 +453,9 @@ fn select_operation(
         if all_pdf && target == Some(Format::Pdf) && args.from.is_none() {
             return Ok(Operation::Merge);
         }
+        if let Some(failure) = diagnose_unknown_subcommand(args, raw) {
+            return Err(failure);
+        }
         let message = if all_pdf && args.output.is_none() {
             "多个 PDF 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"
         } else {
@@ -416,10 +466,127 @@ fn select_operation(
     if args.inputs.len() == 1 && source.is_some() && target.is_some() {
         return Ok(Operation::Convert);
     }
+    if let Some(failure) = diagnose_unknown_subcommand(args, raw) {
+        return Err(failure);
+    }
     Err(Failure::from_code(
         ErrorCode::InvalidArguments,
         "缺少输入或无法确定格式，请查看 mdspdf --help，必要时指定 -f 和 -t",
     ))
+}
+
+fn diagnose_unknown_subcommand(args: &Args, raw: &[OsString]) -> Option<Failure> {
+    let (index, candidate) = first_positional(raw)?;
+    let word = candidate.to_str()?;
+    if !looks_like_subcommand(word) {
+        return None;
+    }
+    if args.inputs.len() == 1 && (args.from.is_some() || args.to.is_some()) {
+        return None;
+    }
+    if word.eq_ignore_ascii_case("extract") {
+        return Some(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "未知子命令 \"extract\"，请明确使用 extract-pages（别名 select）、extract-text 或 extract-images；全部命令见 mdspdf --help",
+        ));
+    }
+    if let Some(suggested) = suggest_subcommand(word) {
+        let mut retry = raw.to_vec();
+        retry[index] = OsString::from(suggested);
+        if verify_retry_command(&retry) {
+            let suggestion = retry
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            return Some(
+                Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    format!("未知子命令 \"{word}\"，请使用 {suggested}；全部命令见 mdspdf --help"),
+                )
+                .with_details(serde_json::json!({"suggestions": [suggestion]})),
+            );
+        }
+        return Some(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            format!("未知子命令 \"{word}\"，请使用 {suggested}；用法见 mdspdf help {suggested}"),
+        ));
+    }
+    Some(Failure::from_code(
+        ErrorCode::InvalidArguments,
+        format!("未知子命令 \"{word}\"，请查看 mdspdf --help。可用命令：{AVAILABLE_COMMANDS}"),
+    ))
+}
+
+fn looks_like_subcommand(word: &str) -> bool {
+    if word.is_empty()
+        || word.len() > 32
+        || word.contains(['/', '\\', ':', '.'])
+        || Path::new(word).exists()
+    {
+        return false;
+    }
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn suggest_subcommand(word: &str) -> Option<&'static str> {
+    let lower = word.to_ascii_lowercase();
+    match lower.as_str() {
+        "inspect" => return Some("info"),
+        "unlock" => return Some("decrypt"),
+        _ => {}
+    }
+    let limit = if lower.len() <= 3 { 1 } else { 2 };
+    let mut best: Option<(&'static str, usize)> = None;
+    let mut tied = false;
+    for &candidate in KNOWN_COMMANDS {
+        let distance = edit_distance(&lower, candidate);
+        if distance == 0 || distance > limit {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((candidate, distance));
+                tied = false;
+            }
+            Some((_, d)) if distance < d => {
+                best = Some((candidate, distance));
+                tied = false;
+            }
+            Some((_, d)) if distance == d => tied = true,
+            _ => {}
+        }
+    }
+    if tied { None } else { best.map(|(cmd, _)| cmd) }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_bytes = b.as_bytes();
+    let mut prev = (0..=b_bytes.len()).collect::<Vec<_>>();
+    let mut curr = vec![0; b_bytes.len() + 1];
+    for (i, &ca) in a.as_bytes().iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b_bytes.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_bytes.len()]
+}
+
+fn verify_retry_command(retry_raw: &[OsString]) -> bool {
+    let Some((index, ExplicitCommand::Operation(op))) = explicit(retry_raw) else {
+        return false;
+    };
+    let mut normalized = retry_raw.to_vec();
+    normalized.remove(index);
+    let Ok(mut args) = Args::parse_args(&normalized) else {
+        return false;
+    };
+    args.infer_output(Some(op));
+    route(&args, Some(op), &[]).is_ok()
 }
 
 fn op_fail(operation: Operation, message: &str) -> Failure {
@@ -444,21 +611,33 @@ fn validate_inputs(args: &Args, operation: Operation) -> Result<(), Failure> {
     Ok(())
 }
 
-fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
-    if args.owner_password_file.is_some() && operation != Operation::Encrypt
+fn validate_password_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
+    if (args.owner_password_file.is_some() || args.user_password_file.is_some())
+        && operation != Operation::Encrypt
         || args.password_file.is_some() && operation.expects_no_inputs()
     {
         return Err(op_fail(operation, "密码参数不适用于所选命令"));
     }
+    if args.password_file.is_some() && args.user_password_file.is_some() {
+        return Err(op_fail(
+            operation,
+            "--password-file 与 --user-password-file 不能同时使用",
+        ));
+    }
     if operation == Operation::Encrypt
-        && args.password_file.is_none()
+        && args.encrypt_user_password_file().is_none()
         && args.owner_password_file.is_none()
     {
         return Err(op_fail(
             operation,
-            "encrypt 至少需要 --password-file 或 --owner-password-file",
+            "encrypt 至少需要 --password-file/--user-password-file 或 --owner-password-file",
         ));
     }
+    Ok(())
+}
+
+fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
+    validate_password_flags(args, operation)?;
     if args.json && args.output.as_deref() == Some(Path::new("-")) {
         return Err(op_fail(
             operation,
@@ -579,7 +758,10 @@ fn validate_output_rules(
         ));
     }
     if operation == Operation::Rotate && !matches!(args.degrees, Some(90 | 180 | 270)) {
-        return Err(op_fail(operation, "rotate 须指定 --degrees 90、180 或 270"));
+        return Err(op_fail(
+            operation,
+            "rotate 须指定 --degrees/--angle 90、180 或 270",
+        ));
     }
     if operation == Operation::ExtractPages && args.pages.is_none() {
         return Err(op_fail(operation, "extract-pages 须指定 --pages"));
@@ -592,61 +774,104 @@ mod tests {
     use super::*;
 
     fn selected(words: &[&str]) -> Result<Operation, Failure> {
-        let mut raw = std::iter::once("mdspdf")
+        let raw = std::iter::once("mdspdf")
             .chain(words.iter().copied())
             .map(OsString::from)
             .collect::<Vec<_>>();
+        let mut normalized = raw.clone();
         let command = explicit(&raw);
         if let Some((i, _)) = &command {
-            raw.remove(*i);
+            normalized.remove(*i);
         }
         let op = command.and_then(|(_, cmd)| cmd.operation());
-        let mut args = Args::parse_args(&raw).unwrap();
+        let mut args = Args::parse_args(&normalized).unwrap();
         args.infer_output(op);
-        route(&args, op).map(|r| r.operation)
+        route(&args, op, &raw).map(|r| r.operation)
     }
 
     #[test]
     fn routing_table() {
-        for (words, wanted) in [
-            (vec!["a.PDF"], Operation::Info),
+        let cases: &[(&[&str], Operation)] = &[
+            (&["a.PDF"], Operation::Info),
+            (&["check", "a.pdf"], Operation::Validate),
+            (&["licenses"], Operation::Licenses),
+            (&["license"], Operation::Licenses),
             (
-                vec!["a.pdf", "--pages", "5,1-3,1", "-o", "b.pdf"],
+                &["a.pdf", "--pages", "5,1-3,1", "-o", "b.pdf"],
                 Operation::ExtractPages,
             ),
-            (vec!["a.pdf", "b.pdf", "-o", "c.pdf"], Operation::Merge),
-            (vec!["a.pdf", "-o", "b.md"], Operation::Convert),
-            (vec!["a.pdf", "b.md"], Operation::Convert),
-            (vec!["convert", "a.pdf", "b.md"], Operation::Convert),
+            (&["a.pdf", "b.pdf", "-o", "c.pdf"], Operation::Merge),
+            (&["a.pdf", "-o", "b.md"], Operation::Convert),
+            (&["a.pdf", "b.md"], Operation::Convert),
+            (&["convert", "a.pdf", "b.md"], Operation::Convert),
             (
-                vec!["-i", "a.pdf", "-p", "5,1-3,1", "-o", "b.pdf"],
+                &["-i", "a.pdf", "-p", "5,1-3,1", "-o", "b.pdf"],
                 Operation::ExtractPages,
             ),
             (
-                vec![
+                &[
                     "select", "--input", "a.pdf", "--pages", "5,1-3,1", "-o", "b.pdf",
                 ],
                 Operation::ExtractPages,
             ),
             (
-                vec!["select", "a.pdf", "b.pdf", "--pages", "5,1-3,1"],
+                &["select", "a.pdf", "b.pdf", "--pages", "5,1-3,1"],
                 Operation::ExtractPages,
             ),
             (
-                vec!["--out", "parts", "split", "a.pdf", "--pages-per-part", "5"],
+                &["rotate", "a.pdf", "b.pdf", "--angle", "90"],
+                Operation::Rotate,
+            ),
+            (&["optimize", "a.pdf", "b.pdf"], Operation::Optimize),
+            (
+                &[
+                    "encrypt",
+                    "a.pdf",
+                    "b.pdf",
+                    "--user-password-file",
+                    "u.txt",
+                    "--owner-password-file",
+                    "o.txt",
+                ],
+                Operation::Encrypt,
+            ),
+            (
+                &["decrypt", "a.pdf", "b.pdf", "--password-file", "u.txt"],
+                Operation::Decrypt,
+            ),
+            (
+                &["extract-text", "--pages", "2-4", "a.pdf", "out.txt"],
+                Operation::ExtractText,
+            ),
+            (&["baseline", "a.pdf", "b.json"], Operation::Baseline),
+            (
+                &["split", "a.pdf", "parts", "--every", "5"],
                 Operation::Split,
             ),
             (
-                vec!["--pages-per-part", "5", "split", "a.pdf", "--out", "parts"],
+                &["extract-images", "a.pdf", "images"],
+                Operation::ExtractImages,
+            ),
+            (
+                &["--out", "parts", "split", "a.pdf", "--pages-per-part", "5"],
                 Operation::Split,
             ),
             (
-                vec!["a.unknown", "-f", "pdf", "-t", "gfm", "-o", "b.md"],
+                &["--pages-per-part", "5", "split", "a.pdf", "--out", "parts"],
+                Operation::Split,
+            ),
+            (
+                &["a.unknown", "-f", "pdf", "-t", "gfm", "-o", "b.md"],
                 Operation::Convert,
             ),
-        ] {
-            assert_eq!(selected(&words).unwrap(), wanted);
+        ];
+        for &(words, wanted) in cases {
+            assert_eq!(selected(words).unwrap(), wanted, "{words:?}");
         }
+    }
+
+    #[test]
+    fn routing_rejections_and_option_boundaries() {
         for words in [
             vec!["a.docx", "-o", "b.pdf"],
             vec!["a.pdf", "b.md", "-o", "c.pdf"],
@@ -655,6 +880,30 @@ mod tests {
             vec!["split", "a.pdf", "--every", "0", "-o", "parts"],
             vec!["split", "a.pdf", "--pages-per-part", "0", "--out", "parts"],
             vec!["select", "a.pdf", "b.pdf", "--pages", "1", "-o", "c.pdf"],
+            vec!["optimize", "-i", "a.pdf", "-i", "b.pdf"],
+            vec!["rotate", "a.pdf", "b.md", "--angle", "90"],
+            vec!["info", "a.pdf", "--angle", "90"],
+            vec![
+                "encrypt",
+                "a.pdf",
+                "-o",
+                "b.pdf",
+                "--password-file",
+                "u.txt",
+                "--user-password-file",
+                "u2.txt",
+            ],
+            vec![
+                "decrypt",
+                "a.pdf",
+                "-o",
+                "b.pdf",
+                "--user-password-file",
+                "u.txt",
+            ],
+            vec!["licenses", "a.pdf"],
+            vec!["licenses", "-o", "out.txt"],
+            vec!["skill"],
             vec!["a.pdf", "-o", "-", "-t", "gfm", "--json"],
         ] {
             assert!(selected(&words).is_err(), "{words:?}");
@@ -662,6 +911,15 @@ mod tests {
         assert!(explicit(&["mdspdf".into(), "--".into(), "info".into()]).is_none());
         assert!(explicit(&["mdspdf".into(), "--input".into(), "select".into()]).is_none());
         assert!(explicit(&["mdspdf".into(), "--out".into(), "split".into()]).is_none());
+        assert!(explicit(&["mdspdf".into(), "--angle".into(), "info".into()]).is_none());
+        assert!(
+            explicit(&[
+                "mdspdf".into(),
+                "--user-password-file".into(),
+                "info".into()
+            ])
+            .is_none()
+        );
         assert!(!requested_json(&[
             "mdspdf".into(),
             "convert".into(),
@@ -669,5 +927,72 @@ mod tests {
             "-o".into(),
             "--json".into(),
         ]));
+    }
+
+    #[test]
+    fn unknown_subcommand_diagnostics_and_boundaries() {
+        let extract =
+            selected(&["extract", "a.pdf", "--pages", "2-4", "-o", "out.txt"]).unwrap_err();
+        assert!(extract.message.contains("extract-pages"));
+        assert!(extract.message.contains("extract-text"));
+        assert!(extract.message.contains("extract-images"));
+
+        let inspect = selected(&["inspect", "a.pdf"]).unwrap_err();
+        assert!(inspect.message.contains("info"));
+        assert_eq!(
+            inspect.details["suggestions"],
+            serde_json::json!([["mdspdf", "info", "a.pdf"]])
+        );
+
+        let unlock_ok = selected(&[
+            "unlock",
+            "locked.pdf",
+            "--password-file",
+            "user.txt",
+            "-o",
+            "unlocked.pdf",
+        ])
+        .unwrap_err();
+        assert!(unlock_ok.message.contains("decrypt"));
+        assert_eq!(
+            unlock_ok.details["suggestions"],
+            serde_json::json!([[
+                "mdspdf",
+                "decrypt",
+                "locked.pdf",
+                "--password-file",
+                "user.txt",
+                "-o",
+                "unlocked.pdf"
+            ]])
+        );
+
+        let unlock_incomplete = selected(&["unlock", "locked.pdf"]).unwrap_err();
+        assert!(unlock_incomplete.message.contains("decrypt"));
+        assert!(unlock_incomplete.details.is_null());
+
+        let typo = selected(&["rotte", "a.pdf", "-o", "b.pdf", "--degrees", "90"]).unwrap_err();
+        assert!(typo.message.contains("rotate"));
+        assert_eq!(
+            typo.details["suggestions"],
+            serde_json::json!([[
+                "mdspdf",
+                "rotate",
+                "a.pdf",
+                "-o",
+                "b.pdf",
+                "--degrees",
+                "90"
+            ]])
+        );
+
+        let removed = selected(&["skill"]).unwrap_err();
+        assert!(removed.message.contains("未知子命令 \"skill\""));
+
+        let escaped = selected(&["--", "inspect", "a.pdf"]).unwrap_err();
+        assert!(escaped.message.contains("多输入组合不受支持"));
+
+        let mixed = selected(&["a.pdf", "b.md", "-o", "c.pdf"]).unwrap_err();
+        assert!(mixed.message.contains("多输入组合不受支持"));
     }
 }

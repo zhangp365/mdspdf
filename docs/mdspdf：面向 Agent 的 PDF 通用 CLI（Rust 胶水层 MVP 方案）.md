@@ -185,7 +185,7 @@ PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`ex
 
 ## 5. Agent 的调用与报告
 
-`mdspdf --help` 首屏给出查看摘要、转换、合并、选页和拆分的可执行示例。Agent 可以从工具注册、项目说明或 SKILL.md 获得工具名和适用任务。发行文件中内嵌使用说明，可用 `mdspdf skill` 输出，用户可按宿主的方式注册。
+`mdspdf --help` 首屏给出查看摘要、转换、合并、选页、拆分、旋转、加密和图片提取的可执行示例，以及全部命令与关键参数；具体命令细则通过 `mdspdf help COMMAND` 或 `mdspdf COMMAND --help` 获取。不再保留易混淆的独立 `skill` 子命令。
 
 ### 5.1 报告与重试
 
@@ -232,7 +232,7 @@ PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`ex
 
 需要 Pandoc 的命令在依赖检查失败时返回退出码 8。`PATH` 找不到可执行文件时报 `dependency_missing`。`--version` 无法确认兼容版本或检测到版本过旧时报 `dependency_incompatible`。JSON 报告的 `dependency` 包含 `name`、`minimum_version`、`found_version` 和 `install_url`。`found_version` 记录检测到的版本，无法取得时为 `null`。`suggestions` 保留安装后可重试的原命令，产物清单为空。
 
-`--help`、`mdspdf skill` 和依赖诊断都提供安装或升级指引。Agent 按宿主权限执行安装或提示用户。
+`--help` 和依赖诊断都提供安装或升级指引。Agent 按宿主权限执行安装或提示用户。
 
 - Windows 可用 `winget install --source winget --exact --id JohnMacFarlane.Pandoc`，也可使用官方安装包。
 - Linux 可通过发行版包管理器安装兼容版本。仓库版本过旧时，使用 Pandoc 官方提供的 Linux 软件包或压缩包。
@@ -260,13 +260,13 @@ PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`ex
 
 ## 6. 单可执行文件的打包与运行
 
-首版发行 `mdspdf.exe`（Windows x64）和 `mdspdf`（Linux x86_64）。每个文件包含内置 PDF 引擎、模板、Agent 使用说明和许可声明。Pandoc 由需要文档转换的环境单独安装。校验和、对应源码与构建材料可在同一发行页下载。
+首版发行 `mdspdf.exe`（Windows x64）和 `mdspdf`（Linux x86_64）。每个文件包含内置 PDF 引擎、模板和完整许可声明。Pandoc 由需要文档转换的环境单独安装。校验和、对应源码与构建材料可在同一发行页下载。
 
 ```text
 mdspdf / mdspdf.exe
 ├─ Rust CLI 与纯 Rust 版面分析引擎 opendataloader-rs
 ├─ 静态链接的 PDFium、qpdf 与非系统依赖（zlib、libjpeg-turbo 等）
-└─ 内嵌的版本清单、模板、使用说明和许可文本
+└─ 内嵌的版本清单、模板和完整许可与 NOTICE 文本
 ```
 
 1. **锁定组件**。`engines.lock` 记录内置引擎和原生依赖的版本、源码来源、构建选项及下载件的 SHA-256。另记录 Pandoc 的最低兼容版本及两个平台验收使用的版本。发布构建检查最终文件的体积和动态库依赖。
@@ -289,7 +289,7 @@ mdspdf / mdspdf.exe
 
 `mdspdf` 自有源码和单文件发行件采用 **GPL-3.0-or-later**（GNU GPL 第 3 版或任何后续版本）。仓库根目录的 `LICENSE` 收录 GPL 第 3 版全文，Cargo 包元数据使用相同的 SPDX 标识。GPL 第 3 版兼容 qpdf（Apache-2.0）、PDFium（BSD-3-Clause AND Apache-2.0 及随附兼容许可依赖）、`opendataloader-pdf` 移植来源（Apache-2.0）以及 `veraPDF-wcag-algs` 移植来源（GPL-3.0-or-later OR MPL-2.0）。 [Apache 2.0 与 GPL 兼容性](https://apache.org/licenses/GPL-compatibility.html)
 
-随发行件交付的第三方组件、模板及其中随附的字体保留各自的版权、许可和适用的 NOTICE，统一归集在 `assets/licenses/`（汇总见 [第三方许可声明](../assets/licenses/THIRD_PARTY_NOTICES.md)，并由 `xtask/sync_licenses.py` 校验防漂移），在 M3 由 `mdspdf licenses` 列出。同一发行页提供与二进制对应的完整源码，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。 [GPL 第 3 版第 1、6 节](https://www.gnu.org/licenses/gpl-3.0.html)
+随发行件交付的第三方组件、模板及其中随附的字体保留各自的版权、许可和适用的 NOTICE，统一归集在 `assets/licenses/`（汇总见 [第三方许可声明](../assets/licenses/THIRD_PARTY_NOTICES.md)，并由 `xtask/sync_licenses.py` 校验防漂移），已内嵌进二进制并由 `mdspdf licenses`（别名 `license`，支持 `--json`）直接列出。同一发行页提供与二进制对应的完整源码，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。 [GPL 第 3 版第 1、6 节](https://www.gnu.org/licenses/gpl-3.0.html)
 
 ## 8. 项目结构
 
@@ -304,7 +304,7 @@ mdspdf/
 │  └─ engine-pandoc/        # 检测系统 Pandoc、准备参数和转换资源
 ├─ ports/
 │  └─ opendataloader-rs/    # 自包含纯 Rust 版面分析引擎与 PDFium C FFI（对 mdspdf-core 零依赖）
-├─ assets/                  # 模板、SKILL.md、第三方许可与声明（assets/licenses/）
+├─ assets/                  # 模板、探测样本、第三方许可与声明（assets/licenses/）
 ├─ engines.lock
 ├─ LICENSE                  # 项目的 GPL 第 3 版许可文本
 ├─ xtask/                   # 获取固定组件、生成资源、校验许可与验证发行件
@@ -343,7 +343,7 @@ mdspdf/
 - **状态和质量**。JSON 可独立解析。混排文件全选时默认无产物，显式允许部分交付时得到退出码 7 和准确缺失页。DOCX 在 Word 和 LibreOffice 中验证可打开。按文字完整率、阅读顺序、表格单元格准确率、图文对应和耗时评估真实样本，M0 后确定分类型阈值。
 - **覆盖率**。按目标用户的真实请求频率统计完成的任务，记录需 OCR、文字水印、图片转 PDF、整页渲染、特殊表单、签名、强压缩和高保真还原等未完整交付的需求。首版工期在 M0 确认两个目标的打包和样本质量后重新估算。
 
-**已有验证**。M0、M1、M2 及静态 PDFium + `opendataloader-rs` 引擎移植（Stage 0–6）均已在 Windows x64 与 Linux x86_64（Ubuntu 22.04 / glibc 2.35）完成双平台自动化验收，详见 [M0 验收记录](M0验收.md)、[M1 验收记录](M1验收.md)、[M2 验收记录](M2验收.md) 与 [PDFium 移植验收](PDFium移植验收.md)。净环境断网验收、`mdspdf licenses`、并发压力与 Microsoft Word 人工复核在 M3 进行。
+**已有验证**。M0、M1、M2 及静态 PDFium + `opendataloader-rs` 引擎移植（Stage 0–6）均已在 Windows x64 与 Linux x86_64（Ubuntu 22.04 / glibc 2.35）完成双平台自动化验收，详见 [M0 验收记录](M0验收.md)、[M1 验收记录](M1验收.md)、[M2 验收记录](M2验收.md) 与 [PDFium 移植验收](PDFium移植验收.md)。`mdspdf licenses` 已内置交付；净环境断网验收、并发压力与 Microsoft Word 人工复核在 M3 进行。
 
 ## 10. 后续路线
 

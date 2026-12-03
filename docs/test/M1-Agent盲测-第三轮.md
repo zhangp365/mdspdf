@@ -88,7 +88,7 @@
 
 ## 证据与复验
 
-- [本轮机器记录](../tests/agent-blind/2026-11-23-glm/results.json)：每次真实参数、退出码、快照评分、输入哈希、模型、会话 ID 及最终回答；同目录保存 18 份初始提示词。
+- [本轮机器记录](../../tests/agent-blind/2026-11-23-glm/results.json)：每次真实参数、退出码、快照评分、输入哈希、模型、会话 ID 及最终回答；同目录保存 18 份初始提示词。
 - 原始会话、stdout/stderr、逐次快照、最终文件和实际二进制：`target/m1-agent-blind/2026-11-23-glm/`。
 - 完整证据包：`target/m1-agent-blind/2026-11-23-glm-evidence.zip`；发布时扫描凭据、核对二进制哈希。
 - [第一轮记录](M1-Agent盲测.md)和[第二轮记录](M1-Agent盲测-复测.md)保留原始数据，分别为 33.3% 和 73.3%。

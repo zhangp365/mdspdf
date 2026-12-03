@@ -1,6 +1,7 @@
 mod advanced;
 mod app;
 mod cli;
+mod licenses;
 mod worker;
 
 use cli::ExplicitCommand;
@@ -147,14 +148,25 @@ fn dispatch(
         return Ok(0);
     }
     args.infer_output(explicit_op);
-    let route = cli::route(&args, explicit_op)?;
+    let route = cli::route(&args, explicit_op, raw)?;
     *operation = Some(route.operation.as_str().to_owned());
-    if route.operation == Operation::Skill {
-        let _ = console::write_stdout_text(include_str!("../../../assets/SKILL.md"));
-        return Ok(0);
+    if route.operation == Operation::Licenses {
+        return render_licenses(json);
     }
     let report = app::execute(&args, &route, raw)?;
     render_result(route.operation, &report, json)
+}
+
+fn render_licenses(json: bool) -> Result<u8, Failure> {
+    if json {
+        let report = licenses::report()?;
+        write_json(&report)
+            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    } else {
+        let text = licenses::format_text()?;
+        let _ = console::write_stdout_text(&text);
+    }
+    Ok(0)
 }
 
 fn run_help(raw: &[OsString], help_index: usize) -> Result<u8, Failure> {
