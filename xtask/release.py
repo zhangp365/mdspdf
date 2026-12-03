@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from platforms import Platform, ensure_utf8_stdio, resolve_platform
+from platforms import PLATFORMS, Platform, ensure_utf8_stdio, resolve_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
@@ -176,6 +176,62 @@ def verify_archive(archive: Path, plat: Platform, version: str, run_binary: bool
                 raise RuntimeError(f"发行包 --version 输出不符：{out}")
 
 
+def expected_release_assets(version: str, pdfium_version: str) -> tuple[list[str], list[str]]:
+    archives = [f"mdspdf-{version}-{plat.triple}{plat.package_ext}" for plat in PLATFORMS.values()]
+    archives.extend([f"mdspdf-{version}-source.tar.gz", f"pdfium-{pdfium_version}-source.tar.xz"])
+    metadata = [f"build-info-{triple}.json" for triple in PLATFORMS] + ["SHA256SUMS"]
+    return sorted(archives), sorted(archives + metadata)
+
+
+def verify_release_bundle(out_dir: Path, version: str, pdfium_version: str) -> dict[str, str]:
+    expected_archives, expected_all = expected_release_assets(version, pdfium_version)
+    missing = [name for name in expected_all if not (out_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"发行目录缺少必需资产：{missing}")
+    recorded = verify_checksums_and_build_info(out_dir)
+    missing_sums = [name for name in expected_archives if name not in recorded]
+    if missing_sums:
+        raise RuntimeError(f"SHA256SUMS 缺少归档摘要：{missing_sums}")
+    return recorded
+
+
+def write_release_notes(out_dir: Path, version: str, pdfium_version: str, notes_path: Path):
+    commit = read_git_commit()
+    rows = []
+    for triple in PLATFORMS:
+        info = json.loads((out_dir / f"build-info-{triple}.json").read_text(encoding="utf-8"))
+        rows.append(
+            f"| `{triple}` | `{info['archive']}` | {info['binary_bytes']:,} B | `{info['archive_sha256'][:16]}...` |"
+        )
+    lines = [
+        f"# mdspdf {version}",
+        "",
+        f"构建提交：`{commit}`（三平台静态单文件发行版，内嵌 qpdf / PDFium / opendataloader-rs）。",
+        "",
+        "## 支持基线与签名说明",
+        "",
+        "- **Windows x64** (`x86_64-pc-windows-msvc`)：Windows 10/11 x64，静态 `/MT` CRT，当前未做 Authenticode 签名，下载后请核对 `SHA256SUMS`。",
+        "- **Linux x86_64** (`x86_64-unknown-linux-gnu`)：glibc >= 2.35（Ubuntu 22.04+ 等主流发行版），请核对 `SHA256SUMS`。",
+        "- **macOS arm64** (`aarch64-apple-darwin`)：Apple Silicon、macOS >= 12.0，采用链接器 ad-hoc 签名（未做 Apple 公证）；建议使用 `curl -LO` 下载并校验 `SHA256SUMS`，若通过浏览器下载后被 Gatekeeper 拦截可执行 `xattr -d com.apple.quarantine mdspdf`。",
+        "- **Pandoc（按需外部依赖）**：仅文档互转与 PDF 转 DOCX 需要系统安装 Pandoc >= 3.10；纯 PDF 操作无需 Pandoc。",
+        "",
+        "## 三平台二进制归档",
+        "",
+        "| 目标三元组 | 归档文件 | 单文件体积 | SHA-256 前缀 |",
+        "| --- | --- | ---: | --- |",
+        *rows,
+        "",
+        "## GPLv3 对应源码与校验",
+        "",
+        f"- 主对应源码包（含 `cargo vendor` 与 qpdf/zlib/libjpeg-turbo 源码）：`mdspdf-{version}-source.tar.gz`",
+        f"- PDFium 对应源码包：`pdfium-{pdfium_version}-source.tar.xz`",
+        "- 校验和清单：`SHA256SUMS`（`sha256sum -c SHA256SUMS` / `shasum -a 256 -c SHA256SUMS` / PowerShell `Get-FileHash`）",
+        "",
+    ]
+    notes_path.parent.mkdir(parents=True, exist_ok=True)
+    notes_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
 def main():
     ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -184,19 +240,28 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/dist")
     parser.add_argument("--check", action="store_true", help="解包并验证产物、可执行位、版本和校验和")
     parser.add_argument("--checksums-only", action="store_true", help="只重建并核对输出目录的 SHA256SUMS 与 build-info")
+    parser.add_argument("--verify-release-bundle", action="store_true", help="核对三平台包、源码包、build-info 与 SHA256SUMS 共 9 项完整发行资产")
+    parser.add_argument("--write-notes", type=Path, help="写入中文 GitHub Release 说明 Markdown")
     args = parser.parse_args()
 
     out_dir = args.output_dir.resolve()
+    version = read_workspace_version()
+    pdfium_version = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))["pdfium"]["version"]
     if args.checksums_only:
         write_sha256sums(out_dir)
-        recorded = verify_checksums_and_build_info(out_dir)
+        recorded = (
+            verify_release_bundle(out_dir, version, pdfium_version)
+            if args.verify_release_bundle
+            else verify_checksums_and_build_info(out_dir)
+        )
+        if args.write_notes:
+            write_release_notes(out_dir, version, pdfium_version, args.write_notes.resolve())
         print("PASS:", json.dumps({"checksums": recorded}, ensure_ascii=False))
         return
 
     if args.binary is None:
         raise RuntimeError("请提供 --binary 或使用 --checksums-only")
     plat = resolve_platform(args.target)
-    version = read_workspace_version()
     binary = args.binary.resolve()
     archive = build_archive(binary, plat, version, out_dir)
     info_path = write_build_info(binary, archive, plat, version, out_dir)

@@ -43,3 +43,4 @@ if [ -d /mnt/mdspdf-full ]; then
 fi
 python3 xtask/m3_stress.py --binary target/linux/release/mdspdf "${STRESS_EXTRA[@]}" --report target/m3/x86_64-unknown-linux-gnu-stress.json
 python3 xtask/release.py --binary target/linux/release/mdspdf --check --output-dir target/dist
+cp target/native/x86_64-unknown-linux-gnu/pdfium/args.gn target/m3/x86_64-unknown-linux-gnu.args.gn

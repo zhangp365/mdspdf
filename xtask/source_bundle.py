@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 from platforms import ensure_utf8_stdio
@@ -25,8 +26,20 @@ def fetch_cached(url: str, expected_sha256: str | None, cache: Path, filename: s
     if not dest.exists():
         print(f"下载源码归档：{name}", flush=True)
         part = dest.with_suffix(dest.suffix + ".part")
-        urllib.request.urlretrieve(url, part)
-        part.replace(dest)
+        last_err = None
+        for attempt in range(3):
+            try:
+                urllib.request.urlretrieve(url, part)
+                part.replace(dest)
+                last_err = None
+                break
+            except OSError as err:
+                last_err = err
+                part.unlink(missing_ok=True)
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
     if expected_sha256 and sha256_file(dest) != expected_sha256:
         raise RuntimeError(f"{dest} SHA-256 不匹配")
     return dest
@@ -81,7 +94,27 @@ def build_main_source_bundle(out_dir: Path) -> Path:
     return archive
 
 
-def build_pdfium_source_bundle(out_dir: Path) -> Path:
+def collect_args_gn(pdfium: dict, cache: Path, args_dir: Path, args_gn_dir: Path | None) -> dict[str, str]:
+    args_hashes = {}
+    for triple, target_meta in pdfium["targets"].items():
+        content = None
+        if args_gn_dir is not None:
+            candidate = args_gn_dir / f"{triple}.args.gn"
+            if candidate.is_file():
+                content = candidate.read_bytes()
+        if content is None:
+            tgz = cache / target_meta["url"].rsplit("/", 1)[1]
+            if tgz.is_file():
+                with tarfile.open(tgz) as tf:
+                    content = tf.extractfile("args.gn").read()
+        if content is not None:
+            dst = args_dir / f"{triple}.args.gn"
+            dst.write_bytes(content)
+            args_hashes[triple] = hashlib.sha256(content).hexdigest()
+    return args_hashes
+
+
+def build_pdfium_source_bundle(out_dir: Path, args_gn_dir: Path | None = None) -> Path:
     lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
     pdfium = lock["pdfium"]
     version = pdfium["version"]
@@ -103,15 +136,7 @@ def build_pdfium_source_bundle(out_dir: Path) -> Path:
 
         args_dir = stage / "args-gn"
         args_dir.mkdir()
-        args_hashes = {}
-        for triple, target_meta in pdfium["targets"].items():
-            tgz = cache / target_meta["url"].rsplit("/", 1)[1]
-            if tgz.is_file():
-                with tarfile.open(tgz) as tf:
-                    content = tf.extractfile("args.gn").read()
-                    dst = args_dir / f"{triple}.args.gn"
-                    dst.write_bytes(content)
-                    args_hashes[triple] = hashlib.sha256(content).hexdigest()
+        args_hashes = collect_args_gn(pdfium, cache, args_dir, args_gn_dir)
 
         manifest = {
             "schema_version": 1,
@@ -177,6 +202,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/dist")
     parser.add_argument("--pdfium-source", action="store_true", help="同时生成 pdfium-149.0.7809.0-source.tar.xz")
+    parser.add_argument("--args-gn-dir", type=Path, help="包含 <target>.args.gn 的目录，优先于下载缓存")
     parser.add_argument("--verify-offline", type=Path, help="验证指定源码包离线构建，需配合 --native-dir")
     parser.add_argument("--native-dir", type=Path, help="离线重建验证使用的原生静态库目录")
     args = parser.parse_args()
@@ -190,7 +216,8 @@ def main():
     out_dir = args.output_dir.resolve()
     build_main_source_bundle(out_dir)
     if args.pdfium_source:
-        build_pdfium_source_bundle(out_dir)
+        args_gn_dir = args.args_gn_dir.resolve() if args.args_gn_dir else None
+        build_pdfium_source_bundle(out_dir, args_gn_dir=args_gn_dir)
 
 
 if __name__ == "__main__":

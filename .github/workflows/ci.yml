@@ -3,6 +3,24 @@ name: CI
 # on: [push, pull_request]
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create or update GitHub Draft Release after all 3 platforms pass'
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: 'Release tag (empty defaults to v<Cargo.toml version>, e.g. v0.9.0)'
+        type: string
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark Draft Release as prerelease'
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
@@ -42,15 +60,18 @@ jobs:
       - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe --report target/m3/x86_64-pc-windows-msvc-m2-acceptance.json
       - run: python xtask/m3_stress.py --binary target/release/mdspdf.exe --report target/m3/x86_64-pc-windows-msvc-stress.json
       - run: python xtask/release.py --binary target/release/mdspdf.exe --check --output-dir target/dist
+      - name: Export PDFium args.gn
+        shell: pwsh
+        run: Copy-Item target/native/x86_64-pc-windows-msvc/pdfium/args.gn target/m3/x86_64-pc-windows-msvc.args.gn
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ci-reports-windows-x64
           path: |
             target/m3/x86_64-pc-windows-msvc-*.json
+            target/m3/x86_64-pc-windows-msvc.args.gn
             target/dist/build-info-x86_64-pc-windows-msvc.json
             target/dist/mdspdf-*-x86_64-pc-windows-msvc.zip
-            target/dist/SHA256SUMS
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -66,9 +87,9 @@ jobs:
           name: ci-reports-linux-x64
           path: |
             target/m3/x86_64-unknown-linux-gnu-*.json
+            target/m3/x86_64-unknown-linux-gnu.args.gn
             target/dist/build-info-x86_64-unknown-linux-gnu.json
             target/dist/mdspdf-*-x86_64-unknown-linux-gnu.tar.gz
-            target/dist/SHA256SUMS
   macos:
     runs-on: macos-15
     steps:
@@ -81,6 +102,63 @@ jobs:
           name: ci-reports-macos-arm64
           path: |
             target/m3/aarch64-apple-darwin-*.json
+            target/m3/aarch64-apple-darwin.args.gn
             target/dist/build-info-aarch64-apple-darwin.json
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
-            target/dist/SHA256SUMS
+  release:
+    needs: [windows, linux, macos]
+    if: ${{ inputs.publish_release == true }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-reports-*
+          merge-multiple: true
+          path: target/release-stage
+      - name: Assemble release bundle and source archives
+        run: |
+          set -euo pipefail
+          mkdir -p target/release-dist target/release-args-gn
+          find target/release-stage -type f \( -name 'mdspdf-*.zip' -o -name 'mdspdf-*.tar.gz' -o -name 'build-info-*.json' \) -exec cp {} target/release-dist/ \;
+          find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
+          python3 xtask/source_bundle.py --pdfium-source --args-gn-dir target/release-args-gn --output-dir target/release-dist
+          python3 xtask/release.py --checksums-only --verify-release-bundle --write-notes target/release-notes.md --output-dir target/release-dist
+      - name: Create or update GitHub Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          VERSION="$(PYTHONPATH=xtask python3 -c 'from release import read_workspace_version; print(read_workspace_version())')"
+          TAG="${INPUT_RELEASE_TAG:-v${VERSION}}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          ASSETS=(target/release-dist/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "mdspdf ${VERSION}" --notes-file target/release-notes.md
+          else
+            EXTRA_ARGS=()
+            if [ "$INPUT_PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --draft \
+              --target "$GITHUB_SHA" \
+              --title "mdspdf ${VERSION}" \
+              --notes-file target/release-notes.md \
+              "${EXTRA_ARGS[@]}"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-bundle
+          path: |
+            target/release-dist/*
+            target/release-notes.md

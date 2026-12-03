@@ -16,9 +16,12 @@ from release import (
     build_archive,
     verify_archive,
     verify_checksums_and_build_info,
+    verify_release_bundle,
     write_build_info,
+    write_release_notes,
     write_sha256sums,
 )
+from source_bundle import collect_args_gn
 
 
 def _write_fake_platform(root: Path, target: str, samples: dict[str, str]):
@@ -155,6 +158,49 @@ class M3ConsistencyTests(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("下载静态 PDFium 中文输出校验", res.stdout.decode("utf-8"))
+
+    def test_verify_release_bundle_and_notes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = root / "dist"
+            for plat in (WINDOWS_X64, LINUX_X64, MACOS_ARM64):
+                fake_bin = root / f"bin-{plat.os}"
+                fake_bin.write_bytes(b"fake-binary-" + plat.os.encode("ascii"))
+                archive = build_archive(fake_bin, plat, "0.9.0", dist)
+                write_build_info(fake_bin, archive, plat, "0.9.0", dist)
+            (dist / "mdspdf-0.9.0-source.tar.gz").write_bytes(b"src-tar")
+            (dist / "pdfium-149.0.7809.0-source.tar.xz").write_bytes(b"pdfium-tar")
+            write_sha256sums(dist)
+            recorded = verify_release_bundle(dist, "0.9.0", "149.0.7809.0")
+            self.assertEqual(len(recorded), 5)
+            notes = root / "release-notes.md"
+            write_release_notes(dist, "0.9.0", "149.0.7809.0", notes)
+            text = notes.read_text(encoding="utf-8")
+            for needle in ("mdspdf 0.9.0", "xattr -d com.apple.quarantine", "pdfium-149.0.7809.0-source.tar.xz"):
+                self.assertIn(needle, text)
+            (dist / "pdfium-149.0.7809.0-source.tar.xz").unlink()
+            with self.assertRaises(RuntimeError):
+                verify_release_bundle(dist, "0.9.0", "149.0.7809.0")
+
+    def test_collect_args_gn_prefers_explicit_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_args, out_args, cache = root / "in", root / "out", root / "cache"
+            src_args.mkdir()
+            out_args.mkdir()
+            cache.mkdir()
+            pdfium = {
+                "targets": {
+                    t: {"url": f"https://example.invalid/{t}.tgz"}
+                    for t in (WINDOWS_X64.triple, LINUX_X64.triple, MACOS_ARM64.triple)
+                }
+            }
+            for triple in pdfium["targets"]:
+                (src_args / f"{triple}.args.gn").write_text(f"target=\"{triple}\"\n", encoding="utf-8")
+            hashes = collect_args_gn(pdfium, cache, out_args, src_args)
+            self.assertEqual(set(hashes.keys()), set(pdfium["targets"].keys()))
+            for triple in pdfium["targets"]:
+                self.assertTrue((out_args / f"{triple}.args.gn").is_file())
 
 
 if __name__ == "__main__":

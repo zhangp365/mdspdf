@@ -56,3 +56,4 @@ python3 xtask/m2_acceptance.py --binary target/release/mdspdf --qpdf-reference t
 python3 xtask/m3_stress.py --binary target/release/mdspdf --report target/m3/aarch64-apple-darwin-stress.json
 bash xtask/clean-env/macos-runner-clean.sh target/release/mdspdf /tmp/mdspdf-pandoc-mac.zip target/m3/aarch64-apple-darwin-clean-env.json
 python3 xtask/release.py --binary target/release/mdspdf --check --output-dir target/dist
+cp target/native/aarch64-apple-darwin/pdfium/args.gn target/m3/aarch64-apple-darwin.args.gn
