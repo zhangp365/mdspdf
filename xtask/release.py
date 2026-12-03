@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from platforms import Platform, resolve_platform
+from platforms import Platform, ensure_utf8_stdio, resolve_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
@@ -165,12 +165,19 @@ def verify_archive(archive: Path, plat: Platform, version: str, run_binary: bool
             if not (mode & stat.S_IXUSR):
                 raise RuntimeError(f"发行包可执行位丢失：{oct(mode)}")
         if run_binary:
-            out = subprocess.check_output([str(exe), "--version"], text=True, timeout=30)
+            out = subprocess.check_output(
+                [str(exe), "--version"],
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
             if f"mdspdf {version} ({plat.triple}," not in out:
                 raise RuntimeError(f"发行包 --version 输出不符：{out}")
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--target", help="目标三元组，默认当前宿主平台")

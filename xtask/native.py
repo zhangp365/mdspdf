@@ -10,7 +10,7 @@ import tarfile
 import urllib.request
 
 from pdfium_native import check_windows_msvc_version, install_pdfium
-from platforms import Platform, host_platform
+from platforms import Platform, ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -132,6 +132,7 @@ def collect_notices(prefix, lock):
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--with-qpdf-cli", action="store_true", help="同时构建同版本 qpdf CLI，仅用于检查入口对照验收")

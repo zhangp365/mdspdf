@@ -2,8 +2,11 @@
 set -euo pipefail
 cd /work
 export DEBIAN_FRONTEND=noninteractive
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
 apt-get update
 apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 python3-pip python-is-python3
+git config --global --add safe.directory /work
 export PATH="$HOME/.cargo/bin:$PATH"
 python3 -m pip install cmake==3.31.6 ninja==1.11.1.3
 if ! command -v cargo >/dev/null; then

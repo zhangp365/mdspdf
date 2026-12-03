@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -15,9 +16,26 @@ import time
 if os.name != "nt":
     import resource
 
-from platforms import host_platform
+from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _WinProcessEntry32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32),
+        ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_int32),
+        ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
 
 
 class _WinMemoryCounters(ctypes.Structure):
@@ -92,7 +110,15 @@ def run_one_task(binary: Path, kind: int, out_dir: Path, tag: str, base_pdf: Pat
         out = out_dir / f"{tag}-imgs"
         args = [str(binary), "extract-images", str(base_pdf), "-o", str(out), "--json"]
 
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc = subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
     stdout, stderr = proc.communicate(timeout=120)
     peak_mb = win_process_peak_mb(proc._handle) if os.name == "nt" else 0.0
     if proc.returncode != 0:
@@ -137,19 +163,37 @@ def spawn_cancellable(cmd, env):
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, **options)
 
 
+def win_process_children():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WinProcessEntry32W)]
+    kernel32.Process32FirstW.restype = ctypes.c_int
+    kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WinProcessEntry32W)]
+    kernel32.Process32NextW.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == INVALID_HANDLE_VALUE:
+        raise OSError(ctypes.get_last_error(), "CreateToolhelp32Snapshot failed")
+    children = {}
+    try:
+        entry = _WinProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                children.setdefault(int(entry.th32ParentProcessID), []).append(int(entry.th32ProcessID))
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return children
+
+
 def list_descendant_pids(root_pid: int):
     if os.name == "nt":
-        ps = (
-            "Get-CimInstance Win32_Process | "
-            "Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress"
-        )
-        raw = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps], text=True)
-        rows = json.loads(raw) if raw.strip() else []
-        if isinstance(rows, dict):
-            rows = [rows]
-        children = {}
-        for row in rows:
-            children.setdefault(int(row["ParentProcessId"]), []).append(int(row["ProcessId"]))
+        children = win_process_children()
     else:
         raw = subprocess.check_output(["ps", "-eo", "pid=,ppid=,state="], text=True)
         children = {}
@@ -265,25 +309,33 @@ def run_hard_kill_check(binary: Path, large_md: Path, kill_dir: Path, kill_env: 
     return len(descendants)
 
 
+def fill_filesystem(filler: Path):
+    chunk = b"\0" * 4096
+    try:
+        with filler.open("wb", buffering=0) as stream:
+            while True:
+                written = stream.write(chunk)
+                if not written:
+                    break
+    except OSError as err:
+        if err.errno != errno.ENOSPC:
+            raise
+
+
 def verify_disk_full_dir(binary: Path, base_pdf: Path, full_dir: Path, env: dict):
     keep = full_dir / "keep.pdf"
     keep.write_bytes(b"keep-disk-full")
     filler = full_dir / "filler.bin"
     try:
-        with filler.open("wb") as stream:
-            chunk = b"\0" * 4096
-            while True:
-                try:
-                    stream.write(chunk)
-                    stream.flush()
-                except OSError:
-                    break
+        fill_filesystem(filler)
         inputs = [str(base_pdf)] * 10
         out = full_dir / "overflow.pdf"
         res = subprocess.run(
             [str(binary), "merge", *inputs, "-o", str(out), "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             timeout=30,
         )
@@ -359,6 +411,7 @@ def run_stress_rounds(binary: Path, concurrency: int, rounds: int, out_dir: Path
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--concurrency", type=int, default=16)

@@ -13,6 +13,8 @@ if [ -z "${DEVELOPER_DIR:-}" ]; then
 fi
 xcodebuild -version
 export MACOSX_DEPLOYMENT_TARGET=12.0
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
 
 TOOLS_VENV="/tmp/mdspdf-build-tools"
 if [ ! -x "$TOOLS_VENV/bin/ninja" ]; then

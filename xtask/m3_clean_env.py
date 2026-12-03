@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from platforms import Platform, host_platform
+from platforms import Platform, ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
@@ -279,6 +279,7 @@ def scenario_6_offline_pandoc_install(binary: Path, sample_pdf: Path, pandoc_arc
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--pandoc-archive", type=Path, required=True)

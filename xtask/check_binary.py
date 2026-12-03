@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from platforms import host_platform
+from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 MACOS_ALLOWED_DYLIBS = frozenset({
@@ -131,6 +131,7 @@ def check_macos_binary(binary, prefix, require_pdfium):
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--native-dir", type=Path)

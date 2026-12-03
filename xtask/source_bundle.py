@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import urllib.request
 
+from platforms import ensure_utf8_stdio
 from release import read_git_commit, read_workspace_version, sha256_file, write_sha256sums
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,13 +160,20 @@ def verify_offline_rebuild(source_archive: Path, native_dir: Path):
         exe_name = "mdspdf.exe" if os.name == "nt" else "mdspdf"
         target_dir = Path(env["CARGO_TARGET_DIR"]) if "CARGO_TARGET_DIR" in env else src_dir / "target"
         built = target_dir / "release" / exe_name
-        out = subprocess.check_output([str(built), "--version"], text=True, timeout=30)
+        out = subprocess.check_output(
+            [str(built), "--version"],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
         if f"mdspdf {version} (" not in out:
             raise RuntimeError(f"离线重建版本不符：{out}")
         print(f"PASS: 离线源码包重建验证通过 -> {out.splitlines()[0]}")
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/dist")
     parser.add_argument("--pdfium-source", action="store_true", help="同时生成 pdfium-149.0.7809.0-source.tar.xz")

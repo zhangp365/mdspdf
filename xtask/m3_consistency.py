@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from layout_metrics import ast_metrics, compact
-from platforms import host_platform
+from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -417,6 +417,7 @@ def run_quality_gate(binary: Path, inputs_dir: Path, stage6_summary: Path, readi
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 

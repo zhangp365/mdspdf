@@ -10,8 +10,11 @@ import subprocess
 import tempfile
 import zipfile
 
+from platforms import ensure_utf8_stdio
+
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--qpdf-reference", type=Path)

@@ -99,3 +99,10 @@ def resolve_platform(triple: str | None = None) -> Platform:
     if triple not in PLATFORMS:
         raise RuntimeError(f"不支持的目标平台：{triple}")
     return PLATFORMS[triple]
+
+
+def ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")

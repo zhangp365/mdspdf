@@ -8,6 +8,8 @@ import zlib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from platforms import ensure_utf8_stdio
+
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 ET.register_namespace("w", W[1:-1])
 ET.register_namespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
@@ -20,6 +22,7 @@ def png():
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     args = parser.parse_args()

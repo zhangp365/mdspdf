@@ -1,5 +1,6 @@
 """用真实 SIGINT / Ctrl+Break 验证主进程取消与暂存清理。"""
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,10 @@ import sys
 import tempfile
 import time
 
+from platforms import ensure_utf8_stdio
+
 
 def windows_signal(pid):
-    import ctypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.FreeConsole()
     assert kernel.AttachConsole(pid), ctypes.get_last_error()
@@ -23,6 +25,7 @@ def windows_signal(pid):
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--signal", type=int)

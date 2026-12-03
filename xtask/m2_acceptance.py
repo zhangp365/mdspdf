@@ -9,6 +9,8 @@ import tempfile
 import zipfile
 import zlib
 
+from platforms import ensure_utf8_stdio
+
 
 TABLE_GRID_OPS = (
     "0.8 w "
@@ -185,6 +187,7 @@ def verify_stage6_partial_delivery(work, record):
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--qpdf-reference", type=Path, required=True)

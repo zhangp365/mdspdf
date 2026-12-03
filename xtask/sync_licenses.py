@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from platforms import host_platform
+from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS_LICENSES = ROOT / "assets/licenses"
@@ -329,6 +329,7 @@ def check_licenses(native_dir=None, require_native=False):
 
 
 def main():
+    ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--sync", action="store_true", help="从本地原生构建与上游缓存同步发行许可材料")

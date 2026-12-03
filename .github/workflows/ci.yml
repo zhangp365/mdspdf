@@ -3,6 +3,9 @@ name: CI
 # on: [push, pull_request]
 on:
   workflow_dispatch:
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
 jobs:
   windows:
     runs-on: windows-2025
@@ -30,7 +33,7 @@ jobs:
       - name: Check native dependencies
         shell: pwsh
         run: |
-          $vsInstall = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+          $vsInstall = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $compiler = Get-ChildItem "$vsInstall/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -Last 1
           $env:PATH = "$($compiler.DirectoryName);$env:PATH"
           python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium --report target/m3/x86_64-pc-windows-msvc-binary.json
@@ -46,6 +49,8 @@ jobs:
           path: |
             target/m3/x86_64-pc-windows-msvc-*.json
             target/dist/build-info-x86_64-pc-windows-msvc.json
+            target/dist/mdspdf-*-x86_64-pc-windows-msvc.zip
+            target/dist/SHA256SUMS
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -62,6 +67,8 @@ jobs:
           path: |
             target/m3/x86_64-unknown-linux-gnu-*.json
             target/dist/build-info-x86_64-unknown-linux-gnu.json
+            target/dist/mdspdf-*-x86_64-unknown-linux-gnu.tar.gz
+            target/dist/SHA256SUMS
   macos:
     runs-on: macos-15
     steps:
@@ -75,3 +82,5 @@ jobs:
           path: |
             target/m3/aarch64-apple-darwin-*.json
             target/dist/build-info-aarch64-apple-darwin.json
+            target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
+            target/dist/SHA256SUMS
