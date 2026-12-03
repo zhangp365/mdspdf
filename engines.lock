@@ -37,6 +37,10 @@
     "linux_test_archive": {
       "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-linux-amd64.tar.gz",
       "sha256": "e0f8af62d0f267d22baa5bcefe6d5dda3a097ccc60de794b759fe03159923244"
+    },
+    "macos_arm64_test_archive": {
+      "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-arm64-macOS.zip",
+      "sha256": "d9cad01d96ae774a0dc8c8c45bb1ad3e4c5ff2cc2e24f45958f5f9b7974aee34"
     }
   },
   "docx_templates": {
@@ -85,6 +89,16 @@
         "glibc_max": "2.35",
         "linker": "Rust bundled LLD (CREL support required)",
         "isolate_cxx_runtime": true
+      },
+      "aarch64-apple-darwin": {
+        "url": "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-mac-arm64-static.tgz",
+        "sha256": "08556377b5d33b2fef7c6bfec66e01b9b23007c10533ab0404fe54538cbb2837",
+        "archives": [
+          "libpdfium.a"
+        ],
+        "cxx_runtime": "system /usr/lib/libc++.1.dylib (use_custom_libcxx=false)",
+        "macos_minos": "12.0",
+        "isolate_cxx_runtime": false
       }
     },
     "source_commit": "af723b98f2da2d10e96f273fc673e0cedfa9b595"

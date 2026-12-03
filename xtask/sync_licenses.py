@@ -48,6 +48,21 @@ def sha256_lf(path):
     return hashlib.sha256(normalize_lf(path.read_bytes())).hexdigest()
 
 
+def sha256_pdfium_notice(filename, path):
+    data = normalize_lf(path.read_bytes())
+    if filename == "pdfium.txt":
+        lines = []
+        for line in data.decode("utf-8").split("\n"):
+            if line.startswith("// "):
+                lines.append(line[3:])
+            elif line == "//":
+                lines.append("")
+            else:
+                lines.append(line)
+        data = "\n".join(lines).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
 def copy_normalized(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(normalize_lf(source.read_bytes()))
@@ -262,7 +277,7 @@ def check_native_parity(native_dir):
         for filename in expected_names:
             src = pdfium_root / "licenses" / filename
             dst = ASSETS_LICENSES / "pdfium/licenses" / filename
-            if sha256_lf(src) != sha256_lf(dst):
+            if sha256_pdfium_notice(filename, src) != sha256_pdfium_notice(filename, dst):
                 raise RuntimeError(f"PDFium 许可证内容不一致：{filename}")
     native_licenses = native_dir / "licenses"
     if native_licenses.is_dir():

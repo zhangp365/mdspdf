@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -141,7 +142,12 @@ def find_rust_tool(name):
     return tool
 
 
-def check_required_symbols(archive, symbols=REQUIRED_PDFIUM_SYMBOLS, nm_output=None):
+def check_required_symbols(
+    archive,
+    symbols=REQUIRED_PDFIUM_SYMBOLS,
+    nm_output=None,
+    strip_leading_underscore=False,
+):
     output = nm_output
     if output is None:
         nm = find_rust_tool("llvm-nm")
@@ -154,10 +160,50 @@ def check_required_symbols(archive, symbols=REQUIRED_PDFIUM_SYMBOLS, nm_output=N
     for line in output.splitlines():
         fields = line.split()
         if len(fields) >= 2 and len(fields[1]) == 1 and fields[1].isalpha():
-            defined.add(fields[0])
+            name = fields[0]
+            if strip_leading_underscore and name.startswith("_"):
+                name = name[1:]
+            defined.add(name)
     missing = [symbol for symbol in symbols if symbol not in defined]
     if missing:
         raise RuntimeError(f"PDFium 静态归档 {archive} 缺少必需 FFI 符号：{', '.join(missing)}")
+
+
+def max_macho_archive_minos(archive_path):
+    data = archive_path.read_bytes()
+    if data[:8] != b"!<arch>\n":
+        raise RuntimeError(f"不是静态归档：{archive_path}")
+    pos = 8
+    versions = []
+    while pos + 60 <= len(data):
+        header = data[pos : pos + 60]
+        name = header[:16].decode("ascii", errors="replace").strip()
+        size = int(header[48:58].decode("ascii").strip())
+        obj_start = pos + 60
+        obj_size = size
+        if name.startswith("#1/"):
+            name_len = int(name[3:])
+            obj_start += name_len
+            obj_size -= name_len
+        obj = data[obj_start : obj_start + obj_size]
+        if len(obj) >= 32 and struct.unpack("<I", obj[:4])[0] == 0xFEEDFACF:
+            ncmds = struct.unpack("<I", obj[16:20])[0]
+            offset = 32
+            for _ in range(ncmds):
+                if offset + 8 > len(obj):
+                    break
+                cmd, cmdsize = struct.unpack("<II", obj[offset : offset + 8])
+                if cmd == 0x32 and offset + 20 <= len(obj):
+                    _, minos, _ = struct.unpack("<III", obj[offset + 8 : offset + 20])
+                    versions.append((minos >> 16, (minos >> 8) & 0xFF))
+                elif cmd == 0x24 and offset + 16 <= len(obj):
+                    minos, _ = struct.unpack("<II", obj[offset + 8 : offset + 16])
+                    versions.append((minos >> 16, (minos >> 8) & 0xFF))
+                offset += cmdsize
+        pos += 60 + size + (size % 2)
+    if not versions:
+        raise RuntimeError(f"未在 Mach-O 静态归档中读到 minos：{archive_path}")
+    return max(versions)
 
 
 def sha256(path):
@@ -184,6 +230,7 @@ def extract_static(archive, destination):
 
 def validate_package(directory, dep, target):
     plat = resolve_platform(target)
+    artifact = dep["targets"][target]
     options = dict(line.replace(" ", "").split("=", 1)
                    for line in (directory / "args.gn").read_text().splitlines()
                    if "=" in line)
@@ -193,18 +240,30 @@ def validate_package(directory, dep, target):
             raise RuntimeError(f"PDFium 构建参数不匹配：{option}")
     if options.get("target_os") != f'"{plat.os}"' or options.get("target_cpu") != f'"{plat.cpu}"':
         raise RuntimeError(f"PDFium 目标平台不匹配：{target}")
+    if plat.is_macos and not artifact.get("isolate_cxx_runtime"):
+        if options.get("use_custom_libcxx") != "false":
+            raise RuntimeError("macOS PDFium 归档必须满足 use_custom_libcxx=false")
     version = dict(line.split("=", 1) for line in (directory / "VERSION").read_text().splitlines())
     actual = ".".join(version[key] for key in ("MAJOR", "MINOR", "BUILD", "PATCH"))
     if actual != dep["version"]:
         raise RuntimeError(f"PDFium 版本不匹配：{actual}")
-    for name in dep["targets"][target]["archives"]:
+    for name in artifact["archives"]:
         path = directory / "lib" / name
         with path.open("rb") as stream:
             if stream.read(8) != b"!<arch>\n":
                 raise RuntimeError(f"不是完整静态归档：{path}")
         if plat.is_windows:
             check_windows_archive(path)
-    check_required_symbols(directory / "lib" / plat.pdfium_primary)
+        if plat.is_macos and "macos_minos" in artifact:
+            actual_minos = max_macho_archive_minos(path)
+            if actual_minos > parse_version(artifact["macos_minos"]):
+                raise RuntimeError(
+                    f"PDFium 归档 minos {actual_minos} 高于锁定基线 {artifact['macos_minos']}"
+                )
+    check_required_symbols(
+        directory / "lib" / plat.pdfium_primary,
+        strip_leading_underscore=plat.is_macos,
+    )
     if not (directory / "licenses").is_dir():
         raise RuntimeError("PDFium 归档缺少第三方许可证目录")
 

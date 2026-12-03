@@ -69,7 +69,7 @@ def fetch_source(name, dep, cache):
     return source_root
 
 
-def cmake_options(name, dep, prefix, plat: Platform):
+def cmake_options(name, dep, prefix, plat: Platform, macos_minos=None):
     options = [
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DCMAKE_INSTALL_PREFIX={prefix}",
@@ -87,6 +87,12 @@ def cmake_options(name, dep, prefix, plat: Platform):
         ]
     else:
         options += ["-DCMAKE_C_FLAGS=-fPIC", "-DCMAKE_CXX_FLAGS=-fPIC"]
+    if plat.is_macos:
+        options += [
+            "-DCMAKE_OSX_ARCHITECTURES=arm64",
+            f"-DCMAKE_OSX_DEPLOYMENT_TARGET={macos_minos}",
+            "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local",
+        ]
     if name == "jpeg":
         options += [
             "-DENABLE_SHARED=OFF",
@@ -143,11 +149,12 @@ def main():
     install_pdfium(ROOT, prefix, plat.triple, lock["pdfium"])
     if args.only_pdfium:
         return
+    macos_minos = lock["pdfium"]["targets"][plat.triple].get("macos_minos")
     for name in ("zlib", "jpeg", "qpdf"):
         dep = lock[name]
         source_root = fetch_source(name, dep, cache)
         build = ROOT / "target/native-build" / plat.triple / name
-        options = cmake_options(name, dep, prefix, plat)
+        options = cmake_options(name, dep, prefix, plat, macos_minos=macos_minos)
         run("cmake", "--fresh", "-S", source_root, "-B", build, "-G", "Ninja", *options)
         targets = ["--target", "libqpdf"] if name == "qpdf" else []
         if name == "qpdf" and args.with_qpdf_cli:

@@ -6,10 +6,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from check_binary import check_windows_archive
+from check_binary import (
+    check_macos_archs,
+    check_macos_dependencies,
+    check_macos_minos,
+    check_windows_archive,
+)
 from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
 from platforms import LINUX_X64, MACOS_ARM64, PLATFORMS, WINDOWS_X64, host_platform, resolve_platform
-from sync_licenses import check_licenses, check_native_parity
+from sync_licenses import ASSETS_LICENSES, PDFIUM_LICENSE_METADATA, check_licenses, check_native_parity
 
 
 class NativeChecks(unittest.TestCase):
@@ -95,6 +100,67 @@ class NativeChecks(unittest.TestCase):
                 host_platform(system, machine)
         with self.assertRaises(RuntimeError):
             resolve_platform('x86_64-apple-darwin')
+
+    def test_validates_macos_macho_checks_and_symbol_prefix(self):
+        self.assertEqual(check_macos_archs('arm64\n'), ['arm64'])
+        for bad in ['x86_64\n', 'x86_64 arm64\n', '']:
+            with self.assertRaises(RuntimeError):
+                check_macos_archs(bad)
+
+        ok_deps = (
+            'mdspdf:\n'
+            '\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0)\n'
+            '\t/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (compatibility version 64.0.0)\n'
+            '\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0)\n'
+            '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n'
+        )
+        self.assertEqual(len(check_macos_dependencies(ok_deps)), 4)
+        for bad_dep in [
+            '\t/opt/homebrew/opt/jpeg/lib/libjpeg.8.dylib (compatibility version 1.0.0)\n',
+            '\t/usr/local/lib/libqpdf.dylib (compatibility version 1.0.0)\n',
+            '\t@rpath/libpdfium.dylib (compatibility version 1.0.0)\n',
+            '\t/usr/lib/libz.1.dylib (compatibility version 1.0.0)\n',
+        ]:
+            with self.assertRaises(RuntimeError):
+                check_macos_dependencies('mdspdf:\n' + bad_dep)
+
+        ok_load = (
+            'cmd LC_SOURCE_VERSION\n    version 99.0\n'
+            'cmd LC_BUILD_VERSION\n    platform 1\n    minos 12.0\n    sdk 15.0\n'
+        )
+        self.assertEqual(check_macos_minos(ok_load, '12.0'), '12.0')
+        bad_load = 'cmd LC_BUILD_VERSION\n    platform 1\n    minos 13.0\n    sdk 15.0\n'
+        with self.assertRaises(RuntimeError):
+            check_macos_minos(bad_load, '12.0')
+        with self.assertRaises(RuntimeError):
+            check_macos_minos('cmd LC_SEGMENT_64\n', '12.0')
+
+        mac_nm = '_FPDF_InitLibrary T 0 0\n_FPDFText_CountChars T 0 0\n'
+        check_required_symbols(
+            Path('libpdfium.a'),
+            ('FPDF_InitLibrary', 'FPDFText_CountChars'),
+            nm_output=mac_nm,
+            strip_leading_underscore=True,
+        )
+
+    def test_accepts_macos_comment_prefixed_pdfium_license(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fake = Path(temporary) / 'pdfium'
+            (fake / 'licenses').mkdir(parents=True)
+            (fake / 'LICENSE').write_bytes((ASSETS_LICENSES / 'pdfium/LICENSE').read_bytes())
+            for filename, _, _ in PDFIUM_LICENSE_METADATA:
+                src = ASSETS_LICENSES / 'pdfium/licenses' / filename
+                dst = fake / 'licenses' / filename
+                if filename == 'pdfium.txt':
+                    lines = src.read_text(encoding='utf-8').splitlines()
+                    prefixed = '\n'.join(
+                        (f'// {line}' if line else '//') if i < 27 else line
+                        for i, line in enumerate(lines)
+                    ) + '\n'
+                    dst.write_text(prefixed, encoding='utf-8')
+                else:
+                    dst.write_bytes(src.read_bytes())
+            check_native_parity(Path(temporary))
 
 
 if __name__ == '__main__':

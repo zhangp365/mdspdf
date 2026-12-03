@@ -3,42 +3,65 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeTarget {
+    WindowsX64,
+    LinuxX64,
+    MacosArm64,
+}
+
+impl NativeTarget {
+    fn from_triple(triple: &str) -> Self {
+        match triple {
+            "x86_64-pc-windows-msvc" => Self::WindowsX64,
+            "x86_64-unknown-linux-gnu" => Self::LinuxX64,
+            "aarch64-apple-darwin" => Self::MacosArm64,
+            other => panic!("不支持的目标平台：{other}"),
+        }
+    }
+
+    fn static_lib(self, name: &str) -> String {
+        match self {
+            Self::WindowsX64 => format!("{name}.lib"),
+            Self::LinuxX64 | Self::MacosArm64 => format!("lib{name}.a"),
+        }
+    }
+
+    fn pdfium_archives(self) -> &'static [&'static str] {
+        match self {
+            Self::WindowsX64 | Self::MacosArm64 => &["pdfium"],
+            Self::LinuxX64 => &["pdfium", "c++", "c++abi"],
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=MDSPDF_NATIVE_DIR");
     println!("cargo:rerun-if-env-changed=MDSPDF_MSVC_LIB_DIR");
     if env::var_os("CARGO_FEATURE_PDFIUM").is_none() {
         return;
     }
-    let target = env::var("TARGET").unwrap();
-    let windows = target == "x86_64-pc-windows-msvc";
-    assert!(
-        windows || target == "x86_64-unknown-linux-gnu",
-        "仅支持 Windows x64 MSVC 和 Linux x86_64 GNU"
-    );
+    let triple = env::var("TARGET").unwrap();
+    let target = NativeTarget::from_triple(&triple);
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if windows {
+    if target == NativeTarget::WindowsX64 {
         link_local_msvc_stl(&manifest_dir);
     }
     let prefix = env::var_os("MDSPDF_NATIVE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("../../target/native").join(target))
+        .unwrap_or_else(|| manifest_dir.join("../../target/native").join(&triple))
         .join("pdfium");
-    let archives: &[&str] = if windows {
-        &["pdfium"]
-    } else {
-        &["pdfium", "c++", "c++abi"]
-    };
+    link_pdfium_archives(&prefix, target);
+    link_system_deps(target);
+}
+
+fn link_pdfium_archives(prefix: &Path, target: NativeTarget) {
     println!(
         "cargo:rustc-link-search=native={}",
         prefix.join("lib").display()
     );
-    for name in archives {
-        let file = if windows {
-            format!("{name}.lib")
-        } else {
-            format!("lib{name}.a")
-        };
-        let path = prefix.join("lib").join(file);
+    for name in target.pdfium_archives() {
+        let path = prefix.join("lib").join(target.static_lib(name));
         println!("cargo:rerun-if-changed={}", path.display());
         assert!(
             path.is_file(),
@@ -46,16 +69,27 @@ fn main() {
         );
         println!("cargo:rustc-link-lib=static={name}");
     }
-    let system: &[&str] = if windows {
-        &["gdi32", "user32", "advapi32", "comdlg32", "shell32"]
-    } else {
-        &["pthread", "dl", "m"]
-    };
-    for name in system {
-        println!("cargo:rustc-link-lib={name}");
-    }
-    if !windows {
-        link_gcc_eh();
+}
+
+fn link_system_deps(target: NativeTarget) {
+    match target {
+        NativeTarget::WindowsX64 => {
+            for name in ["gdi32", "user32", "advapi32", "comdlg32", "shell32"] {
+                println!("cargo:rustc-link-lib={name}");
+            }
+        }
+        NativeTarget::LinuxX64 => {
+            for name in ["pthread", "dl", "m"] {
+                println!("cargo:rustc-link-lib={name}");
+            }
+            link_gcc_eh();
+        }
+        NativeTarget::MacosArm64 => {
+            println!("cargo:rustc-link-lib=c++");
+            for framework in ["CoreFoundation", "CoreGraphics"] {
+                println!("cargo:rustc-link-lib=framework={framework}");
+            }
+        }
     }
 }
 
@@ -116,7 +150,6 @@ fn parse_msvc_version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn link_gcc_eh() {
-    // 单独使用本 crate 时也不依赖 libgcc_s，不能依赖 qpdf 替我们补齐展开库。
     let output = std::process::Command::new("c++")
         .arg("-print-file-name=libgcc_eh.a")
         .output()
