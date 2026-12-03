@@ -126,7 +126,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     validate_scope(args, route)?;
     let timeout = TimeoutSeconds::new(args.timeout_seconds)?;
     let deadline = Budget::after(timeout.as_duration());
-    let task_dir = tempfile::tempdir()
+    let task_dir = mdspdf_core::create_task_dir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     if route.operation == Operation::Doctor {
         return doctor(task_dir.path(), deadline, raw);

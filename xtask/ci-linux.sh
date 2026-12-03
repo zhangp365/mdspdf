@@ -4,6 +4,9 @@ cd /work
 export DEBIAN_FRONTEND=noninteractive
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_PROFILE_TEST_DEBUG=0
 apt-get update
 apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 python3-pip python-is-python3
 git config --global --add safe.directory /work
@@ -29,8 +32,8 @@ python3 xtask/sync_licenses.py --check --require-native
 python3 -m unittest discover -s xtask -p "test_*.py"
 cargo test --locked -p opendataloader-rs --no-default-features
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
 python3 xtask/check_binary.py target/linux/release/mdspdf --require-pdfium --report target/m3/x86_64-unknown-linux-gnu-binary.json
@@ -44,3 +47,4 @@ fi
 python3 xtask/m3_stress.py --binary target/linux/release/mdspdf "${STRESS_EXTRA[@]}" --report target/m3/x86_64-unknown-linux-gnu-stress.json
 python3 xtask/release.py --binary target/linux/release/mdspdf --check --output-dir target/dist
 cp target/native/x86_64-unknown-linux-gnu/pdfium/args.gn target/m3/x86_64-unknown-linux-gnu.args.gn
+chmod -R a+rX target/native target/native-build target/downloads target/m3 target/dist

@@ -11,7 +11,7 @@ pub(super) fn run_document_convert(
 ) -> Result<Value, Failure> {
     let source = route.source.expect("已校验源格式");
     let target = route.target.expect("已校验目标格式");
-    let temporary = tempfile::tempdir().map_err(|e| process_error(e.into()))?;
+    let temporary = mdspdf_core::create_task_dir().map_err(|e| process_error(e.into()))?;
     let mut count = 0;
     let stripped = temporary.path().join("source.json");
     let (from, input_path) = if matches!(source, Format::Docx | Format::Html)

@@ -131,17 +131,48 @@ def collect_notices(prefix, lock):
                     shutil.copy2(path, notices / f"{name}-{path.name}")
 
 
+def native_fingerprint(plat: Platform, with_qpdf_cli: bool) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"{plat.triple}:{int(with_qpdf_cli)}\n".encode("utf-8"))
+    for rel in ("engines.lock", "xtask/native.py", "xtask/pdfium_native.py"):
+        digest.update((ROOT / rel).read_bytes())
+    return digest.hexdigest()
+
+
+def is_native_ready(prefix: Path, plat: Platform, with_qpdf_cli: bool, fingerprint: str) -> bool:
+    stamp = prefix / ".mdspdf-native.sha256"
+    if not stamp.is_file() or stamp.read_text(encoding="utf-8").strip() != fingerprint:
+        return False
+    required = [
+        prefix / "pdfium/lib" / plat.pdfium_primary,
+        prefix / "pdfium/args.gn",
+        prefix / "pdfium/licenses",
+        prefix / "lib" / plat.qpdf_lib(),
+        prefix / "lib" / plat.zlib_lib(),
+        prefix / "lib" / plat.jpeg_lib(),
+        prefix / "licenses",
+    ]
+    if with_qpdf_cli:
+        required.append(ROOT / "target/native-build" / plat.triple / "qpdf/qpdf" / plat.exe_name("qpdf"))
+    return all(path.exists() for path in required)
+
+
 def main():
     ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
     parser.add_argument("--with-qpdf-cli", action="store_true", help="同时构建同版本 qpdf CLI，仅用于检查入口对照验收")
     parser.add_argument("--only-pdfium", action="store_true", help="只下载校验静态 PDFium，复用已构建的 qpdf")
+    parser.add_argument("--force", action="store_true", help="忽略就绪指纹强制重编原生库")
     args = parser.parse_args()
     plat = host_platform()
+    prefix = Path(os.environ.get("MDSPDF_NATIVE_DIR", ROOT / "target/native" / plat.triple)).resolve()
+    fingerprint = native_fingerprint(plat, args.with_qpdf_cli)
+    if not args.force and not args.only_pdfium and is_native_ready(prefix, plat, args.with_qpdf_cli, fingerprint):
+        print(f"复用已就绪原生库：{prefix}", flush=True)
+        return
     if plat.is_windows:
         ensure_msvc_env()
-    prefix = Path(os.environ.get("MDSPDF_NATIVE_DIR", ROOT / "target/native" / plat.triple)).resolve()
     cache = ROOT / "target/downloads"
     cache.mkdir(parents=True, exist_ok=True)
     lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
@@ -164,6 +195,7 @@ def main():
         component = ["--component", "dev"] if name == "qpdf" else []
         run("cmake", "--install", build, *component)
     collect_notices(prefix, lock)
+    (prefix / ".mdspdf-native.sha256").write_text(fingerprint + "\n", encoding="utf-8")
     print(f"原生库就绪：{prefix}")
 
 

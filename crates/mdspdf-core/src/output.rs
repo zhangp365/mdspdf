@@ -9,6 +9,8 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+#[cfg(windows)]
+use std::{thread, time::Duration};
 use tempfile::{TempDir, TempPath};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
@@ -17,6 +19,68 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 pub const MAX_OUTPUT_FILES: usize = 10_000;
 pub const MAX_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn staging_prefix(kind: char) -> String {
+    format!(".mdspdf-{kind}-{}-", std::process::id())
+}
+
+pub fn create_task_dir() -> io::Result<TempDir> {
+    tempfile::Builder::new()
+        .prefix(&staging_prefix('t'))
+        .tempdir()
+}
+
+#[cfg(windows)]
+fn retry_transient_lock<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for attempt in 0..4u64 {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if attempt < 3 && matches!(err.raw_os_error(), Some(5 | 32)) => {
+                thread::sleep(Duration::from_millis(15 * (attempt + 1)));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(windows)]
+fn persist_staged_path(
+    mut staged: TempPath,
+    destination: &Path,
+    force: bool,
+) -> Result<(), OutputError> {
+    for attempt in 0..4u64 {
+        let res = if force {
+            staged.persist(destination)
+        } else {
+            staged.persist_noclobber(destination)
+        };
+        match res {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 3 && matches!(err.error.raw_os_error(), Some(5 | 32)) => {
+                staged = err.path;
+                thread::sleep(Duration::from_millis(15 * (attempt + 1)));
+            }
+            Err(err) => return Err(OutputError::Io(err.error)),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(not(windows))]
+fn persist_staged_path(
+    staged: TempPath,
+    destination: &Path,
+    force: bool,
+) -> Result<(), OutputError> {
+    let res = if force {
+        staged.persist(destination)
+    } else {
+        staged.persist_noclobber(destination)
+    };
+    res.map_err(|e| OutputError::Io(e.error))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutputError {
@@ -68,7 +132,7 @@ impl Output {
         let resolved = parent.join(file_name);
         verify_not_same_as_inputs(inputs, &resolved)?;
         let staged = tempfile::Builder::new()
-            .prefix(".mdspdf-")
+            .prefix(&staging_prefix('f'))
             .tempfile_in(parent)?
             .into_temp_path();
         Ok(Self {
@@ -90,20 +154,20 @@ impl Output {
         if len > MAX_OUTPUT_BYTES {
             return Err(OutputError::OutputTooLarge(MAX_OUTPUT_BYTES));
         }
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&self.staged)?
-            .sync_all()?;
-        if self.force {
-            self.staged
-                .persist(&self.destination)
-                .map_err(|e| OutputError::Io(e.error))?;
-        } else {
-            self.staged
-                .persist_noclobber(&self.destination)
-                .map_err(|e| OutputError::Io(e.error))?;
-        }
+        sync_staged_file(&self.staged)?;
+        persist_staged_path(self.staged, &self.destination, self.force)?;
         Ok(self.destination)
+    }
+}
+
+fn sync_staged_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        retry_transient_lock(|| fs::OpenOptions::new().write(true).open(path))?.sync_all()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::OpenOptions::new().write(true).open(path)?.sync_all()
     }
 }
 
@@ -167,7 +231,7 @@ impl DirectoryOutput {
             .ok_or(OutputError::InvalidDestination("缺少输出目录名"))?;
         let resolved = parent.join(dir_name);
         let staged = tempfile::Builder::new()
-            .prefix(".mdspdf-")
+            .prefix(&staging_prefix('d'))
             .tempdir_in(parent)?;
         Ok(Self {
             staged,
@@ -221,7 +285,7 @@ fn c_path(path: &Path) -> Result<CString, OutputError> {
 
 #[cfg(windows)]
 fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), OutputError> {
-    fs::rename(source, target)?;
+    retry_transient_lock(|| fs::rename(source, target))?;
     Ok(())
 }
 
@@ -269,6 +333,21 @@ compile_error!("DirectoryOutput::commit 仅支持 Windows、Linux 与 macOS");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_prefixes_include_pid_and_separate_file_and_dir_namespaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id().to_string();
+        let file = Output::prepare(&dir.path().join("out.pdf"), &[]).unwrap();
+        let folder = DirectoryOutput::prepare(&dir.path().join("parts")).unwrap();
+        let task = create_task_dir().unwrap();
+        let file_name = file.path().file_name().unwrap().to_string_lossy();
+        let dir_name = folder.path().file_name().unwrap().to_string_lossy();
+        let task_name = task.path().file_name().unwrap().to_string_lossy();
+        assert!(file_name.starts_with(&format!(".mdspdf-f-{pid}-")));
+        assert!(dir_name.starts_with(&format!(".mdspdf-d-{pid}-")));
+        assert!(task_name.starts_with(&format!(".mdspdf-t-{pid}-")));
+    }
 
     #[test]
     fn directory_commit_rejects_concurrently_created_target() {

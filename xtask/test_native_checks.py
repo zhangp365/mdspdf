@@ -12,6 +12,7 @@ from check_binary import (
     check_macos_minos,
     check_windows_archive,
 )
+from native import is_native_ready, native_fingerprint
 from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
 from platforms import LINUX_X64, MACOS_ARM64, PLATFORMS, WINDOWS_X64, host_platform, resolve_platform
 from sync_licenses import ASSETS_LICENSES, PDFIUM_LICENSE_METADATA, check_licenses, check_native_parity
@@ -161,6 +162,23 @@ class NativeChecks(unittest.TestCase):
                 else:
                     dst.write_bytes(src.read_bytes())
             check_native_parity(Path(temporary))
+
+    def test_native_ready_checks_fingerprint_and_artifacts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix = Path(temporary) / 'native'
+            (prefix / 'pdfium/lib').mkdir(parents=True)
+            (prefix / 'pdfium/licenses').mkdir(parents=True)
+            (prefix / 'lib').mkdir(parents=True)
+            (prefix / 'licenses').mkdir(parents=True)
+            (prefix / 'pdfium/args.gn').write_text('target_os="win"\n', encoding='utf-8')
+            (prefix / 'pdfium/lib/pdfium.lib').write_bytes(b'lib')
+            for name in ('qpdf.lib', 'zlibstatic.lib', 'jpeg-static.lib'):
+                (prefix / 'lib' / name).write_bytes(b'lib')
+            fp = native_fingerprint(WINDOWS_X64, with_qpdf_cli=False)
+            self.assertFalse(is_native_ready(prefix, WINDOWS_X64, False, fp))
+            (prefix / '.mdspdf-native.sha256').write_text(fp + '\n', encoding='utf-8')
+            self.assertTrue(is_native_ready(prefix, WINDOWS_X64, False, fp))
+            self.assertFalse(is_native_ready(prefix, WINDOWS_X64, False, 'stale-hash'))
 
 
 if __name__ == '__main__':

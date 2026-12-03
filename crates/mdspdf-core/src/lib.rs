@@ -11,7 +11,9 @@ mod traits;
 mod types;
 pub mod versions;
 
-pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, OutputError};
+pub use output::{
+    DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, OutputError, create_task_dir,
+};
 pub use pages::{PageNumber, PageOrder, PageSelection};
 pub use password::{DecryptedPdf, Password};
 pub use process::{Budget, ProcessError, run, run_inherited};

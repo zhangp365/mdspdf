@@ -15,6 +15,9 @@ xcodebuild -version
 export MACOSX_DEPLOYMENT_TARGET=12.0
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
+export CARGO_INCREMENTAL=0
+export CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_PROFILE_TEST_DEBUG=0
 
 TOOLS_VENV="/tmp/mdspdf-build-tools"
 if [ ! -x "$TOOLS_VENV/bin/ninja" ]; then
@@ -45,8 +48,8 @@ python3 xtask/sync_licenses.py --check --require-native
 python3 -m unittest discover -s xtask -p "test_*.py"
 cargo test --locked -p opendataloader-rs --no-default-features
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
 python3 xtask/check_binary.py target/release/mdspdf --require-pdfium --report target/m3/aarch64-apple-darwin-binary.json

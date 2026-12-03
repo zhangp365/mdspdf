@@ -125,7 +125,7 @@ pub fn execute(
     if command == ExplicitCommand::Qpdf {
         return qpdf(forwarded, deadline);
     }
-    let task = tempfile::tempdir()
+    let task = mdspdf_core::create_task_dir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let (forwarded, binary_stdout) = pandoc_args(forwarded, task.path())?;
     if binary_stdout && io::stdout().is_terminal() {
@@ -267,7 +267,7 @@ fn parse_qpdf_option(text: &str) -> Result<(&'static str, &str, bool), Failure> 
 }
 
 fn run_qpdf_check(config: Value, deadline: Budget) -> Result<u8, Failure> {
-    let task = tempfile::tempdir()
+    let task = mdspdf_core::create_task_dir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let file = task.path().join("check.json");
     let bytes = serde_json::to_vec(&Request::Check(config))

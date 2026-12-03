@@ -24,11 +24,28 @@ permissions:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
   windows:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/native/x86_64-pc-windows-msvc
+            target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf
+            target/downloads
+          key: native-win-x64-${{ hashFiles('engines.lock', 'xtask/native.py', 'xtask/pdfium_native.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-win-x64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install Pandoc 3.10
         shell: pwsh
         run: |
@@ -44,8 +61,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python -m unittest discover -s xtask -p "test_*.py"
       - run: cargo test --locked -p opendataloader-rs --no-default-features
-      - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
       - run: cargo test --locked --workspace --features mdspdf-cli/test-hooks
       - run: cargo build --locked --release -p mdspdf-cli
       - name: Check native dependencies
@@ -76,6 +93,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/native/x86_64-unknown-linux-gnu
+            target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf
+            target/downloads
+          key: native-linux-x64-${{ hashFiles('engines.lock', 'xtask/native.py', 'xtask/pdfium_native.py') }}
       - name: Build and test on glibc 2.35
         run: >-
           docker run --rm --tmpfs /mnt/mdspdf-full:rw,size=256k -v "$PWD:/work" -w /work
@@ -94,6 +118,20 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/native/aarch64-apple-darwin
+            target/native-build/aarch64-apple-darwin/qpdf/qpdf
+            target/downloads
+          key: native-macos-arm64-${{ hashFiles('engines.lock', 'xtask/native.py', 'xtask/pdfium_native.py') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-macos-arm64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Build and test on macOS arm64
         run: bash xtask/ci-macos.sh
       - uses: actions/upload-artifact@v4
