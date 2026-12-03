@@ -1,0 +1,14 @@
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Disable</Networking>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>D:\rust\mdspdf\target\clean-env-win</HostFolder>
+      <SandboxFolder>C:\mdspdf-clean</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell -ExecutionPolicy Bypass -File C:\mdspdf-clean\windows-sandbox-run.ps1</Command>
+  </LogonCommand>
+</Configuration>
