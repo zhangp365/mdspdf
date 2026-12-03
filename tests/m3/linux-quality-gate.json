@@ -1,0 +1,85 @@
+{
+  "target": "x86_64-unknown-linux-gnu",
+  "hard_gates": {
+    "body_mean_char_recall": 0.998222,
+    "body_threshold": 0.99,
+    "zh_template_passed": 8,
+    "zh_template_total": 8,
+    "images": {
+      "exported_verified": 42,
+      "skipped_with_reason": 0,
+      "passed": true
+    },
+    "reading_order_anchors_passed": 3,
+    "stage6_reading_order_baseline": 3,
+    "docx_38_45": [
+      {
+        "id": "38-word-zh-market-notice",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      },
+      {
+        "id": "39-word-zh-contract-clauses",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      },
+      {
+        "id": "40-word-bilingual-references",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      },
+      {
+        "id": "41-word-zh-tax-form",
+        "char_recall": 0.988197,
+        "stage6_recall": 0.988197
+      },
+      {
+        "id": "42-word-zh-engineering-diagram",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      },
+      {
+        "id": "43-word-en-budget-columns",
+        "char_recall": 0.997577,
+        "stage6_recall": 0.998062
+      },
+      {
+        "id": "44-word-en-technical-manual",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      },
+      {
+        "id": "45-word-ko-research-table",
+        "char_recall": 1.0,
+        "stage6_recall": 1.0
+      }
+    ],
+    "failures": [],
+    "passed": true
+  },
+  "tracked_only": {
+    "multi_column_reading_order_anchors": [
+      {
+        "id": "07-gazette-two-columns",
+        "all_present": true,
+        "order_correct": true
+      },
+      {
+        "id": "10-catalog-two-columns",
+        "all_present": true,
+        "order_correct": true
+      },
+      {
+        "id": "31-art-history-spread",
+        "all_present": true,
+        "order_correct": true
+      },
+      {
+        "id": "43-word-en-budget-columns",
+        "all_present": true,
+        "order_correct": false
+      }
+    ],
+    "note": "多栏（建议>=90%）与表格（建议>=95%）按 M3 决策只跟踪、不阻断发布"
+  }
+}

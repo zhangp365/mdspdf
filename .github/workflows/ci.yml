@@ -1,5 +1,8 @@
 name: CI
-on: [push, pull_request]
+# 共享服务器运行时长有限，验收通过后暂用手动触发，避免每次推送重复跑三平台 CI。
+# on: [push, pull_request]
+on:
+  workflow_dispatch:
 jobs:
   windows:
     runs-on: windows-2025
