@@ -34,3 +34,8 @@ python3 xtask/check_binary.py target/linux/release/mdspdf --require-pdfium --rep
 python3 xtask/acceptance.py --binary target/linux/release/mdspdf
 python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
 python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m3/x86_64-unknown-linux-gnu-m2-acceptance.json
+STRESS_EXTRA=()
+if [ -d /mnt/mdspdf-full ]; then
+    STRESS_EXTRA=(--disk-full-dir /mnt/mdspdf-full)
+fi
+python3 xtask/m3_stress.py --binary target/linux/release/mdspdf "${STRESS_EXTRA[@]}" --report target/m3/x86_64-unknown-linux-gnu-stress.json

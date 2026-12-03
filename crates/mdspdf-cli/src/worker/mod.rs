@@ -238,7 +238,18 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("MDSPDF_TEST_WORKER_CPP_EXCEPTION").is_some() {
+        let err = engine_qpdf::inject_exception(false).unwrap_err();
+        let outcome: Result<Value, Failure> = Err(error(err));
+        fs::write(response, serde_json::to_vec(&outcome)?)?;
+        return Ok(());
+    }
     let outcome = std::panic::catch_unwind(|| -> Result<Value> {
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os("MDSPDF_TEST_WORKER_PANIC").is_some() {
+            panic!("injected worker respond panic");
+        }
         match serde_json::from_slice::<Request>(&fs::read(request)?)? {
             Request::Task(task) => perform(
                 task,

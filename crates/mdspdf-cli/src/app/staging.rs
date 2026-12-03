@@ -74,6 +74,13 @@ pub(super) fn snapshot_inputs(
 }
 
 pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<(), Failure> {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("MDSPDF_TEST_FAIL_COMMIT").is_some() {
+        return Err(Failure::from_code(
+            ErrorCode::OutputWriteFailed,
+            "injected commit write failure",
+        ));
+    }
     if let Some(file_output) = staged.file {
         let bytes = fs::metadata(file_output.path())
             .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?
