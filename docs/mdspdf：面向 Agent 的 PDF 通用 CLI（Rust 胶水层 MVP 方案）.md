@@ -1,10 +1,10 @@
 # mdspdf：面向 Agent 的 PDF 通用 CLI
 
-版本 v0.7 · 2026-11-27（已同步静态 PDFium + `opendataloader-rs` 架构与当前实施状态）
+版本 v0.9 · 2026-12-03（已同步 M3 三平台发行与 `0.9.0` 实施状态）
 
 ## 1. 目标与首版范围
 
-`mdspdf` 是面向 Agent 的 Rust PDF CLI。首版为 Windows x64 和 Linux x86_64 各发行一个可执行文件，内置静态链接的 PDFium、纯 Rust 版面分析引擎 `opendataloader-rs` 和静态链接的 qpdf，可离线完成 PDF 读取、版面分析、默认 Markdown 提取和页面操作。生成 Word、转换 HTML 等操作按需调用系统 Pandoc，缺少依赖时向 Agent 返回安装和重试指引。
+`mdspdf` 是面向 Agent 的 Rust PDF CLI。首版为 **Windows x64**、**Linux x86_64** 和 **macOS arm64** 各发行一个可执行文件，内置静态链接的 PDFium、纯 Rust 版面分析引擎 `opendataloader-rs` 和静态链接的 qpdf，可离线完成 PDF 读取、版面分析、默认 Markdown 提取和页面操作。生成 Word、转换 HTML 等操作按需调用系统 Pandoc，缺少依赖时向 Agent 返回安装和重试指引。
 
 - **读内容**。查看 PDF 信息和扫描页提示，提取文字型 PDF 的内容，输出纯文本、Markdown 或可编辑的 Word 文档。
 - **处理文件和页面**。校验、合并、拆分、选页、重排、旋转、结构优化、加解密、提取内嵌图片。
@@ -235,6 +235,7 @@ PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`ex
 `--help` 和依赖诊断都提供安装或升级指引。Agent 按宿主权限执行安装或提示用户。
 
 - Windows 可用 `winget install --source winget --exact --id JohnMacFarlane.Pandoc`，也可使用官方安装包。
+- macOS 可用 `brew install pandoc`，或安装官方 `pandoc-3.10-arm64-macOS.pkg`；在 GUI 宿主中运行 Agent 时，需确保 `PATH` 包含 `/opt/homebrew/bin`。
 - Linux 可通过发行版包管理器安装兼容版本。仓库版本过旧时，使用 Pandoc 官方提供的 Linux 软件包或压缩包。
 
 安装后，Agent 在执行转换的环境中运行 `pandoc --version`，确认 `PATH` 可发现兼容版本，再重试原命令。 [Pandoc 官方安装指南](https://pandoc.org/installing.html)
@@ -260,7 +261,7 @@ PDFium 与 `opendataloader-rs` 的读取和版面分析能力通过 `info`、`ex
 
 ## 6. 单可执行文件的打包与运行
 
-首版发行 `mdspdf.exe`（Windows x64）和 `mdspdf`（Linux x86_64）。每个文件包含内置 PDF 引擎、模板和完整许可声明。Pandoc 由需要文档转换的环境单独安装。校验和、对应源码与构建材料可在同一发行页下载。
+首版发行 `mdspdf.exe`（Windows x64）、`mdspdf`（Linux x86_64）和 `mdspdf`（macOS arm64）。每个文件包含内置 PDF 引擎、模板和完整许可声明。Pandoc 由需要文档转换的环境单独安装。校验和（`SHA256SUMS`）、对应源码、PDFium 源码包与构建元数据可在同一发行页下载。
 
 ```text
 mdspdf / mdspdf.exe
@@ -269,12 +270,12 @@ mdspdf / mdspdf.exe
 └─ 内嵌的版本清单、模板和完整许可与 NOTICE 文本
 ```
 
-1. **锁定组件**。`engines.lock` 记录内置引擎和原生依赖的版本、源码来源、构建选项及下载件的 SHA-256。另记录 Pandoc 的最低兼容版本及两个平台验收使用的版本。发布构建检查最终文件的体积和动态库依赖。
-2. **静态链接原生引擎**。以固定源码版本构建 qpdf、C++ 封装层与非系统依赖（压缩、JPEG 和原生加密），并静态链接固定归档版本的 PDFium（禁用 V8、XFA 与 PartitionAlloc）。通过 `libjpeg-turbo` 内部符号前缀和 Linux 下静态 `libc++`/`libc++abi` 符号隔离避免链接冲突。各平台执行 6.1 节的构建约束和 CI 检查。
+1. **锁定组件**。`engines.lock` 记录内置引擎和原生依赖的版本、源码来源、构建选项、macOS `minos` 基线及下载件的 SHA-256。另记录 Pandoc 的最低兼容版本及三个平台验收使用的版本。发布构建检查最终文件的体积和动态库依赖。
+2. **静态链接原生引擎**。以固定源码版本构建 qpdf、C++ 封装层与非系统依赖（压缩、JPEG 和原生加密），并静态链接固定归档版本的 PDFium（禁用 V8、XFA 与 PartitionAlloc）。通过 `libjpeg-turbo` 内部符号前缀、Linux 下静态 `libc++`/`libc++abi` 符号隔离以及 macOS 下共用系统 `/usr/lib/libc++.1.dylib` 避免链接冲突。各平台执行 6.1 节的构建约束和 CI 检查。
 3. **运行方式**。内置工作进程从 `mdspdf` 自身启动，系统 Pandoc 从其安装位置启动。临时目录只存放任务数据和中间产物，可放在 Linux 的 `noexec` 挂载点。
-4. **平台发布**。两个目标均通过第 9 节净环境验收后发行。Windows 核对动态依赖、发行签名和终端执行策略。Linux 核对系统库基线与 `noexec` 临时目录场景。
+4. **平台发布**。三个目标按第 9 节验收后发行。Windows 核对动态依赖、校验和及带 MOTW 的终端执行；Linux 核对 glibc 2.35 基线与 `noexec` 临时目录；macOS 核对动态依赖白名单、`minos 12.0`、ad-hoc 签名与 Gatekeeper / 隔离属性处理说明。
 
-`mdspdf --version` 显示自身和内置引擎版本（`qpdf`、`PDFium`、`opendataloader-rs` 及 Pandoc 最低兼容版本）。`mdspdf doctor --json` 验证 PDFium、`opendataloader-rs` 与 qpdf 能否读取内置样本，并报告 Pandoc 的路径、版本和可用状态。检测到兼容版本时，再执行一次最小转换。报告分别列出 PDF 操作与文档转换的可用状态。 [qpdf 构建选项](https://qpdf.readthedocs.io/en/stable/installation.html)
+`mdspdf --version` 显示程序版本、目标三元组、构建提交与内置引擎版本（`qpdf`、`PDFium`、`opendataloader-rs` 及 Pandoc 最低兼容版本）。`mdspdf doctor --json` 验证 PDFium、`opendataloader-rs` 与 qpdf 能否读取内置样本，并报告 Pandoc 的路径、版本和可用状态。检测到兼容版本时，再执行一次最小转换。报告分别列出 PDF 操作与文档转换的可用状态。 [qpdf 构建选项](https://qpdf.readthedocs.io/en/stable/installation.html)
 
 ### 6.1 原生运行时和 ABI 的发布约束
 
@@ -282,6 +283,7 @@ mdspdf / mdspdf.exe
 | --- | --- | --- |
 | Windows x64 | Rust 目标为 `x86_64-pc-windows-msvc`，使用 `-C target-feature=+crt-static`。发行构建的 qpdf、C++ 封装、PDFium 静态归档及全部原生依赖统一使用 `/MT`（`MT_StaticRelease`），工具链要求 MSVC **14.44+**（Visual Studio 2022 17.14+）。CMake 目标使用 `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` | 检查编译参数、MSVC 版本和链接指令。检测 `/MD`、`/MDd` 或 CRT 冲突即失败，禁止屏蔽链接冲突。用 `dumpbin /DEPENDENTS` 核对直接依赖，拒绝 PDFium/qpdf/VC++ 动态库，在无额外 VC++ 运行库的干净 Windows 环境运行 |
 | Linux x86_64 | 使用 GNU 目标，基线为 Ubuntu 22.04（最高 glibc **2.35**）。qpdf 静态链接 `libstdc++`，PDFium 随附的静态 `libc++`/`libc++abi` 经符号隔离后静态链接，并显式静态链接 `libgcc_eh`，使用固定 Rust 工具链自带的 LLD 链接；glibc 使用系统库 | 用 `readelf` 检查动态依赖和符号版本，拒绝高于 `GLIBC_2.35` 的需求或对 `libstdc++.so`、`libc++.so`、`libgcc_s.so`、`libpdfium.so` 的动态依赖。在 glibc 2.35 环境实际运行 PDF 操作，并验证该环境可安装的兼容 Pandoc |
+| macOS arm64 | Rust 目标为 `aarch64-apple-darwin`，设置 `MACOSX_DEPLOYMENT_TARGET=12.0`（与实测 PDFium 归档 `minos` 一致）与 `CMAKE_OSX_ARCHITECTURES=arm64`。qpdf 与 PDFium 静态归档（`use_custom_libcxx=false`）共用系统 `/usr/lib/libc++.1.dylib`，链接 `CoreFoundation` 与 `CoreGraphics`，忽略 `/opt/homebrew` 和 `/usr/local` | 用 `lipo -archs` 验证仅含 `arm64`；用 `otool -L` 校验动态依赖白名单（仅 `/usr/lib/libSystem.B.dylib`、`/usr/lib/libc++.1.dylib`、`/usr/lib/libiconv.2.dylib` 与 `/System/Library/Frameworks/*`），拒绝 Homebrew/第三方动态库；用 `otool -l` 验证 `LC_BUILD_VERSION` `minos <= 12.0`；用 `codesign --verify --strict` 验证签名有效 |
 
 静态链接统一 Windows 运行时配置。跨 C ABI 的数据类型、所有权和异常处理仍按 2.1 节执行。Linux 基线以最终产物的符号表和真实运行结果判定。 [Rust 静态 CRT 设置](https://doc.rust-lang.org/reference/linkage.html#r-link.crt.crt-static) · [MSVC 运行时选项](https://learn.microsoft.com/en-us/cpp/build/reference/md-mt-ld-use-run-time-library) · [vcpkg Windows 三元组](https://learn.microsoft.com/en-us/vcpkg/users/platforms/windows) · [GCC 静态运行时链接选项](https://gcc.gnu.org/onlinedocs/gcc/Link-Options.html)
 
@@ -317,7 +319,7 @@ mdspdf/
 
 主进程负责路由、超时、取消和产物提交。需要 PDFium/`opendataloader-rs` 或 qpdf 时，主进程用同一可执行文件启动内置工作模式，由工作进程调用内置引擎。工作进程读取密码文件并在内存中将凭证交给库，进程参数只传密码文件路径。需要 Pandoc 时，主进程启动系统 Pandoc 子进程。依赖探测、提取和转换共用一次任务时限。
 
-- Windows 为每次任务建立独立的 Job Object，在子进程开始执行前完成关联。Linux 为每个直接启动的子进程建立独立进程组。超时或取消时终止对应的进程及组内子进程，等待退出并清理临时产物。 [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Linux 进程组](https://man7.org/linux/man-pages/man2/setpgid.2.html)
+- Windows 为每次任务建立独立的 Job Object（`KILL_ON_JOB_CLOSE`），在子进程开始执行前完成关联。Linux 为每个直接启动的子进程建立独立进程组并设置 `PR_SET_PDEATHSIG(SIGKILL)`。macOS 为直接子进程建立独立进程组，并通过 `kqueue`（`EVFILT_PROC` + `NOTE_EXIT`）监听父进程退出：内置工作进程自行退出，Pandoc 经 `mdspdf __guard --parent <pid> -- pandoc …` 同组守护并在父进程意外终止时清理整个进程组。超时或取消时终止对应的进程及组内子进程，等待退出并清理临时产物。 [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) · [Linux 进程组](https://man7.org/linux/man-pages/man2/setpgid.2.html)
 - 主进程限制子进程的日志和产物大小。超时或超限返回 6，用户中断返回 130。工作进程通过结构化结果交回执行状态和临时产物，最终校验与提交由主进程完成。
 
 ## 9. 里程碑和验收
@@ -327,27 +329,27 @@ mdspdf/
 | M0 打包与转换原型 | 在 Windows x64 和 Linux x86_64 上通过 Rust 调用静态链接的 qpdf 完成合并和旋转，验证 CRT、glibc 基线、动态依赖及异常边界。调用系统 Pandoc 离线完成中文 Markdown → DOCX，检查表格、图片和 `--reference-doc`，确定最低兼容版本。验证内置工作进程与 Pandoc 子进程均能超时终止。用约 30 份真实样本建立文字、表格、版式与耗时基线 |
 | M1 Agent 可用的 CLI | 实现路由、帮助、退出码、标准流和 JSON 报告。交付摘要、默认 PDF → Markdown、合并、选页和拆分，以及 qpdf 检查与 Pandoc 高级入口。完成 `info` 签名报告、改写命令的签名预检和 Pandoc 安装指引。执行 Agent 盲测并记录分项结果 |
 | M2 文件与内容操作 | 完成旋转、加解密、结构优化、内嵌图片提取、PDF → DOCX 和其余转换矩阵。所有改写命令共用签名预检。将进程监管接入内置引擎和 Pandoc 的执行路径，验证取消、选页语义、多栏、中文模板、密码和部分交付 |
-| M3 发行 | 通过 Windows x64 和 Linux x86_64 的净环境、并发、失败清理及 Agent 任务集验收。按 GPL-3.0-or-later 发布两个目标的单文件，附完整对应源码和第三方许可材料 |
+| M3 发行 | 将 macOS arm64 纳入首版三平台范围；完成 Windows x64、Linux x86_64 与 macOS arm64 的构建检查、净环境、并发强杀与失败清理、跨平台一致性、质量门槛及 Agent 任务集验收。按 GPL-3.0-or-later 发布三个目标的单文件（`0.9.0`），附 `SHA256SUMS`、构建元数据、完整对应源码包、PDFium 源码包和第三方许可材料 |
 
 **首版验收**
 
-- **单文件交付**。在两个目标的净环境中，只复制 `mdspdf`，断网完成默认 PDF → Markdown、合并、拆分、加解密和内嵌图片提取。环境中无需独立安装 qpdf、Pandoc 和开发工具。验证应用目录只读、路径含空格和中文、多实例并发，以及 Linux 临时目录挂载 `noexec` 的场景。
-- **Pandoc 依赖与转换**。在同一净环境中，缺少 Pandoc 时请求 PDF → DOCX，检查退出码 8、`dependency_missing`、安装指引和空产物清单。用旧版本验证 `dependency_incompatible`。按指引安装兼容版本后，确认新会话可发现 Pandoc，断网用本地图片和模板重试成功，再验证 Markdown、DOCX、HTML 间的受支持转换和 `doctor` 状态。
-- **CRT 和异常边界**。Windows 验证静态 CRT、净环境依赖及 qpdf 缓冲区的分配与释放。Windows 和 Linux 均在实际 C ABI 封装路径中注入可控的 C++ 异常，确认 Rust 收到错误、产物未提交，随后的 qpdf 调用仍可成功。Linux 再验证 glibc 2.35 和静态 C++ 运行时。
-- **进程超时与清理**。在两个目标上分别让内置工作进程和 Pandoc 超时，验证任务进程及测试子进程被终止，返回 6，临时产物被清理，已有目标文件内容保持完整。用 SIGINT 和 Ctrl+C 验证取消返回 130，其他并发任务可继续完成。
+- **单文件交付**。在三个目标的净环境中，只复制 `mdspdf`，断网完成默认 PDF → Markdown、合并、拆分、加解密和内嵌图片提取。环境中无需独立安装 qpdf、Pandoc 和开发工具。验证应用目录只读、路径含空格和中文、多实例并发，以及 Windows MOTW、Linux `noexec` 临时目录、macOS NFD 与隔离属性场景。
+- **Pandoc 依赖与转换**。在同一净环境中，缺少 Pandoc 时请求 PDF → DOCX，检查退出码 8、`dependency_missing`、安装指引和空产物清单。用旧版本验证 `dependency_incompatible`。按指引离线安装兼容版本后，确认新会话可发现 Pandoc，断网用本地图片和模板重试成功，再验证 Markdown、DOCX、HTML 间的受支持转换和 `doctor` 状态。
+- **CRT 和异常边界**。Windows 验证静态 CRT、净环境依赖及 qpdf 缓冲区的分配与释放。三个目标均在实际 C ABI 封装路径中注入可控的 C++ 异常，确认 Rust 收到错误、产物未提交，随后的 qpdf 调用仍可成功。Linux 验证 glibc 2.35 和静态 C++ 运行时；macOS 验证 `arm64`、动态依赖白名单、`minos 12.0` 与有效签名。
+- **进程超时与清理**。在三个目标上分别让内置工作进程和 Pandoc 超时，验证任务进程及测试子进程被终止，返回 6，临时产物被清理，已有目标文件内容保持完整。用 SIGINT 和 Ctrl+C 验证取消返回 130，其他并发任务可继续完成；强杀主进程后 2 秒内无残留工作进程或 Pandoc。
 - **路由和兼容**。逐项核对判定表和转换矩阵，覆盖显式子命令优先、两个格式参数强制转换、多 PDF 合并、混合输入、`--`、后缀冲突和未知格式。验证摘要和选页短写法。`DOCX → PDF` 返回 2 和 `unsupported_format`，建议数组为空，且无需探测 Pandoc。qpdf 检查入口与同版本 CLI 对照。Pandoc 高级入口与系统 Pandoc 对照标准流、退出码、相对资源、模板和图片，并验证缺失文件、过滤器及 PDF 输出参数的诊断。
 - **拆分**。12 页样本默认拆成 12 份。传入 `--every 5` 时，依次产出包含第 1–5 页、第 6–10 页和第 11–12 页的三个 PDF。`--every 0` 返回 2。
 - **选页和签名**。验证 `5,1-3,1` 的集合与序列结果、开放范围、奇偶页、倒序和越界诊断。用空白签名字段、普通已签名、认证签名、文档时间戳和异常 `/ByteRange` 样本检查预检。混合签名输入合并时只要一个命中即阻止提交，显式忽略后验证警告和原文件未变。
 - **退出码和输出**。分别验证路径错误与内容损坏、panic 兜底、终端二进制拒绝以及 `--json` 与 `-o -` 冲突。Windows 检查 stdout 经管道和原生重定向后 PDF、DOCX 字节完整，标准错误独立。在控制台代码页 936、65001 下检查中文帮助，并检查重定向的 UTF-8 可直接解析。
-- **Agent 首次使用**。在新会话提供工具名、输入和任务，测试转换、合并、拆分、选页、查看信息。分开统计无帮助的首条有效命令成功率，以及允许读取一次帮助后的完整交付率。首条命令 90% 是待测目标，产物要验证页数、顺序或内容。另记录 Agent 能否在缺少 Pandoc 时按指引完成安装或提示用户，并在依赖就绪后正确重试。
-- **状态和质量**。JSON 可独立解析。混排文件全选时默认无产物，显式允许部分交付时得到退出码 7 和准确缺失页。DOCX 在 Word 和 LibreOffice 中验证可打开。按文字完整率、阅读顺序、表格单元格准确率、图文对应和耗时评估真实样本，M0 后确定分类型阈值。
-- **覆盖率**。按目标用户的真实请求频率统计完成的任务，记录需 OCR、文字水印、图片转 PDF、整页渲染、特殊表单、签名、强压缩和高保真还原等未完整交付的需求。首版工期在 M0 确认两个目标的打包和样本质量后重新估算。
+- **Agent 首次使用**。在新会话提供工具名、输入和任务，测试全命令清单。分开统计无帮助的首条有效命令成功率，以及允许读取一次帮助后的完整交付率（M3 硬门槛为最多一次帮助内交付 ≥ 95%，首条成功率跟踪记录），产物要验证页数、顺序或内容。另记录 Agent 能否在缺少 Pandoc 时按指引完成安装或提示用户，并在依赖就绪后正确重试。
+- **状态和质量**。JSON 可独立解析。混排文件全选时默认无产物，显式允许部分交付时得到退出码 7 和准确缺失页。DOCX 在 Word 和 LibreOffice 中验证可打开。M3 将正文字符召回率（≥ 99%）、图片可解码与尺寸（100%）、中文模板（100%）与 Stage 6 回归设为发布硬门槛，多栏（≥ 90%）与表格（≥ 95%）持续跟踪，并记录三平台 95 样本一致性及差异原因。
+- **覆盖率**。按目标用户的真实请求频率统计完成的任务，记录需 OCR、文字水印、图片转 PDF、整页渲染、特殊表单、签名、强压缩和高保真还原等未完整交付的需求。
 
-**已有验证**。M0、M1、M2 及静态 PDFium + `opendataloader-rs` 引擎移植（Stage 0–6）均已在 Windows x64 与 Linux x86_64（Ubuntu 22.04 / glibc 2.35）完成双平台自动化验收，详见 [M0 验收记录](M0验收.md)、[M1 验收记录](M1验收.md)、[M2 验收记录](M2验收.md) 与 [PDFium 移植验收](PDFium移植验收.md)。`mdspdf licenses` 已内置交付；净环境断网验收、并发压力与 Microsoft Word 人工复核在 M3 进行。
+**已有验证**。M3 `0.9.0` 实施与验收详情见 [M3 验收记录](M3验收.md)（历史阶段见 [PDFium 移植验收](PDFium移植验收.md)、[M2 验收记录](M2验收.md)、[M1 验收记录](M1验收.md) 与 [M0 验收记录](M0验收.md)）。Windows x64 与 Linux x86_64（Ubuntu 22.04 / glibc 2.35）已完成全部自动回归、并发压力与强杀清理、3.6 质量硬门槛、95 样本跨平台一致性比对、宿主隔离净环境 6 类场景、Windows 代码页 936/65001 控制台验证、发行打包及 Linux 对应源码断网重建；macOS arm64 原生构建、运行时适配、Mach-O 检查与 CI 流程已落地，待远端 `macos-15` 工件回传，Microsoft Word 人工打开与 macOS 独立盲测等未执行项在验收记录中如实单列。
 
 ## 10. 后续路线
 
-1. **扩展到五个发行目标**。在 Windows x64 和 Linux x86_64 的基础上，增加 Linux aarch64、macOS arm64 和 macOS x86_64。逐个补齐原生链接、系统版本基线、进程超时、Pandoc 兼容性和净环境验收。macOS 另验证发行签名与下载后的启动。
+1. **扩展发行目标与官方签名**。在 Windows x64、Linux x86_64 和 macOS arm64 的基础上，按需增加 Linux aarch64、macOS x86_64 和 Windows arm64；并按证书条件接入 Apple Developer ID 公证与 Windows Authenticode 签名。
 2. **扩大 PDF 操作范围**。按任务频率评估文字水印、图片转 PDF、表单、书签、附件和签名有效性验证。优先验证 qpdf 的库接口和可保留的文档结构。
 3. **整页导图与更高保真转换**。基于已静态集成的 PDFium 评估整页渲染导图能力；持续优化复杂公式、跨栏脚注隔离与图片精确定位。
 4. **云端 OCR**。独立立项时确定识别结果和可搜索 PDF 的交付方式，用户授权后才上传文件。首版以 `needs_ocr` 报告缺失页。

@@ -1,5 +1,28 @@
 # PDF 基线与 CLI 验收
 
+## M3 三平台发行验收与机器报告
+
+`0.9.0` 三平台发行的完整验收记录见 [M3 验收记录](../docs/M3验收.md)，双平台机器证据归档在 [`tests/m3/`](m3/)：
+
+- 产物依赖与构建元数据：[windows-binary.json](m3/windows-binary.json)、[linux-binary.json](m3/linux-binary.json)、[build-info-x86_64-pc-windows-msvc.json](m3/build-info-x86_64-pc-windows-msvc.json)、[build-info-x86_64-unknown-linux-gnu.json](m3/build-info-x86_64-unknown-linux-gnu.json)
+- 并发压力与强杀清理：[windows-stress.json](m3/windows-stress.json)、[linux-stress.json](m3/linux-stress.json)（`xtask/m3_stress.py`、`crates/mdspdf-cli/tests/m3.rs`）
+- 3.6 质量门槛与 95 样本一致性：[windows-quality-gate.json](m3/windows-quality-gate.json)、[linux-quality-gate.json](m3/linux-quality-gate.json)、[consistency-win-linux.json](m3/consistency-win-linux.json)（`xtask/m3_consistency.py`）
+- 净环境 6 类场景验收：[windows-clean-env.json](m3/windows-clean-env.json)、[linux-clean-env.json](m3/linux-clean-env.json)（`xtask/m3_clean_env.py` 与 `xtask/clean-env/` 下的三平台脚本/配置）
+- Windows 控制台代码页 936/65001：[windows-console-cp.json](m3/windows-console-cp.json)（`xtask/m3_console_cp.py`）
+
+常用 M3 复验与打包命令（Linux / macOS 将二进制路径改为 `target/release/mdspdf`）：
+
+```text
+python xtask/m3_stress.py --binary target/release/mdspdf.exe --report target/m3/stress.json
+python xtask/m3_consistency.py gate --binary target/release/mdspdf.exe --report target/m3/quality-gate.json
+python xtask/m3_clean_env.py --binary target/release/mdspdf.exe --pandoc-archive target/downloads/pandoc-3.10-windows-x86_64.zip --report target/m3/clean-env.json
+python xtask/m3_console_cp.py --binary target/release/mdspdf.exe --report target/m3/console-cp.json
+python xtask/release.py --binary target/release/mdspdf.exe --output-dir target/dist --check
+python xtask/source_bundle.py --output-dir target/dist
+```
+
+## M1 验收与 Agent 盲测
+
 M1 功能验收由 `crates/mdspdf-cli/tests/m1.rs` 和 `xtask/m1_acceptance.py` 执行，覆盖路由、签名保护、页序、拆分、报告、标准流及真实高级入口。`assets/probe.pdf` 是仓库内的最小文字 PDF，供 `doctor` 和测试复用，不包含外部用户内容。运行命令和实测边界见 [M1 验收记录](../docs/M1验收.md)。
 
 `xtask/native.py --with-qpdf-cli` 可额外构建固定版本 qpdf CLI，仅用于对照检查入口；运行 mdspdf 仍无需独立安装 qpdf。真实引擎验收可用 `--qpdf-reference PATH` 指定该对照程序。五类常用命令回放与独立 Agent 盲测分别记录。
