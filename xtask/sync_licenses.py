@@ -5,12 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
+
+from platforms import host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS_LICENSES = ROOT / "assets/licenses"
 MANIFEST_PATH = ASSETS_LICENSES / "manifest.json"
-DEFAULT_TARGET = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "x86_64-unknown-linux-gnu"
 
 PDFIUM_LICENSE_METADATA = (
     ("abseil.txt", "Abseil", "Apache-2.0"),
@@ -76,7 +76,7 @@ def resolve_native_dir(explicit):
     env_dir = os.environ.get("MDSPDF_NATIVE_DIR")
     if env_dir:
         return Path(env_dir).resolve()
-    return (ROOT / "target/native" / DEFAULT_TARGET).resolve()
+    return (ROOT / "target/native" / host_platform().triple).resolve()
 
 
 def file_entry(rel_path):

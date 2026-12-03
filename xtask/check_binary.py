@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
+
+from platforms import host_platform
 
 
 def read(*args):
@@ -30,11 +31,11 @@ def main():
     parser.add_argument("--report", type=Path, help="保存依赖、体积与校验结果 JSON")
     args = parser.parse_args()
     binary = args.binary.resolve()
-    target = "x86_64-pc-windows-msvc" if sys.platform == "win32" else "x86_64-unknown-linux-gnu"
+    plat = host_platform()
     prefix = args.native_dir or Path(os.environ.get(
-        "MDSPDF_NATIVE_DIR", Path(__file__).resolve().parents[1] / "target/native" / target))
-    result = {"binary": str(binary), "bytes": binary.stat().st_size}
-    if sys.platform == "win32":
+        "MDSPDF_NATIVE_DIR", Path(__file__).resolve().parents[1] / "target/native" / plat.triple))
+    result = {"binary": str(binary), "bytes": binary.stat().st_size, "target": plat.triple}
+    if plat.is_windows:
         output = read("dumpbin", "/DEPENDENTS", binary)
         libs = re.findall(r"(?im)^\s+([a-z0-9_.-]+\.dll)\s*$", output)
         if not libs:

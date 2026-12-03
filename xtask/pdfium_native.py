@@ -6,12 +6,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import urllib.request
 
 from check_binary import check_windows_archive
+from platforms import host_platform, resolve_platform
 
 REQUIRED_PDFIUM_SYMBOLS = (
     "FPDF_InitLibrary",
@@ -134,7 +134,7 @@ def find_rust_tool(name):
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
     version = subprocess.check_output(["rustc", "-vV"], text=True)
     host = next(line.removeprefix("host: ") for line in version.splitlines() if line.startswith("host: "))
-    filename = f"{name}.exe" if sys.platform == "win32" else name
+    filename = host_platform().exe_name(name)
     tool = sysroot / "lib/rustlib" / host / "bin" / filename
     if not tool.is_file():
         raise RuntimeError(f"未找到 Rust 工具链中的 {filename}，请运行 rustup component add llvm-tools")
@@ -183,6 +183,7 @@ def extract_static(archive, destination):
 
 
 def validate_package(directory, dep, target):
+    plat = resolve_platform(target)
     options = dict(line.replace(" ", "").split("=", 1)
                    for line in (directory / "args.gn").read_text().splitlines()
                    if "=" in line)
@@ -190,8 +191,7 @@ def validate_package(directory, dep, target):
         key, value = option.split("=", 1)
         if options.get(key) != value:
             raise RuntimeError(f"PDFium 构建参数不匹配：{option}")
-    expected_os = '"win"' if "windows" in target else '"linux"'
-    if options.get("target_os") != expected_os or options.get("target_cpu") != '"x64"':
+    if options.get("target_os") != f'"{plat.os}"' or options.get("target_cpu") != f'"{plat.cpu}"':
         raise RuntimeError(f"PDFium 目标平台不匹配：{target}")
     version = dict(line.split("=", 1) for line in (directory / "VERSION").read_text().splitlines())
     actual = ".".join(version[key] for key in ("MAJOR", "MINOR", "BUILD", "PATCH"))
@@ -202,10 +202,9 @@ def validate_package(directory, dep, target):
         with path.open("rb") as stream:
             if stream.read(8) != b"!<arch>\n":
                 raise RuntimeError(f"不是完整静态归档：{path}")
-        if "windows" in target:
+        if plat.is_windows:
             check_windows_archive(path)
-    primary = "pdfium.lib" if "windows" in target else "libpdfium.a"
-    check_required_symbols(directory / "lib" / primary)
+    check_required_symbols(directory / "lib" / plat.pdfium_primary)
     if not (directory / "licenses").is_dir():
         raise RuntimeError("PDFium 归档缺少第三方许可证目录")
 

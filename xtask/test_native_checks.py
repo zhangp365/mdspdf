@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from check_binary import check_windows_archive
 from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
+from platforms import LINUX_X64, MACOS_ARM64, PLATFORMS, WINDOWS_X64, host_platform, resolve_platform
 from sync_licenses import check_licenses, check_native_parity
 
 
@@ -76,6 +77,24 @@ class NativeChecks(unittest.TestCase):
             (fake / 'LICENSE').write_text('drifted license', encoding='utf-8')
             with self.assertRaises(RuntimeError):
                 check_native_parity(Path(temporary))
+
+    def test_resolves_supported_platforms_and_rejects_unknown(self):
+        self.assertEqual(host_platform('win32', 'AMD64'), WINDOWS_X64)
+        self.assertEqual(host_platform('linux', 'x86_64'), LINUX_X64)
+        self.assertEqual(host_platform('darwin', 'arm64'), MACOS_ARM64)
+        self.assertEqual(set(PLATFORMS.keys()), {
+            'x86_64-pc-windows-msvc',
+            'x86_64-unknown-linux-gnu',
+            'aarch64-apple-darwin',
+        })
+        self.assertEqual(resolve_platform('aarch64-apple-darwin'), MACOS_ARM64)
+        self.assertEqual(WINDOWS_X64.archive('pdfium'), 'pdfium.lib')
+        self.assertEqual(MACOS_ARM64.archive('pdfium'), 'libpdfium.a')
+        for system, machine in [('darwin', 'x86_64'), ('linux', 'aarch64'), ('win32', 'ARM64')]:
+            with self.assertRaises(RuntimeError):
+                host_platform(system, machine)
+        with self.assertRaises(RuntimeError):
+            resolve_platform('x86_64-apple-darwin')
 
 
 if __name__ == '__main__':

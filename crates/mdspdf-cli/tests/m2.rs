@@ -1427,6 +1427,23 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
             .unwrap_or_else(|| panic!("missing notice {path}"));
         assert!(!found["content"].as_str().unwrap().is_empty(), "{path}");
         assert_eq!(found["sha256"], entry["sha256"], "{path}");
+        if path != "THIRD_PARTY_NOTICES.md" {
+            assert!(
+                text.contains(&format!("===== {path} =====")),
+                "missing section {path}"
+            );
+        }
+    }
+
+    let empty_path_dir = tempfile::tempdir().unwrap();
+    for args in [vec!["licenses"], vec!["licenses", "--json"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+            .args(&args)
+            .env("PATH", empty_path_dir.path())
+            .env("MDSPDF_TEST_PANDOC_VERSION", "exit:9")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
     }
 
     for help_args in [
