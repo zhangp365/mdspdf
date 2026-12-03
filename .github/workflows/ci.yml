@@ -2,19 +2,23 @@ name: CI
 on: [push, pull_request]
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
       - name: Install Pandoc 3.10
         shell: pwsh
         run: |
-          Invoke-WebRequest https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-windows-x86_64.zip -OutFile pandoc.zip
+          $lock = Get-Content engines.lock -Raw | ConvertFrom-Json
+          $dep = $lock.pandoc.windows_x64_test_archive
+          Invoke-WebRequest $dep.url -OutFile pandoc.zip
+          $actual = (Get-FileHash pandoc.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $dep.sha256) { throw "Pandoc SHA-256 mismatch: $actual" }
           Expand-Archive pandoc.zip -DestinationPath $env:RUNNER_TEMP/pandoc
           (Get-ChildItem $env:RUNNER_TEMP/pandoc -Filter pandoc.exe -Recurse | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
       - run: python xtask/native.py --with-qpdf-cli
       - run: python xtask/sync_licenses.py --check --require-native
       - run: cargo fmt --all -- --check
-      - run: python -m unittest discover -s xtask -p "test_native_checks.py"
+      - run: python -m unittest discover -s xtask -p "test_*.py"
       - run: cargo test --locked -p opendataloader-rs --no-default-features
       - run: cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -26,10 +30,15 @@ jobs:
           $vsInstall = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
           $compiler = Get-ChildItem "$vsInstall/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -Last 1
           $env:PATH = "$($compiler.DirectoryName);$env:PATH"
-          python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium
+          python xtask/check_binary.py target/release/mdspdf.exe --require-pdfium --report target/m3/x86_64-pc-windows-msvc-binary.json
       - run: python xtask/acceptance.py --binary target/release/mdspdf.exe
       - run: python xtask/m1_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
-      - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
+      - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe --report target/m3/x86_64-pc-windows-msvc-m2-acceptance.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-reports-windows-x64
+          path: target/m3/x86_64-pc-windows-msvc-*.json
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -39,3 +48,19 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work
           ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
           bash xtask/ci-linux.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-reports-linux-x64
+          path: target/m3/x86_64-unknown-linux-gnu-*.json
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on macOS arm64
+        run: bash xtask/ci-macos.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-reports-macos-arm64
+          path: target/m3/aarch64-apple-darwin-*.json

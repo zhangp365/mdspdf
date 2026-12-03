@@ -20,16 +20,17 @@ PY
 tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
 export PATH="/opt/pandoc-3.10/bin:$PATH"
 export CARGO_TARGET_DIR=/work/target/linux
+mkdir -p target/m3
 python3 xtask/native.py --with-qpdf-cli
 python3 xtask/sync_licenses.py --check --require-native
-python3 -m unittest discover -s xtask -p 'test_native_checks.py'
+python3 -m unittest discover -s xtask -p "test_*.py"
 cargo test --locked -p opendataloader-rs --no-default-features
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
-python3 xtask/check_binary.py target/linux/release/mdspdf --require-pdfium
+python3 xtask/check_binary.py target/linux/release/mdspdf --require-pdfium --report target/m3/x86_64-unknown-linux-gnu-binary.json
 python3 xtask/acceptance.py --binary target/linux/release/mdspdf
 python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
-python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m2/linux-acceptance.json
+python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m3/x86_64-unknown-linux-gnu-m2-acceptance.json

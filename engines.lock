@@ -34,6 +34,10 @@
     "minimum_version": "3.10",
     "policy": "M0 暂以实测版本作为兼容下限，不推断更早版本兼容；双平台验收结果见 docs/M0验收.md。",
     "install_url": "https://pandoc.org/installing.html",
+    "windows_x64_test_archive": {
+      "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-windows-x86_64.zip",
+      "sha256": "bb808d00fd58762299d64582a9b4c3e4b106cd929e62c5f19bcdcb496f1e54ae"
+    },
     "linux_test_archive": {
       "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-linux-amd64.tar.gz",
       "sha256": "e0f8af62d0f267d22baa5bcefe6d5dda3a097ccc60de794b759fe03159923244"
