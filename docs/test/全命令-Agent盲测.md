@@ -231,18 +231,18 @@ M1 核心 5 项（`info`、`convert`、`merge`、`select`、`split`）本轮继�
 
 ## 证据与复验
 
-本轮仅本地复验所需的脚本、机器记录、提示词、原始日志及证据包统一存放在仓库外本地测试目录（不进入 Git 工作区）：
+本轮仅本地复验所需的脚本、机器记录、提示词、原始日志及证据包统一存放在项目内被 `.gitignore` 忽略的 `local-tests/` 目录（不进入 Git 跟踪）：
 
-- 公开机器记录与 66 份原始提示词：`d:\rust\mdspdf-local-tests\full-agent-blind\results\2026-12-02-full-glm\`（含 `results.json` 与全部 `*-prompt.txt`）。
-- 完整原始日志、stdout/stderr、逐次快照、最终文件及冻结二进制：`d:\rust\mdspdf-local-tests\full-agent-blind\evidence\2026-12-02-full-glm\` 与 `binaries\`。
-- 完整证据包：`d:\rust\mdspdf-local-tests\full-agent-blind\evidence\2026-12-02-full-glm-evidence.zip`（8,110,533 字节，发布时已完成零凭据扫描与二进制 SHA-256 核对）。
-- 本地复验脚本：`d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py` 与 `full_agent_tasks.py`（已同步 `licenses` 与 `check`，含 `self-check` 自动夹具与验收器自检）。
+- 公开机器记录与 66 份原始提示词：`local-tests/full-agent-blind/results/2026-12-02-full-glm/`（含 `results.json` 与全部 `*-prompt.txt`）。
+- 完整原始日志、stdout/stderr、逐次快照、最终文件及冻结二进制：`local-tests/full-agent-blind/evidence/2026-12-02-full-glm/` 与 `binaries/`。
+- 完整证据包：`local-tests/full-agent-blind/evidence/2026-12-02-full-glm-evidence.zip`（8,110,533 字节，发布时已完成零凭据扫描与二进制 SHA-256 核对）。
+- 本地复验脚本：`local-tests/full-agent-blind/scripts/full_agent_blind.py` 与 `full_agent_tasks.py`（已同步 `licenses` 与 `check`，含 `self-check` 自动夹具与验收器自检）。
 
 ```powershell
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py self-check
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py prepare --output d:\rust\mdspdf-local-tests\full-agent-blind\evidence\NEW-RUN --codex-binary "<DESKTOP_CODEX_EXE>"
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py run --output d:\rust\mdspdf-local-tests\full-agent-blind\evidence\NEW-RUN --runtime-config "$env:USERPROFILE/.config/mdspdf-agent-blind/runtime.json"
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py resume --output d:\rust\mdspdf-local-tests\full-agent-blind\evidence\NEW-RUN
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py score --output d:\rust\mdspdf-local-tests\full-agent-blind\evidence\NEW-RUN
-python d:\rust\mdspdf-local-tests\full-agent-blind\scripts\full_agent_blind.py publish --output d:\rust\mdspdf-local-tests\full-agent-blind\evidence\NEW-RUN
+python local-tests/full-agent-blind/scripts/full_agent_blind.py self-check
+python local-tests/full-agent-blind/scripts/full_agent_blind.py prepare --output local-tests/full-agent-blind/evidence/NEW-RUN --codex-binary "<DESKTOP_CODEX_EXE>"
+python local-tests/full-agent-blind/scripts/full_agent_blind.py run --output local-tests/full-agent-blind/evidence/NEW-RUN --runtime-config "$env:USERPROFILE/.config/mdspdf-agent-blind/runtime.json"
+python local-tests/full-agent-blind/scripts/full_agent_blind.py resume --output local-tests/full-agent-blind/evidence/NEW-RUN
+python local-tests/full-agent-blind/scripts/full_agent_blind.py score --output local-tests/full-agent-blind/evidence/NEW-RUN
+python local-tests/full-agent-blind/scripts/full_agent_blind.py publish --output local-tests/full-agent-blind/evidence/NEW-RUN
 ```
