@@ -38,11 +38,14 @@ jobs:
       - run: python xtask/m1_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe
       - run: python xtask/m2_acceptance.py --binary target/release/mdspdf.exe --qpdf-reference target/native-build/x86_64-pc-windows-msvc/qpdf/qpdf/qpdf.exe --report target/m3/x86_64-pc-windows-msvc-m2-acceptance.json
       - run: python xtask/m3_stress.py --binary target/release/mdspdf.exe --report target/m3/x86_64-pc-windows-msvc-stress.json
+      - run: python xtask/release.py --binary target/release/mdspdf.exe --check --output-dir target/dist
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ci-reports-windows-x64
-          path: target/m3/x86_64-pc-windows-msvc-*.json
+          path: |
+            target/m3/x86_64-pc-windows-msvc-*.json
+            target/dist/build-info-x86_64-pc-windows-msvc.json
   linux:
     runs-on: ubuntu-24.04
     steps:
@@ -56,7 +59,9 @@ jobs:
         if: always()
         with:
           name: ci-reports-linux-x64
-          path: target/m3/x86_64-unknown-linux-gnu-*.json
+          path: |
+            target/m3/x86_64-unknown-linux-gnu-*.json
+            target/dist/build-info-x86_64-unknown-linux-gnu.json
   macos:
     runs-on: macos-15
     steps:
@@ -67,4 +72,6 @@ jobs:
         if: always()
         with:
           name: ci-reports-macos-arm64
-          path: target/m3/aarch64-apple-darwin-*.json
+          path: |
+            target/m3/aarch64-apple-darwin-*.json
+            target/dist/build-info-aarch64-apple-darwin.json

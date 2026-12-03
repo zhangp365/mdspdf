@@ -51,6 +51,30 @@ fn concurrent_normal_operations_produce_valid_outputs_without_staging_leftovers(
     assert_no_staging_entries(dir.path());
 }
 
+#[test]
+fn version_outputs_release_version_target_triple_and_commit() {
+    let out = Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.starts_with(&format!("mdspdf {} (", env!("CARGO_PKG_VERSION"))),
+        "{first}"
+    );
+    let expected_triple = if cfg!(windows) {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        "aarch64-apple-darwin"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    assert!(first.contains(expected_triple), "{first}");
+    assert!(first.ends_with(')'), "{first}");
+}
+
 #[cfg(feature = "test-hooks")]
 fn run_failure_case(
     input: &Path,

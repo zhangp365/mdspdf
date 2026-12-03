@@ -3,6 +3,7 @@ use std::{
     fmt::Write,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 fn main() {
@@ -11,6 +12,61 @@ fn main() {
         .parent()
         .and_then(Path::parent)
         .expect("missing repository root");
+    emit_build_metadata(repo_root);
+    emit_embedded_licenses(repo_root);
+}
+
+fn emit_build_metadata(repo_root: &Path) {
+    println!("cargo:rerun-if-env-changed=MDSPDF_GIT_COMMIT");
+    let target = env::var("TARGET").expect("missing TARGET");
+    println!("cargo:rustc-env=MDSPDF_TARGET_TRIPLE={target}");
+
+    let commit_file = repo_root.join("BUILD_COMMIT.txt");
+    if commit_file.is_file() {
+        emit_rerun(&commit_file);
+    }
+    let git_head = repo_root.join(".git").join("HEAD");
+    if git_head.is_file() {
+        emit_rerun(&git_head);
+        if let Ok(head) = fs::read_to_string(&git_head)
+            && let Some(ref_path) = head.trim().strip_prefix("ref: ")
+        {
+            let full_ref = repo_root.join(".git").join(ref_path);
+            if full_ref.is_file() {
+                emit_rerun(&full_ref);
+            }
+        }
+    }
+    let commit = resolve_git_commit(repo_root, &commit_file);
+    println!("cargo:rustc-env=MDSPDF_GIT_COMMIT={commit}");
+}
+
+fn resolve_git_commit(repo_root: &Path, commit_file: &Path) -> String {
+    if let Ok(val) = env::var("MDSPDF_GIT_COMMIT") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if let Ok(val) = fs::read_to_string(commit_file) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn emit_embedded_licenses(repo_root: &Path) {
     let licenses_dir = repo_root.join("assets").join("licenses");
     let root_license = repo_root.join("LICENSE");
     let port_notice = repo_root

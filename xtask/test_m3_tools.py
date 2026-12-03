@@ -6,6 +6,14 @@ import tempfile
 import unittest
 
 from m3_consistency import compare_two_manifests, parse_markdown_structure
+from platforms import LINUX_X64, MACOS_ARM64, WINDOWS_X64
+from release import (
+    build_archive,
+    verify_archive,
+    verify_checksums_and_build_info,
+    write_build_info,
+    write_sha256sums,
+)
 
 
 def _write_fake_platform(root: Path, target: str, samples: dict[str, str]):
@@ -69,6 +77,24 @@ class M3ConsistencyTests(unittest.TestCase):
             ratio_bad = compare_two_manifests(root / "a", root / "d")
             self.assertFalse(ratio_bad["passed"])
             self.assertLess(ratio_bad["exact_ratio"], 0.95)
+
+    def test_release_packaging_preserves_files_and_cross_checks_checksums(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = root / "dist"
+            for plat in (WINDOWS_X64, LINUX_X64, MACOS_ARM64):
+                fake_bin = root / f"fake-{plat.os}-{plat.executable}"
+                fake_bin.write_bytes(b"fake-binary-bytes")
+                archive = build_archive(fake_bin, plat, "0.9.0", dist)
+                write_build_info(fake_bin, archive, plat, "0.9.0", dist)
+                verify_archive(archive, plat, "0.9.0", run_binary=False)
+            write_sha256sums(dist)
+            recorded = verify_checksums_and_build_info(dist)
+            self.assertEqual(len(recorded), 3)
+            sums_file = dist / "SHA256SUMS"
+            sums_file.write_text("0" * 64 + "  " + next(iter(recorded)) + "\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                verify_checksums_and_build_info(dist)
 
 
 if __name__ == "__main__":
