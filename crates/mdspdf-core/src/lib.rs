@@ -15,6 +15,8 @@ pub use output::{DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, Ou
 pub use pages::{PageNumber, PageOrder, PageSelection};
 pub use password::{DecryptedPdf, Password};
 pub use process::{Budget, ProcessError, run, run_inherited};
+#[cfg(target_os = "macos")]
+pub use process::{register_guard_exe, watch_parent_exit, watch_parent_exit_with};
 pub use report::Failure;
 pub use rotation::Rotation;
 pub use source::PdfSource;

@@ -559,7 +559,8 @@ fn pdf_docx_checks_pandoc_before_extraction() {
 #[test]
 fn real_terminal_signal_cancels_transaction() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/m2_signals.py");
-    let result = Command::new("python")
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let result = Command::new(python)
         .arg(script)
         .arg("--binary")
         .arg(env!("CARGO_BIN_EXE_mdspdf"))
@@ -1468,4 +1469,147 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
         report(&["licenses".as_ref(), "-o".as_ref(), "out.txt".as_ref()], 2)["error"]["code"],
         "invalid_arguments"
     );
+}
+
+#[cfg(feature = "test-hooks")]
+fn wait_for_pid_file(path: &std::path::Path) -> String {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < limit {
+        if let Ok(content) = fs::read_to_string(path) {
+            let pid = content.trim().to_owned();
+            if !pid.is_empty() {
+                return pid;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("未在时限内收到子进程 PID：{}", path.display());
+}
+
+#[cfg(feature = "test-hooks")]
+fn assert_pid_stopped(pid: &str, timeout: std::time::Duration) {
+    let limit = std::time::Instant::now() + timeout;
+    loop {
+        if !is_pid_running(pid) {
+            return;
+        }
+        assert!(std::time::Instant::now() < limit, "子进程 {pid} 仍在运行");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn is_pid_running(pid: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.split(") ").nth(1).map(|rest| !rest.starts_with('Z')))
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("ps")
+            .args(["-o", "state=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        output_running(out.status.success(), &state)
+    }
+}
+
+#[cfg(all(feature = "test-hooks", target_os = "macos"))]
+fn output_running(ok: bool, state: &str) -> bool {
+    ok && !state.is_empty() && !state.starts_with('Z')
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn hard_kill_main_terminates_worker_and_pandoc_within_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.pdf");
+    pdf(&input, 1, false);
+    let worker_ready = dir.path().join("worker.pid");
+    let worker_out = dir.path().join("rotated.pdf");
+    let mut main_worker = Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .args(["rotate", "--degrees", "90"])
+        .arg(&input)
+        .arg("-o")
+        .arg(&worker_out)
+        .env("MDSPDF_TEST_WORKER_READY", &worker_ready)
+        .env("MDSPDF_TEST_WORKER_SLEEP_MS", "30000")
+        .spawn()
+        .unwrap();
+    let worker_pid = wait_for_pid_file(&worker_ready);
+    main_worker.kill().unwrap();
+    let _ = main_worker.wait();
+    assert_pid_stopped(&worker_pid, std::time::Duration::from_secs(2));
+    assert!(!worker_out.exists());
+
+    let fake_pandoc = dir.path().join(if cfg!(windows) {
+        "pandoc.exe"
+    } else {
+        "pandoc"
+    });
+    fs::copy(env!("CARGO_BIN_EXE_mdspdf"), &fake_pandoc).unwrap();
+    let md_in = dir.path().join("note.md");
+    fs::write(&md_in, "# Kill Guard\n").unwrap();
+    let pandoc_ready = dir.path().join("pandoc.pid");
+    let pandoc_out = dir.path().join("note.docx");
+    let mut main_pandoc = Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .arg(&md_in)
+        .arg("-o")
+        .arg(&pandoc_out)
+        .env("PATH", dir.path())
+        .env("MDSPDF_TEST_PANDOC_VERSION", "3.10")
+        .env("MDSPDF_TEST_PANDOC_READY", &pandoc_ready)
+        .env("MDSPDF_TEST_PANDOC_SLEEP_MS", "30000")
+        .spawn()
+        .unwrap();
+    let pandoc_pid = wait_for_pid_file(&pandoc_ready);
+    main_pandoc.kill().unwrap();
+    let _ = main_pandoc.wait();
+    assert_pid_stopped(&pandoc_pid, std::time::Duration::from_secs(2));
+    assert!(!pandoc_out.exists());
+}
+
+#[test]
+fn unicode_nfd_and_case_insensitive_cli_paths_work_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let nfd_in = dir.path().join("cafe\u{0301} 中文 报告.pdf");
+    pdf(&nfd_in, 1, false);
+    let nfc_out = dir.path().join("caf\u{00e9} 输出.md");
+    report(&[nfd_in.as_os_str(), "-o".as_ref(), nfc_out.as_os_str()], 0);
+    assert!(
+        fs::read_to_string(&nfc_out)
+            .unwrap()
+            .contains("source page 1")
+    );
+
+    let lower = dir.path().join("case_check.pdf");
+    pdf(&lower, 1, false);
+    let upper = dir.path().join("CASE_CHECK.pdf");
+    if upper.try_exists().unwrap() {
+        assert_eq!(
+            report(
+                &[
+                    "optimize".as_ref(),
+                    lower.as_os_str(),
+                    "--force".as_ref(),
+                    "-o".as_ref(),
+                    upper.as_os_str(),
+                ],
+                2
+            )["error"]["code"],
+            "invalid_arguments"
+        );
+    }
 }

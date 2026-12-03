@@ -99,7 +99,7 @@ unsafe extern "C" fn read_file_block(
     let reader = unsafe { &mut *param.cast::<FileReader>() };
     // SAFETY: PDFium 保证 buf 至少可写 len 字节。
     let target = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-    i32::from(reader.read_at(pos, target))
+    c_int::from(reader.read_at(pos, target))
 }
 
 enum DocumentBacking<'a> {

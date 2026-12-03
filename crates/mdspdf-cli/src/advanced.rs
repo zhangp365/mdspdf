@@ -3,7 +3,7 @@ use crate::{
     cli::{Args, ExplicitCommand},
     worker::Request,
 };
-use mdspdf_core::{Budget, ErrorCode, Failure, TimeoutSeconds, console};
+use mdspdf_core::{Budget, ErrorCode, Failure, TimeoutSeconds, console, versions};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PANDOC_HELP: &str = "mdspdf pandoc [本地输入] [-f FORMAT] [-t FORMAT] [-o FILE]\n支持 --defaults FILE、--reference-doc FILE、--template FILE、--resource-path PATH、\n--standalone/-s、--toc、--number-sections、--metadata/-M、--variable/-V、\n--wrap、--columns、--highlight-style、--print-default-data-file=reference.docx。\n支持 stdin/stdout，保留系统 Pandoc 标准流与正常退出码。\n格式：gfm、markdown、commonmark、plain、docx、html、html5（含内置方言扩展）。\n配置键：input-files、output-file、from/to、reader/writer、reference-doc、template、\nresource-path、standalone、toc/table-of-contents、number-sections、metadata、variables、wrap、columns、highlight-style。\ndefaults 中 ${.} 指向配置文件目录；不支持嵌套配置、过滤器、自定义读写器和 PDF 输出。\nPandoc 3.10+ 安装：https://pandoc.org/installing.html\nWindows: winget install --source winget --exact --id JohnMacFarlane.Pandoc\n安装后运行 pandoc --version，再重试原命令。\n";
+const PANDOC_HELP: &str = "mdspdf pandoc [本地输入] [-f FORMAT] [-t FORMAT] [-o FILE]\n支持 --defaults FILE、--reference-doc FILE、--template FILE、--resource-path PATH、\n--standalone/-s、--toc、--number-sections、--metadata/-M、--variable/-V、\n--wrap、--columns、--highlight-style、--print-default-data-file=reference.docx。\n支持 stdin/stdout，保留系统 Pandoc 标准流与正常退出码。\n格式：gfm、markdown、commonmark、plain、docx、html、html5（含内置方言扩展）。\n配置键：input-files、output-file、from/to、reader/writer、reference-doc、template、\nresource-path、standalone、toc/table-of-contents、number-sections、metadata、variables、wrap、columns、highlight-style。\ndefaults 中 ${.} 指向配置文件目录；不支持嵌套配置、过滤器、自定义读写器和 PDF 输出。\n";
 
 const QPDF_HELP: &str = "mdspdf qpdf [--show-npages | --check | --show-pages | --show-encryption | --check-linearization | --is-encrypted | --requires-password | --show-object=N[,G]] in.pdf\n支持 --with-images（与 --show-pages 配合）。仅提供检查；写入请用 mdspdf 自有命令。保留 qpdf 标准流与正常退出码。\n";
 
@@ -87,12 +87,16 @@ fn unsupported(message: impl Into<String>) -> Failure {
 }
 
 pub fn print_help(command: ExplicitCommand) {
-    let text = if command == ExplicitCommand::Pandoc {
-        PANDOC_HELP
+    if command == ExplicitCommand::Pandoc {
+        let _ = console::write_stdout_text(&format!(
+            "{PANDOC_HELP}Pandoc {}+ 安装：{}\n{}\n安装后运行 pandoc --version，再重试原命令。\n",
+            versions::PANDOC_MIN_VERSION,
+            versions::PANDOC_INSTALL_URL,
+            versions::PANDOC_PLATFORM_INSTALL
+        ));
     } else {
-        QPDF_HELP
-    };
-    let _ = console::write_stdout_text(text);
+        let _ = console::write_stdout_text(QPDF_HELP);
+    }
 }
 
 pub fn execute(

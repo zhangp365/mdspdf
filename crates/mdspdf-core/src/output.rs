@@ -1,9 +1,10 @@
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
-#[cfg(target_os = "linux")]
-use std::{ffi::CString, os::unix::ffi::OsStrExt};
+#[cfg(unix)]
+use std::{
+    ffi::CString,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -212,6 +213,12 @@ impl DirectoryOutput {
     }
 }
 
+#[cfg(unix)]
+fn c_path(path: &Path) -> Result<CString, OutputError> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| OutputError::InvalidDestination("路径包含非法 NUL"))
+}
+
 #[cfg(windows)]
 fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), OutputError> {
     fs::rename(source, target)?;
@@ -220,10 +227,8 @@ fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), Output
 
 #[cfg(target_os = "linux")]
 fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), OutputError> {
-    let source = CString::new(source.as_os_str().as_bytes())
-        .map_err(|_| OutputError::InvalidDestination("路径包含非法 NUL"))?;
-    let target = CString::new(target.as_os_str().as_bytes())
-        .map_err(|_| OutputError::InvalidDestination("路径包含非法 NUL"))?;
+    let source = c_path(source)?;
+    let target = c_path(target)?;
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
@@ -239,5 +244,87 @@ fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), Output
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("DirectoryOutput::commit 仅支持 Windows 与 Linux");
+#[cfg(target_os = "macos")]
+fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), OutputError> {
+    let source = c_path(source)?;
+    let target = c_path(target)?;
+    let result = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+compile_error!("DirectoryOutput::commit 仅支持 Windows、Linux 与 macOS");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_commit_rejects_concurrently_created_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("parts");
+        let staged = DirectoryOutput::prepare(&target).unwrap();
+        fs::write(staged.path().join("part-1.pdf"), b"new").unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.txt"), b"original").unwrap();
+        assert!(staged.commit().is_err());
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn case_variant_and_unicode_nfc_nfd_paths_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let lower = dir.path().join("sample.pdf");
+        fs::write(&lower, b"input").unwrap();
+        let upper = dir.path().join("SAMPLE.pdf");
+        if upper.try_exists().unwrap() {
+            assert!(matches!(
+                Output::prepare_with_force(&upper, std::slice::from_ref(&lower), true),
+                Err(OutputError::SameAsInput)
+            ));
+        }
+
+        let nfc = dir.path().join("caf\u{00e9}_中文.pdf");
+        let nfd = dir.path().join("cafe\u{0301}_中文.pdf");
+        fs::write(&nfc, b"nfc").unwrap();
+        if nfd.try_exists().unwrap() {
+            assert!(matches!(
+                Output::prepare_with_force(&nfd, std::slice::from_ref(&nfc), true),
+                Err(OutputError::SameAsInput)
+            ));
+        } else {
+            let staged = Output::prepare(&nfd, std::slice::from_ref(&nfc)).unwrap();
+            fs::write(staged.path(), b"nfd").unwrap();
+            let committed = staged.commit().unwrap();
+            assert_eq!(fs::read(committed).unwrap(), b"nfd");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_resolves_canonical_same_file_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let input = real.join("doc.pdf");
+        fs::write(&input, b"pdf").unwrap();
+        let via_link = link.join("doc.pdf");
+        assert!(matches!(
+            Output::prepare_with_force(&via_link, std::slice::from_ref(&input), true),
+            Err(OutputError::SameAsInput)
+        ));
+    }
+}

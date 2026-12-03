@@ -157,10 +157,8 @@ fn timeout_terminates_worker_and_descendant() {
                 .unwrap();
             assert!(!String::from_utf8_lossy(&result.stdout).contains(&format!("\"{pid}\"")));
         }
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
-            // 被容器 PID 1 尚未回收的 zombie 已停止执行，同样视为终止。
-            // SIGKILL 的投递与派生进程完成退出存在短暂调度间隔。
             let limit = std::time::Instant::now() + Duration::from_secs(1);
             while let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
                 if stat.split(") ").nth(1).unwrap().starts_with('Z') {
@@ -169,6 +167,25 @@ fn timeout_terminates_worker_and_descendant() {
                 assert!(
                     std::time::Instant::now() < limit,
                     "派生进程 {pid} 仍在运行：{stat}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let limit = std::time::Instant::now() + Duration::from_secs(1);
+            loop {
+                let output = Command::new("ps")
+                    .args(["-o", "state=", "-p", pid])
+                    .output()
+                    .unwrap();
+                let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if !output.status.success() || state.is_empty() || state.starts_with('Z') {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < limit,
+                    "派生进程 {pid} 仍在运行：{state}"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }

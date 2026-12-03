@@ -1,4 +1,4 @@
-use std::ffi::{c_int, c_uchar, c_uint, c_ulong, c_void};
+use std::ffi::{c_char, c_int, c_uchar, c_uint, c_ulong, c_void};
 
 pub const FPDF_ERR_FORMAT: c_ulong = 3;
 pub const FPDF_ERR_PASSWORD: c_ulong = 4;
@@ -61,11 +61,11 @@ unsafe extern "C" {
     pub fn FPDF_LoadMemDocument64(
         data: *const c_void,
         length: usize,
-        password: *const i8,
+        password: *const c_char,
     ) -> *mut c_void;
     pub fn FPDF_LoadCustomDocument(
         file_access: *mut FpdfFileAccess,
-        password: *const i8,
+        password: *const c_char,
     ) -> *mut c_void;
     pub fn FPDF_GetLastError() -> c_ulong;
     pub fn FPDF_GetPageCount(document: *mut c_void) -> c_int;
@@ -134,18 +134,18 @@ unsafe extern "C" {
     pub fn FPDFText_GetFillColor(
         text: *mut c_void,
         index: c_int,
-        red: *mut u32,
-        green: *mut u32,
-        blue: *mut u32,
-        alpha: *mut u32,
+        red: *mut c_uint,
+        green: *mut c_uint,
+        blue: *mut c_uint,
+        alpha: *mut c_uint,
     ) -> c_int;
     pub fn FPDFText_GetStrokeColor(
         text: *mut c_void,
         index: c_int,
-        red: *mut u32,
-        green: *mut u32,
-        blue: *mut u32,
-        alpha: *mut u32,
+        red: *mut c_uint,
+        green: *mut c_uint,
+        blue: *mut c_uint,
+        alpha: *mut c_uint,
     ) -> c_int;
     pub fn FPDFTextObj_GetTextRenderMode(text_object: *mut c_void) -> c_int;
 

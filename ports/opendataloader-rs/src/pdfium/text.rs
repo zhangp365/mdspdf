@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    ffi::{c_int, c_ulong, c_void},
+    ffi::{c_int, c_uint, c_ulong, c_void},
 };
 
 #[derive(Clone)]
@@ -493,14 +493,13 @@ fn read_rgba(
     getter: unsafe extern "C" fn(
         *mut c_void,
         c_int,
-        *mut u32,
-        *mut u32,
-        *mut u32,
-        *mut u32,
+        *mut c_uint,
+        *mut c_uint,
+        *mut c_uint,
+        *mut c_uint,
     ) -> c_int,
 ) -> Option<Rgba> {
     let (mut r, mut g, mut b, mut a) = (0_u32, 0_u32, 0_u32, 0_u32);
-    // SAFETY: handle 在会话锁内有效，颜色指针独立合法。
     let ok = unsafe { getter(handle, index, &mut r, &mut g, &mut b, &mut a) };
     (ok != 0).then(|| Rgba::from_u32_clamped(r, g, b, a))
 }

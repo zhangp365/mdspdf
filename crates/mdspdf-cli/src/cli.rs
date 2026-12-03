@@ -2,7 +2,7 @@ use clap::{
     CommandFactory, FromArgMatches, Parser,
     error::{ContextKind, ContextValue},
 };
-use mdspdf_core::{ErrorCode, Failure, Format, Operation, console};
+use mdspdf_core::{ErrorCode, Failure, Format, Operation, console, versions};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -38,9 +38,6 @@ PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N�
 
 转换：PDF → GFM / Markdown / HTML / TXT / DOCX；MD、DOCX、HTML 之间转换及纯文本导出。
 需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。
-Windows 安装：winget install --source winget --exact --id JohnMacFarlane.Pandoc
-Linux：安装兼容的发行版包或官方包。安装后运行 pandoc --version，再重试原命令。
-https://pandoc.org/installing.html
 "#;
 
 const AVAILABLE_COMMANDS: &str = "info、validate（check）、convert、merge、extract-pages（select）、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、licenses（license）、qpdf、pandoc";
@@ -171,7 +168,11 @@ pub fn print_help(command: Option<Operation>) {
     if !usage.is_empty() {
         let _ = console::write_stdout_text(&format!("{usage}\n\n"));
     }
-    let _ = console::write_stdout_text(HELP);
+    let _ = console::write_stdout_text(&format!(
+        "{HELP}{}。安装后运行 pandoc --version，再重试原命令。\n{}\n",
+        versions::PANDOC_PLATFORM_INSTALL,
+        versions::PANDOC_INSTALL_URL
+    ));
 }
 
 #[derive(Parser, Debug)]

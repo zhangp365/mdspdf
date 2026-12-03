@@ -124,29 +124,194 @@ pub fn run_inherited(
     platform::execute(program.as_os_str(), args, None, deadline, None)
 }
 
+#[cfg(target_os = "macos")]
+pub use platform::{register_guard_exe, watch_parent_exit, watch_parent_exit_with};
+
 #[cfg(unix)]
 mod platform {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use std::path::PathBuf;
+    #[cfg(target_os = "macos")]
+    use std::sync::OnceLock;
     use std::{
         mem::zeroed,
         os::unix::process::{CommandExt, ExitStatusExt},
         process::{Child, Command, Stdio},
     };
 
-    struct ProcessGroup {
-        child: Child,
-        reaped: bool,
+    #[cfg(target_os = "macos")]
+    static GUARD_EXE: OnceLock<PathBuf> = OnceLock::new();
+
+    #[cfg(target_os = "macos")]
+    pub fn register_guard_exe(path: PathBuf) {
+        let _ = GUARD_EXE.set(path);
     }
 
-    impl ProcessGroup {
-        fn new(child: Child) -> Self {
-            Self {
-                child,
-                reaped: false,
+    #[cfg(target_os = "macos")]
+    fn open_proc_exit_kqueue(pid: u32) -> io::Result<Option<libc::c_int>> {
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe {
+            libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+        let change = libc::kevent {
+            ident: pid as libc::uintptr_t,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let rc = unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::close(kq);
+            }
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+        Ok(Some(kq))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn watch_parent_exit(parent_pid: u32) -> io::Result<()> {
+        watch_parent_exit_with(parent_pid, || unsafe {
+            if libc::getpgrp() == libc::getpid() {
+                libc::kill(0, libc::SIGKILL);
+            }
+            libc::_exit(130);
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn watch_parent_exit_with<F>(parent_pid: u32, on_exit: F) -> io::Result<()>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let Some(kq) = open_proc_exit_kqueue(parent_pid)? else {
+            on_exit();
+            return Ok(());
+        };
+        if unsafe { libc::getppid() } != parent_pid as libc::pid_t {
+            unsafe {
+                libc::close(kq);
+            }
+            on_exit();
+            return Ok(());
+        }
+        thread::Builder::new()
+            .name("parent-watch".into())
+            .spawn(move || wait_kqueue_exit(kq, on_exit))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_kqueue_exit<F: FnOnce()>(kq: libc::c_int, on_exit: F) {
+        let mut event: libc::kevent = unsafe { zeroed() };
+        loop {
+            let n =
+                unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null()) };
+            if n > 0 {
+                break;
+            }
+            if n < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break;
+            }
+        }
+        unsafe {
+            libc::close(kq);
+        }
+        on_exit();
+    }
+
+    #[cfg(target_os = "macos")]
+    struct ChildExitWatch {
+        kq: Option<libc::c_int>,
+        exited: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl ChildExitWatch {
+        fn new(pid: u32) -> io::Result<Self> {
+            match open_proc_exit_kqueue(pid)? {
+                Some(kq) => Ok(Self {
+                    kq: Some(kq),
+                    exited: false,
+                }),
+                None => Ok(Self {
+                    kq: None,
+                    exited: true,
+                }),
             }
         }
 
-        fn has_exited(&self) -> io::Result<bool> {
+        fn poll_exited(&mut self) -> io::Result<bool> {
+            if self.exited {
+                return Ok(true);
+            }
+            let Some(kq) = self.kq else {
+                self.exited = true;
+                return Ok(true);
+            };
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            let mut event: libc::kevent = unsafe { zeroed() };
+            let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, &timeout) };
+            if n > 0 {
+                self.exited = true;
+                return Ok(true);
+            }
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EINTR) {
+                    return Ok(false);
+                }
+                return Err(err);
+            }
+            Ok(false)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for ChildExitWatch {
+        fn drop(&mut self) {
+            if let Some(kq) = self.kq.take() {
+                unsafe {
+                    libc::close(kq);
+                }
+            }
+        }
+    }
+
+    pub(super) struct ProcessGroup {
+        child: Child,
+        reaped: bool,
+        #[cfg(target_os = "macos")]
+        watch: ChildExitWatch,
+    }
+
+    impl ProcessGroup {
+        pub(super) fn new(child: Child) -> io::Result<Self> {
+            #[cfg(target_os = "macos")]
+            let watch = ChildExitWatch::new(child.id())?;
+            Ok(Self {
+                child,
+                reaped: false,
+                #[cfg(target_os = "macos")]
+                watch,
+            })
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) fn has_exited(&mut self) -> io::Result<bool> {
             let mut info: libc::siginfo_t = unsafe { zeroed() };
             let rc = unsafe {
                 libc::waitid(
@@ -162,7 +327,12 @@ mod platform {
             Ok(unsafe { info.si_pid() } != 0)
         }
 
-        fn kill_and_reap(&mut self) -> io::Result<i32> {
+        #[cfg(target_os = "macos")]
+        pub(super) fn has_exited(&mut self) -> io::Result<bool> {
+            self.watch.poll_exited()
+        }
+
+        pub(super) fn kill_and_reap(&mut self) -> io::Result<i32> {
             unsafe {
                 libc::kill(-(self.child.id() as i32), libc::SIGKILL);
             }
@@ -183,23 +353,10 @@ mod platform {
         }
     }
 
-    pub fn execute(
-        program: &OsStr,
-        args: &[OsString],
-        pipe: Option<PipeWriter>,
-        deadline: Budget,
-        limit_flag: Option<&AtomicBool>,
-    ) -> Result<i32, ProcessError> {
+    #[cfg(target_os = "linux")]
+    fn build_command(program: &OsStr, args: &[OsString]) -> Command {
         let mut command = Command::new(program);
         command.args(args).process_group(0);
-        if let Some(writer) = pipe {
-            let err_writer = writer.try_clone()?;
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::from(writer))
-                .stderr(Stdio::from(err_writer));
-        }
-        // pre_exec 中只调用异步信号安全的 libc 接口。
         let parent = unsafe { libc::getpid() };
         unsafe {
             command.pre_exec(move || {
@@ -212,7 +369,56 @@ mod platform {
                 Ok(())
             });
         }
-        let mut group = ProcessGroup::new(command.spawn()?);
+        command
+    }
+
+    #[cfg(target_os = "macos")]
+    fn build_command(program: &OsStr, args: &[OsString]) -> Command {
+        let parent = std::process::id().to_string();
+        let mut command = if args.first().is_some_and(|a| a == "__worker") {
+            let mut cmd = Command::new(program);
+            cmd.arg("__worker")
+                .arg("--parent")
+                .arg(&parent)
+                .args(&args[1..]);
+            cmd
+        } else if let Some(guard) = GUARD_EXE
+            .get()
+            .filter(|_| args.first().is_none_or(|a| a != "__guard"))
+        {
+            let mut cmd = Command::new(guard);
+            cmd.arg("__guard")
+                .arg("--parent")
+                .arg(&parent)
+                .arg("--")
+                .arg(program)
+                .args(args);
+            cmd
+        } else {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        };
+        command.process_group(0);
+        command
+    }
+
+    pub fn execute(
+        program: &OsStr,
+        args: &[OsString],
+        pipe: Option<PipeWriter>,
+        deadline: Budget,
+        limit_flag: Option<&AtomicBool>,
+    ) -> Result<i32, ProcessError> {
+        let mut command = build_command(program, args);
+        if let Some(writer) = pipe {
+            let err_writer = writer.try_clone()?;
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::from(err_writer));
+        }
+        let mut group = ProcessGroup::new(command.spawn()?)?;
         loop {
             deadline.check()?;
             if group.has_exited()? {
@@ -562,5 +768,36 @@ mod platform {
             return Err(err.into());
         }
         wait_for_exit(&job, &process, deadline, limit_flag)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    #[test]
+    fn process_group_detects_exit_without_reaping_until_kill_and_reap() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "exit 42"]).process_group(0);
+        let mut group = platform::ProcessGroup::new(cmd.spawn().unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group.has_exited().unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(group.kill_and_reap().unwrap(), 42);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn watch_parent_exit_triggers_immediately_when_parent_mismatches() {
+        let (tx, rx) = mpsc::channel();
+        watch_parent_exit_with(u32::MAX - 1, move || {
+            let _ = tx.send(true);
+        })
+        .unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 }

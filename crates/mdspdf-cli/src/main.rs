@@ -6,6 +6,8 @@ mod worker;
 
 use cli::ExplicitCommand;
 use mdspdf_core::{ErrorCode, Failure, Operation, console, versions};
+#[cfg(target_os = "macos")]
+use std::os::unix::process::ExitStatusExt;
 use std::{
     ffi::OsString,
     io::{self, Write},
@@ -21,6 +23,14 @@ fn main() -> ExitCode {
     }
     if raw.get(1).is_some_and(|s| s == "__worker") {
         return run_worker(&raw);
+    }
+    #[cfg(target_os = "macos")]
+    if raw.get(1).is_some_and(|s| s == "__guard") {
+        return run_guard(&raw);
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        mdspdf_core::register_guard_exe(exe);
     }
     if let Err(error) = mdspdf_core::cancel::install() {
         let _ = console::write_stderr_text(&format!("无法注册取消处理：{error}\n"));
@@ -67,9 +77,13 @@ fn maybe_pandoc_version_hook(raw: &[OsString]) -> Option<ExitCode> {
         && Path::new(&raw[0])
             .file_stem()
             .is_some_and(|s| s == "pandoc")
-        && let Ok(ms) = std::env::var("MDSPDF_TEST_PANDOC_SLEEP_MS")
     {
-        std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));
+        if let Some(ready) = std::env::var_os("MDSPDF_TEST_PANDOC_READY") {
+            let _ = std::fs::write(ready, std::process::id().to_string());
+        }
+        if let Ok(ms) = std::env::var("MDSPDF_TEST_PANDOC_SLEEP_MS") {
+            std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));
+        }
     }
     if raw.get(1).is_some_and(|s| s == "--version")
         && let Some(version) = std::env::var_os("MDSPDF_TEST_PANDOC_VERSION")
@@ -84,12 +98,32 @@ fn maybe_pandoc_version_hook(raw: &[OsString]) -> Option<ExitCode> {
 }
 
 fn run_worker(raw: &[OsString]) -> ExitCode {
-    let Some(request) = raw.get(2) else {
+    let mut index = 2;
+    if raw.get(index).is_some_and(|s| s == "--parent") {
+        let Some(pid) = raw
+            .get(index + 1)
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            let _ = console::write_stderr_text("invalid_arguments: 无效的父进程 PID\n");
+            return ExitCode::from(2);
+        };
+        #[cfg(target_os = "macos")]
+        if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
+            let _ = console::write_stderr_text(&format!("无法监听父进程退出：{error}\n"));
+            return ExitCode::from(1);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = pid;
+        index += 2;
+    }
+    let Some(request) = raw.get(index) else {
         let _ = console::write_stderr_text("invalid_arguments: 缺少工作请求路径\n");
         return ExitCode::from(2);
     };
+    let response = raw.get(index + 1);
     let outcome = std::panic::catch_unwind(|| {
-        if let Some(response) = raw.get(3) {
+        if let Some(response) = response {
             worker::respond(Path::new(request), Path::new(response))
         } else {
             worker::execute(Path::new(request))
@@ -103,6 +137,41 @@ fn run_worker(raw: &[OsString]) -> ExitCode {
         }
         Err(_) => 1,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn run_guard(raw: &[OsString]) -> ExitCode {
+    let Some(pid) = raw
+        .get(2)
+        .filter(|s| *s == "--parent")
+        .and_then(|_| raw.get(3))
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.parse::<u32>().ok())
+    else {
+        let _ = console::write_stderr_text("invalid_arguments: 守护模式缺少有效 --parent\n");
+        return ExitCode::from(2);
+    };
+    if raw.get(4).is_none_or(|s| s != "--") || raw.len() < 6 {
+        let _ = console::write_stderr_text("invalid_arguments: 守护模式缺少目标命令\n");
+        return ExitCode::from(2);
+    }
+    if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
+        let _ = console::write_stderr_text(&format!("无法监听父进程退出：{error}\n"));
+        return ExitCode::from(1);
+    }
+    match std::process::Command::new(&raw[5]).args(&raw[6..]).status() {
+        Ok(status) => {
+            let code = status
+                .code()
+                .or_else(|| status.signal().map(|s| 128 + s))
+                .unwrap_or(1);
+            ExitCode::from(code.clamp(0, 255) as u8)
+        }
+        Err(error) => {
+            let _ = console::write_stderr_text(&format!("启动受监管子进程失败：{error}\n"));
+            ExitCode::from(127)
+        }
+    }
 }
 
 fn dispatch(
