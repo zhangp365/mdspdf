@@ -35,6 +35,8 @@ M1 功能验收由 `crates/mdspdf-cli/tests/m1.rs` 和 `xtask/m1_acceptance.py` 
 
 2026-12-02 针对全命令清单执行三 Agent 独立盲测（22 项任务 × 3 宿主），完整分项结果及修订补记见[全命令盲测报告](../docs/test/全命令-Agent盲测.md)；本轮仅本地复验所需的脚本、提示词与证据包存放在由 `.gitignore` 忽略的 `local-tests/` 目录，不进入版本库。
 
+2026-12-03 针对修订后的全部 20 项命令/入口重新执行 22×3 个独立试次与 3 次原会话恢复：常规首条 **48/63（76.2%）**，最多一次帮助内及最终功能验证 **63/63**，依赖缺失与恢复 **3/3**。另有 4 个试次存在流程偏离，同时要求全流程合规时首条为 **47/63**、帮助内交付 **59/63**。全部分项、与前轮共同任务对比及证据入口见[全命令复测报告](../docs/test/全命令-Agent盲测-复测.md)，本地机器记录与完整 ZIP 保存在 `local-tests/full-agent-blind/`；历史结果不覆盖。
+
 `xtask/m1_agent_blind.py` 负责准备隔离输入、启动真实 Agent、评分和证据归档，`xtask/agent_audit.rs` 只作为测试用透明记录器。原始会话、逐次命令与文件快照保存在 Git 忽略的 `target/m1-agent-blind/`，不将它们替代为预设命令回放。凭据与私有运行配置须保存在仓库外。
 
 ## M0 公开 PDF 基线
@@ -70,7 +72,7 @@ M1 功能验收由 `crates/mdspdf-cli/tests/m1.rs` 和 `xtask/m1_acceptance.py` 
 
 ## 下载和采集
 
-在仓库根目录执行。先按[项目 README](../README.md#构建)构建 release 版本，然后下载固定样本。脚本使用 Python 3.10+ 标准库，首次下载约 36 MB。DocX-Bench 只下载选中 ZIP 条目的字节范围，并校验解压后的文件。PDF 和参考文件使用同一个样本编号和名称，可按扩展名区分。再次执行时会校验并复用已下载的文件。
+在仓库根目录执行。先按[项目 README](../README_ZH.md#从源码构建)构建 release 版本，然后下载固定样本。脚本使用 Python 3.10+ 标准库，首次下载约 36 MB。DocX-Bench 只下载选中 ZIP 条目的字节范围，并校验解压后的文件。PDF 和参考文件使用同一个样本编号和名称，可按扩展名区分。再次执行时会校验并复用已下载的文件。
 
 ```text
 python xtask/fetch_baseline.py
