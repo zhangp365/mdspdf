@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "version": "0.9.0",
+  "target": "x86_64-pc-windows-msvc",
+  "git_commit": "c2348db687d3",
+  "rustc_version": "rustc 1.96.1 (31fca3adb 2026-06-26)",
+  "engines_lock_sha256": "7b19ad478d8b4a917dded5240e7c329a350d465d9f878d373b11dda30bb57e43",
+  "binary_name": "mdspdf.exe",
+  "binary_bytes": 12156928,
+  "binary_sha256": "9cd70b61a25c95cb2d8bbfe957aced4f471ca4c8f3e518523e031a98fa5ba33a",
+  "archive": "mdspdf-0.9.0-x86_64-pc-windows-msvc.zip",
+  "archive_bytes": 5405053,
+  "archive_sha256": "99df6150328d5448f7a510c8fb370400cc6ea9c427c88a1838e0730fd69b3049",
+  "baseline": {
+    "crt": "MT_StaticRelease",
+    "minimum_msvc": "14.44"
+  }
+}

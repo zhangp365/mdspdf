@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "target": "x86_64-pc-windows-msvc",
+  "codepages": [
+    {
+      "codepage": 936,
+      "pipe": {
+        "codepage": 936,
+        "mode": "pipe_utf8",
+        "cases": [
+          {
+            "case": "help",
+            "passed": true
+          },
+          {
+            "case": "version",
+            "passed": true
+          },
+          {
+            "case": "info",
+            "passed": true
+          },
+          {
+            "case": "info_json",
+            "passed": true
+          }
+        ],
+        "passed": true
+      },
+      "real_console": {
+        "requested_codepage": 936,
+        "actual_output_codepage": 936,
+        "info_exit": 0,
+        "version_exit": 0,
+        "error_exit": 2,
+        "expected_chinese_found": [
+          "需 OCR 页面",
+          "标题：",
+          "按需使用系统版本",
+          "未知子命令"
+        ],
+        "missing": [],
+        "has_replacement_char": false,
+        "passed": true
+      },
+      "passed": true
+    },
+    {
+      "codepage": 65001,
+      "pipe": {
+        "codepage": 65001,
+        "mode": "pipe_utf8",
+        "cases": [
+          {
+            "case": "help",
+            "passed": true
+          },
+          {
+            "case": "version",
+            "passed": true
+          },
+          {
+            "case": "info",
+            "passed": true
+          },
+          {
+            "case": "info_json",
+            "passed": true
+          }
+        ],
+        "passed": true
+      },
+      "real_console": {
+        "requested_codepage": 65001,
+        "actual_output_codepage": 65001,
+        "info_exit": 0,
+        "version_exit": 0,
+        "error_exit": 2,
+        "expected_chinese_found": [
+          "需 OCR 页面",
+          "标题：",
+          "按需使用系统版本",
+          "未知子命令"
+        ],
+        "missing": [],
+        "has_replacement_char": false,
+        "passed": true
+      },
+      "passed": true
+    }
+  ],
+  "passed": true
+}

@@ -1,0 +1,12 @@
+{
+  "target": "x86_64-pc-windows-msvc",
+  "concurrency": 16,
+  "rounds": 3,
+  "total_tasks": 48,
+  "cancel_checked": true,
+  "hard_kill_descendants_verified": 2,
+  "disk_full_checked": false,
+  "elapsed_seconds": 3.59,
+  "peak_child_rss_mb": 7.66,
+  "passed": true
+}

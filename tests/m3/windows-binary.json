@@ -1,0 +1,18 @@
+{
+  "binary": "D:\\rust\\mdspdf\\target\\release\\mdspdf.exe",
+  "bytes": 12156928,
+  "target": "x86_64-pc-windows-msvc",
+  "dependencies": [
+    "kernel32.dll",
+    "bcryptprimitives.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "ntdll.dll",
+    "ADVAPI32.dll",
+    "GDI32.dll",
+    "USER32.dll",
+    "KERNEL32.dll",
+    "USERENV.dll"
+  ],
+  "crt": "MT_StaticRelease",
+  "passed": true
+}
