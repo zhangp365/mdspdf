@@ -623,6 +623,9 @@ pub struct PageStats {
     pub invalid_char_ratio: f32,
     pub image_coverage_ratio: f32,
     pub max_image_coverage_ratio: f32,
+    pub vector_glyph_candidates: usize,
+    pub has_vector_outlined_text: bool,
+    pub has_ocr_text_layer: bool,
     pub has_encoding_issues: bool,
     pub needs_ocr: bool,
 }

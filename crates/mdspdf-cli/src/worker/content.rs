@@ -29,6 +29,7 @@ pub(super) fn run_info(
                     .map(|p| p.page)
                     .collect::<Vec<_>>()
             );
+            emit_page_quality_warnings(&pages, warnings);
         }
         Err(e) => {
             report["pages_needing_ocr"] = Value::Null;
@@ -37,6 +38,33 @@ pub(super) fn run_info(
     }
     record_extractor_engines(report);
     Ok(())
+}
+
+fn emit_page_quality_warnings(pages: &[mdspdf_core::ExtractedPage], warnings: &mut Vec<Value>) {
+    let ocr_layer_pages: Vec<u32> = pages
+        .iter()
+        .filter(|p| p.has_ocr_text_layer && !p.needs_ocr)
+        .map(|p| p.page)
+        .collect();
+    if !ocr_layer_pages.is_empty() {
+        warnings.push(json!({
+            "code": "ocr_text_layer",
+            "pages": ocr_layer_pages,
+            "message": "页面文本来自内嵌隐形 OCR 层，质量取决于原文档 OCR 精度"
+        }));
+    }
+    let outlined_pages: Vec<u32> = pages
+        .iter()
+        .filter(|p| p.has_vector_outlined_text)
+        .map(|p| p.page)
+        .collect();
+    if !outlined_pages.is_empty() {
+        warnings.push(json!({
+            "code": "vector_outlined_text",
+            "pages": outlined_pages,
+            "message": "页面含大量矢量转曲字形路径且缺少可提取文字层，建议 OCR 处理"
+        }));
+    }
 }
 
 pub(super) fn run_convert(
@@ -191,5 +219,6 @@ fn readable_pages(
         report["status"] = json!("partial");
         warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
     }
+    emit_page_quality_warnings(&extracted, warnings);
     Ok(extracted.into_iter().filter(|p| !p.needs_ocr).collect())
 }

@@ -319,7 +319,7 @@ pub fn process_headings_with_stats(
             .map(|i| (&candidates[i].paragraph, candidates[i].is_heading));
         let next = (idx + 1 < candidates.len()).then(|| &candidates[idx + 1].paragraph);
         let para = &candidates[idx].paragraph;
-        if is_caption_like_paragraph(para) {
+        if is_caption_like_paragraph(para) || is_long_cjk_narrative_sentence(para) {
             continue;
         }
         let mut prob = heading_probability(para, prev, next);
@@ -379,6 +379,19 @@ fn collect_candidates(contents: &[LayoutNode]) -> Vec<HeadingCandidate> {
 fn is_caption_like_paragraph(para: &Paragraph) -> bool {
     caption::caption_content_probability(para, false) > 0.0
         || caption::caption_content_probability(para, true) > 0.0
+}
+
+fn is_long_cjk_narrative_sentence(para: &Paragraph) -> bool {
+    let text = para.text();
+    let trimmed = text.trim();
+    if !trimmed.ends_with(['。', '！', '？', '；']) {
+        return false;
+    }
+    let cjk_count = trimmed
+        .chars()
+        .filter(|&c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF))
+        .count();
+    cjk_count >= 32 && trimmed.contains(['，', '、'])
 }
 
 fn should_add_numbered_heading_bonus(para: &Paragraph) -> bool {

@@ -365,6 +365,15 @@ fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<Layou
         }
         return;
     }
+    if table.cells.iter().all(|c| {
+        c.text().trim().is_empty()
+            && !c
+                .contents
+                .iter()
+                .any(|n| matches!(n, LayoutNode::Image(_) | LayoutNode::Table(_)))
+    }) {
+        return;
+    }
     out.push(LayoutNode::Table(table));
 }
 
@@ -563,6 +572,8 @@ fn normalize_undersegmented_coarse_rows(
     for r in 0..table.row_count() {
         let split = if is_splittable_coarse_row(&table, r) {
             detect_coarse_row_sub_bands(&table, r, &orig_buckets, config)
+        } else if is_splittable_wide_coarse_row(&table, r) {
+            detect_wide_coarse_row_sub_bands(&table, r, &orig_buckets, config)
         } else {
             None
         };
@@ -595,6 +606,359 @@ fn is_splittable_coarse_row(table: &Table, row_idx: usize) -> bool {
             .get(cid.index())
             .is_some_and(|c| c.row == row_idx && c.row_span == 1 && c.col_span == 1)
     })
+}
+
+fn is_splittable_wide_coarse_row(table: &Table, row_idx: usize) -> bool {
+    let Some(row) = table.rows.get(row_idx) else {
+        return false;
+    };
+    if table.x_coords.len() != table.col_count() + 1
+        || table.col_count() < MIN_UNDERSEGMENTED_COLUMNS
+    {
+        return false;
+    }
+    let mut has_wide = false;
+    for &cid in &row.cell_ids {
+        let Some(c) = table.cells.get(cid.index()) else {
+            return false;
+        };
+        if c.row != row_idx || c.row_span != 1 {
+            return false;
+        }
+        if c.col_span >= 2 {
+            has_wide = true;
+        }
+    }
+    has_wide
+}
+
+fn detect_wide_coarse_row_sub_bands(
+    table: &Table,
+    row_idx: usize,
+    orig_buckets: &[Vec<TableInputItem>],
+    config: &LayoutConfig,
+) -> Option<Vec<CoarseSubBand>> {
+    let col_count = table.col_count();
+    let row = table.rows.get(row_idx)?;
+    let mut col_spans: Vec<Vec<StyledSpan>> = vec![Vec::new(); col_count];
+    let mut col_non_text: Vec<Vec<TableInputItem>> = vec![Vec::new(); col_count];
+    let mut visited_cells = Vec::new();
+
+    for &cid in &row.cell_ids {
+        if visited_cells.contains(&cid) {
+            continue;
+        }
+        visited_cells.push(cid);
+        let cell = table.cells.get(cid.index())?;
+        let items = orig_buckets
+            .get(cid.index())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if cell.col_span == 1 {
+            for item in items {
+                match item {
+                    TableInputItem::Span(s) if !s.is_empty() && !s.is_whitespace_only() => {
+                        col_spans[cell.col].push(s.clone());
+                    }
+                    TableInputItem::TextLine(l) => {
+                        for s in &l.spans {
+                            if !s.is_empty() && !s.is_whitespace_only() {
+                                col_spans[cell.col].push(s.clone());
+                            }
+                        }
+                    }
+                    TableInputItem::Image(_) | TableInputItem::LineArt(_) => {
+                        col_non_text[cell.col].push(item.clone());
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        let col_start = cell.col;
+        let col_end = (cell.col + cell.col_span).min(col_count);
+        for item in items {
+            match item {
+                TableInputItem::Span(s) if !s.is_empty() && !s.is_whitespace_only() => {
+                    for piece in
+                        split_span_for_wide_table_cell(s, &table.x_coords, col_start, col_end)
+                    {
+                        if let Some(target_col) =
+                            assign_span_to_grid_col(&piece, &table.x_coords, col_start, col_end)
+                        {
+                            col_spans[target_col].push(piece);
+                        }
+                    }
+                }
+                TableInputItem::TextLine(l) => {
+                    for s in &l.spans {
+                        if !s.is_empty() && !s.is_whitespace_only() {
+                            for piece in split_span_for_wide_table_cell(
+                                s,
+                                &table.x_coords,
+                                col_start,
+                                col_end,
+                            ) {
+                                if let Some(target_col) = assign_span_to_grid_col(
+                                    &piece,
+                                    &table.x_coords,
+                                    col_start,
+                                    col_end,
+                                ) {
+                                    col_spans[target_col].push(piece);
+                                }
+                            }
+                        }
+                    }
+                }
+                TableInputItem::Image(_) | TableInputItem::LineArt(_) => {
+                    let cx = item.bbox().center().0.0;
+                    let target = closest_grid_col_for_x(cx, &table.x_coords, col_start, col_end);
+                    col_non_text[target].push(item.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut col_lines: Vec<Vec<TextLine>> = Vec::with_capacity(col_count);
+    let mut col_counts: Vec<usize> = Vec::with_capacity(col_count);
+    for spans in col_spans {
+        let mut lines = if spans.is_empty() {
+            Vec::new()
+        } else {
+            line::process_text_lines(table.page, spans, &[], &[], config)
+        };
+        lines.retain(|l| !l.is_empty() && !l.is_whitespace_only());
+        col_counts.push(lines.len());
+        col_lines.push(lines);
+    }
+
+    let dense_cols = col_counts.iter().filter(|&&n| n >= 3).count();
+    if dense_cols < 3 {
+        return None;
+    }
+    let mut bands = cluster_coarse_row_lines(col_lines, col_non_text, col_count);
+    merge_wrapped_label_sub_bands(&mut bands);
+    let multi_col = bands.iter().filter(|b| b.occupied_cols >= 3).count();
+    let numeric_multi = bands
+        .iter()
+        .filter(|b| b.occupied_cols >= 3 && b.has_numeric)
+        .count();
+    let valid = bands.len() >= 4
+        && multi_col >= 3
+        && numeric_multi * 2 >= multi_col
+        && multi_col * 10 >= bands.len() * 4;
+    valid.then_some(bands)
+}
+
+fn split_span_for_wide_table_cell(
+    span: &StyledSpan,
+    x_coords: &[f32],
+    col_start: usize,
+    col_end: usize,
+) -> Vec<StyledSpan> {
+    let text = span.text.as_str();
+    let total_chars = text.chars().count();
+    if total_chars <= 1 {
+        return vec![span.clone()];
+    }
+    // Check if the span actually crosses a column boundary inside [col_start, col_end).
+    let crosses_col = (col_start + 1..col_end).any(|c| {
+        let x = x_coords[c];
+        span.bbox.left.0 < x - 2.0 && span.bbox.right.0 > x + 2.0
+    });
+    if !crosses_col {
+        return vec![span.clone()];
+    }
+
+    // Split on runs of >=2 spaces or dot leaders (3+ dots like "..." or ". . .").
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut seg_start: Option<usize> = None;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i].1;
+        // Detect dot-leader run (3+ dots possibly interspersed with single spaces).
+        if ch == '.' {
+            let mut j = i;
+            let mut dot_count = 0usize;
+            while j < chars.len() && (chars[j].1 == '.' || chars[j].1 == ' ') {
+                if chars[j].1 == '.' {
+                    dot_count += 1;
+                }
+                j += 1;
+            }
+            if dot_count >= 3 {
+                if let Some(s) = seg_start.take() {
+                    ranges.push((s, i));
+                }
+                i = j;
+                continue;
+            }
+        }
+        // Detect whitespace gap (>=2 spaces, or single space separating tokens when span crosses column).
+        if is_pdf_whitespace(ch) {
+            let mut j = i;
+            while j < chars.len() && is_pdf_whitespace(chars[j].1) {
+                j += 1;
+            }
+            let gap_len = j - i;
+            // Estimate x at whitespace position to see if it straddles a column boundary.
+            let frac = i as f32 / total_chars as f32;
+            let approx_x = span.bbox.left.0 + span.bbox.width().0 * frac;
+            let near_boundary = (col_start + 1..col_end)
+                .any(|c| (approx_x - x_coords[c]).abs() <= span.font_size.0.max(8.0) * 1.5);
+            if gap_len >= 2 || near_boundary {
+                if let Some(s) = seg_start.take() {
+                    ranges.push((s, i));
+                }
+                i = j;
+                continue;
+            }
+        }
+        if seg_start.is_none() {
+            seg_start = Some(i);
+        }
+        i += 1;
+    }
+    if let Some(s) = seg_start {
+        ranges.push((s, chars.len()));
+    }
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let width = span.bbox.width().0;
+    let mut out = Vec::with_capacity(ranges.len());
+    for (ci_start, ci_end) in ranges {
+        let byte_start = chars[ci_start].0;
+        let byte_end = if ci_end < chars.len() {
+            chars[ci_end].0
+        } else {
+            text.len()
+        };
+        let sub = text[byte_start..byte_end].trim();
+        if sub.is_empty() || is_dot_leader_only(sub) {
+            continue;
+        }
+        let left = span.bbox.left.0 + width * (ci_start as f32 / total_chars as f32);
+        let right = span.bbox.left.0 + width * (ci_end as f32 / total_chars as f32);
+        let mut piece = span.clone();
+        piece.text = sub.to_string();
+        piece.bbox = BBox::new(
+            left,
+            span.bbox.bottom.0,
+            right.max(left + 0.5),
+            span.bbox.top.0,
+        );
+        out.push(piece);
+    }
+    out
+}
+
+fn is_dot_leader_only(text: &str) -> bool {
+    let mut dots = 0usize;
+    for ch in text.chars() {
+        if ch == '.' || ch == '·' || ch == '…' {
+            dots += 1;
+        } else if !is_pdf_whitespace(ch) {
+            return false;
+        }
+    }
+    dots >= 2
+}
+
+fn assign_span_to_grid_col(
+    span: &StyledSpan,
+    x_coords: &[f32],
+    col_start: usize,
+    col_end: usize,
+) -> Option<usize> {
+    let trimmed = span.text.trim();
+    if trimmed.is_empty() || is_dot_leader_only(trimmed) {
+        return None;
+    }
+    // Keep non-numeric descriptive row labels that start in the leftmost column anchored to col_start.
+    if col_start == 0
+        && col_end > 1
+        && span.bbox.left.0 < x_coords[1] - 2.0
+        && !is_numeric_value(trimmed)
+        && trimmed.chars().any(char::is_alphabetic)
+    {
+        return Some(0);
+    }
+    Some(closest_grid_col_for_x(
+        span.bbox.center().0.0,
+        x_coords,
+        col_start,
+        col_end,
+    ))
+}
+
+fn closest_grid_col_for_x(x: f32, x_coords: &[f32], col_start: usize, col_end: usize) -> usize {
+    for c in col_start..col_end {
+        if x >= x_coords[c] - 1.0 && x <= x_coords[c + 1] + 1.0 {
+            return c;
+        }
+    }
+    if x < x_coords[col_start] {
+        col_start
+    } else {
+        col_end.saturating_sub(1)
+    }
+}
+
+fn merge_wrapped_label_sub_bands(bands: &mut Vec<CoarseSubBand>) {
+    if bands.len() < 2 {
+        return;
+    }
+    let mut merged: Vec<CoarseSubBand> = Vec::with_capacity(bands.len());
+    let mut i = 0usize;
+    while i < bands.len() {
+        if i + 1 < bands.len()
+            && bands[i].occupied_cols == 1
+            && !bands[i].contents_by_col[0].is_empty()
+            && !bands[i].has_numeric
+            && bands[i + 1].occupied_cols >= 3
+            && bands[i + 1].has_numeric
+            && !bands[i + 1].contents_by_col[0].is_empty()
+        {
+            let gap = (bands[i].bottom_y - bands[i + 1].top_y).max(0.0);
+            let max_gap = (bands[i].font_size.max(bands[i + 1].font_size) * 1.4).max(8.0);
+            let next_first_char =
+                bands[i + 1].contents_by_col[0]
+                    .first()
+                    .and_then(|item| match item {
+                        TableInputItem::TextLine(l) => l.text().trim_start().chars().next(),
+                        _ => None,
+                    });
+            let looks_like_unit_or_cont = matches!(next_first_char, Some('(' | '['))
+                || next_first_char.is_some_and(char::is_lowercase);
+            if gap <= max_gap && looks_like_unit_or_cont {
+                let mut head = std::mem::take(&mut bands[i].contents_by_col[0]);
+                head.extend(std::mem::take(&mut bands[i + 1].contents_by_col[0]));
+                bands[i + 1].contents_by_col[0] = head;
+                bands[i + 1].top_y = bands[i + 1].top_y.max(bands[i].top_y);
+                i += 1;
+                continue;
+            }
+        }
+        merged.push(std::mem::replace(
+            &mut bands[i],
+            CoarseSubBand {
+                contents_by_col: Vec::new(),
+                top_y: 0.0,
+                bottom_y: 0.0,
+                baseline: 0.0,
+                font_size: 1.0,
+                line_count: 0,
+                occupied_cols: 0,
+                has_numeric: false,
+            },
+        ));
+        i += 1;
+    }
+    *bands = merged;
 }
 
 fn detect_coarse_row_sub_bands(

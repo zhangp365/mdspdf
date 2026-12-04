@@ -381,16 +381,19 @@ fn build_table_collection(
         &collection,
     );
     push_cluster_tables(&mut collection, ruled);
-    if config.table_method == TableMethod::Cluster {
-        let clustered = cluster::detect_cluster_tables_with_rects(
-            filtered.page,
-            filtered.page_box,
-            &filtered.spans,
-            &filtered.rects,
-            &collection,
-        );
-        push_cluster_tables(&mut collection, clustered);
-    }
+    let precision = match config.table_method {
+        TableMethod::Cluster => cluster::BorderlessPrecision::Broad,
+        TableMethod::Default => cluster::BorderlessPrecision::HighPrecision,
+    };
+    let clustered = cluster::detect_cluster_tables_with_precision(
+        filtered.page,
+        filtered.page_box,
+        &filtered.spans,
+        &filtered.rects,
+        &collection,
+        precision,
+    );
+    push_cluster_tables(&mut collection, clustered);
     collection
 }
 
