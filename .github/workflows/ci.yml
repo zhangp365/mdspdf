@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Create or update GitHub Draft Release after all 3 platforms pass'
+        description: 'Create or update GitHub Release after all 3 platforms pass'
         type: boolean
         required: false
         default: false
@@ -14,8 +14,13 @@ on:
         type: string
         required: false
         default: ''
+      draft:
+        description: 'Save as Draft Release instead of publishing immediately'
+        type: boolean
+        required: false
+        default: false
       prerelease:
-        description: 'Mark Draft Release as prerelease'
+        description: 'Mark Release as prerelease'
         type: boolean
         required: false
         default: false
@@ -145,7 +150,7 @@ jobs:
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
   release:
     needs: [windows, linux, macos]
-    if: ${{ inputs.publish_release == true }}
+    if: ${{ success() && (inputs.publish_release == true || inputs.publish_release == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -164,35 +169,28 @@ jobs:
           find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
           python3 xtask/source_bundle.py --pdfium-source --args-gn-dir target/release-args-gn --output-dir target/release-dist
           python3 xtask/release.py --checksums-only --verify-release-bundle --write-notes target/release-notes.md --output-dir target/release-dist
-      - name: Create or update GitHub Draft Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          VERSION="$(PYTHONPATH=xtask python3 -c 'from release import read_workspace_version; print(read_workspace_version())')"
-          TAG="${INPUT_RELEASE_TAG:-v${VERSION}}"
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "Invalid release tag: $TAG" >&2
-            exit 1
+          EXTRA_ARGS=()
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            EXTRA_ARGS+=(--draft)
           fi
-          ASSETS=(target/release-dist/*)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --title "mdspdf ${VERSION}" --notes-file target/release-notes.md
-          else
-            EXTRA_ARGS=()
-            if [ "$INPUT_PRERELEASE" = "true" ]; then
-              EXTRA_ARGS+=(--prerelease)
-            fi
-            gh release create "$TAG" "${ASSETS[@]}" \
-              --draft \
-              --target "$GITHUB_SHA" \
-              --title "mdspdf ${VERSION}" \
-              --notes-file target/release-notes.md \
-              "${EXTRA_ARGS[@]}"
+          if [ "$INPUT_PRERELEASE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
           fi
+          python3 xtask/publish_release.py publish \
+            --dist-dir target/release-dist \
+            --notes target/release-notes.md \
+            --target-sha "$GITHUB_SHA" \
+            --tag "$INPUT_RELEASE_TAG" \
+            --source-run-id "$GITHUB_RUN_ID" \
+            "${EXTRA_ARGS[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

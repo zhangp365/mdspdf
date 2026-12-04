@@ -8,10 +8,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from m3_consistency import compare_two_manifests, parse_markdown_structure
 from m3_stress import fill_filesystem
 from platforms import LINUX_X64, MACOS_ARM64, WINDOWS_X64
+from publish_release import (
+    REQUIRED_ARTIFACTS,
+    publish_github_release,
+    resolve_ci_run,
+    validate_tag,
+)
 from release import (
     build_archive,
     verify_archive,
@@ -201,6 +208,79 @@ class M3ConsistencyTests(unittest.TestCase):
             self.assertEqual(set(hashes.keys()), set(pdfium["targets"].keys()))
             for triple in pdfium["targets"]:
                 self.assertTrue((out_args / f"{triple}.args.gn").is_file())
+
+    def test_resolve_ci_run_skips_incomplete_and_expired_runs(self):
+        runs_payload = {
+            "workflow_runs": [
+                {"id": 103, "conclusion": "success", "head_sha": "aaa111"},
+                {"id": 102, "conclusion": "success", "head_sha": "bbb222"},
+                {"id": 101, "conclusion": "success", "head_sha": "ccc333"},
+            ]
+        }
+        artifacts_by_run = {
+            "repos/o/r/actions/runs/103/artifacts?per_page=100": {
+                "artifacts": [{"name": REQUIRED_ARTIFACTS[0], "expired": False}]
+            },
+            "repos/o/r/actions/runs/102/artifacts?per_page=100": {
+                "artifacts": [{"name": n, "expired": True} for n in REQUIRED_ARTIFACTS]
+            },
+            "repos/o/r/actions/runs/101/artifacts?per_page=100": {
+                "artifacts": [{"name": n, "expired": False} for n in REQUIRED_ARTIFACTS]
+            },
+        }
+
+        def fake_gh_json(*args):
+            endpoint = args[1]
+            if endpoint.startswith("repos/o/r/actions/workflows/"):
+                return runs_payload
+            return artifacts_by_run[endpoint]
+
+        with patch("publish_release.gh_json", side_effect=fake_gh_json):
+            run_id, sha = resolve_ci_run("o/r", "ci.yml", None)
+        self.assertEqual((run_id, sha), (101, "ccc333"))
+
+    def test_publish_release_creates_new_and_promotes_existing_draft(self):
+        self.assertEqual(validate_tag(" v0.9.0 "), "v0.9.0")
+        self.assertEqual(validate_tag("0.9.0-rc.1"), "0.9.0-rc.1")
+        with self.assertRaises(RuntimeError):
+            validate_tag("bad tag!")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            asset = root / "a.zip"
+            notes = root / "notes.md"
+            asset.write_bytes(b"zip")
+            notes.write_text("# notes\n", encoding="utf-8")
+
+            calls = []
+            state = {"exists": False, "draft": False}
+
+            def fake_gh_json(*args):
+                if not state["exists"]:
+                    return []
+                return [{"tag_name": "v0.9.0", "draft": state["draft"], "html_url": "https://example/r"}]
+
+            def fake_run(cmd, check=False):
+                calls.append(cmd)
+                state["exists"] = True
+                if "create" in cmd:
+                    state["draft"] = "--draft" in cmd
+                elif "edit" in cmd:
+                    state["draft"] = "--draft=true" in cmd
+
+            with patch("publish_release.gh_json", side_effect=fake_gh_json), patch(
+                "publish_release.subprocess.run", side_effect=fake_run
+            ):
+                created = publish_github_release("o/r", "v0.9.0", "0.9.0", "deadbeef", [asset], notes, False, False)
+                self.assertFalse(created["draft"])
+                self.assertIn("create", calls[0])
+                self.assertNotIn("--draft", calls[0])
+
+                state["draft"] = True
+                updated = publish_github_release("o/r", "v0.9.0", "0.9.0", "deadbeef", [asset], notes, False, False)
+                self.assertFalse(updated["draft"])
+                self.assertIn("upload", calls[1])
+                self.assertIn("--draft=false", calls[2])
 
 
 if __name__ == "__main__":
