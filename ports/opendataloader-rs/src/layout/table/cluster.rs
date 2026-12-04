@@ -165,13 +165,30 @@ pub fn detect_horizontal_rule_tables_with_rects(
     detected
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderlessPrecision {
+    /// Conservative mode enabled by default: requires strong quantitative or
+    /// shaded-row tabular evidence and rejects ToCs, callout sidebars, and lists.
+    HighPrecision,
+    /// Broad cluster mode (`TableMethod::Cluster`): allows unshaded pure-text
+    /// borderless tables while still rejecting ToCs and multi-column prose.
+    Broad,
+}
+
 pub fn detect_cluster_tables(
     page: PageIndex,
     page_box: BBox,
     spans: &[StyledSpan],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
-    detect_cluster_tables_with_rects(page, page_box, spans, &[], existing)
+    detect_cluster_tables_with_precision(
+        page,
+        page_box,
+        spans,
+        &[],
+        existing,
+        BorderlessPrecision::Broad,
+    )
 }
 
 pub fn detect_cluster_tables_with_rects(
@@ -180,6 +197,24 @@ pub fn detect_cluster_tables_with_rects(
     spans: &[StyledSpan],
     rects: &[FilledRect],
     existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    detect_cluster_tables_with_precision(
+        page,
+        page_box,
+        spans,
+        rects,
+        existing,
+        BorderlessPrecision::Broad,
+    )
+}
+
+pub fn detect_cluster_tables_with_precision(
+    page: PageIndex,
+    page_box: BBox,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    existing: &TableBordersCollection,
+    precision: BorderlessPrecision,
 ) -> Vec<DetectedClusterTable> {
     let split_spans = expand_spans_by_wide_gaps(spans, existing);
     if split_spans.len() < 4 {
@@ -194,9 +229,14 @@ pub fn detect_cluster_tables_with_rects(
     let mut detected = Vec::new();
 
     for block in blocks {
-        if let Some(table) =
-            build_borderless_table_from_block(page, page_width, &block, &split_spans, rects)
-            && !overlaps_existing_or_detected(table.bbox, existing, &detected)
+        if let Some(table) = build_borderless_table_from_block(
+            page,
+            page_width,
+            &block,
+            &split_spans,
+            rects,
+            precision,
+        ) && !overlaps_existing_or_detected(table.bbox, existing, &detected)
         {
             detected.push(DetectedClusterTable {
                 table,
@@ -416,6 +456,13 @@ fn collect_sub_rules(
         .collect()
 }
 
+struct SegmentInitialBands {
+    bands: Vec<RowBand>,
+    table_bounds: BBox,
+    header_divider_y: Option<f32>,
+    effective_segment: Vec<HorizontalRule>,
+}
+
 fn build_ruled_table_from_segment(
     page: PageIndex,
     page_width: f32,
@@ -424,7 +471,12 @@ fn build_ruled_table_from_segment(
     spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> Option<DetectedClusterTable> {
-    let (bands, table_bounds, header_divider_y) = collect_segment_initial_bands(segment, spans)?;
+    let SegmentInitialBands {
+        bands,
+        table_bounds,
+        header_divider_y,
+        effective_segment,
+    } = collect_segment_initial_bands(segment, spans)?;
     let raw_header_rows = count_header_bands(&bands, header_divider_y);
     let (raw_header, raw_body) = if raw_header_rows > 0 && raw_header_rows < bands.len() {
         (&bands[..raw_header_rows], &bands[raw_header_rows..])
@@ -437,8 +489,13 @@ fn build_ruled_table_from_segment(
     }
     refine_cols_with_header_runs(&mut cols, raw_header);
 
-    let (grouped_bands, row_ys, header_rows, group_spans) =
-        group_segment_bands(segment, sub_rules, bands, &cols, header_divider_y);
+    let (grouped_bands, row_ys, header_rows, group_spans) = group_segment_bands(
+        &effective_segment,
+        sub_rules,
+        bands,
+        &cols,
+        header_divider_y,
+    );
     if grouped_bands.len() < 2
         || !passes_table_guardrails(&grouped_bands, &cols, page_width, true)
         || looks_like_chart_candidate(table_bounds, &grouped_bands, &cols, spans, rects)
@@ -467,7 +524,7 @@ fn build_ruled_table_from_segment(
 fn collect_segment_initial_bands(
     segment: &[HorizontalRule],
     spans: &[StyledSpan],
-) -> Option<(Vec<RowBand>, BBox, Option<f32>)> {
+) -> Option<SegmentInitialBands> {
     let top_rule = segment.first()?;
     let bot_rule = segment.last()?;
     let left = segment.iter().map(|r| r.left).fold(f32::INFINITY, f32::min);
@@ -479,8 +536,11 @@ fn collect_segment_initial_bands(
         collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, top_rule.y);
     let mut bands = build_row_bands(&inside_spans);
     let mut top_y = top_rule.y;
+    let mut bot_y = bot_rule.y;
     let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
-    if segment.len() == 2
+    let mut effective_segment = segment.to_vec();
+
+    if segment.len() >= 2
         && !first_band_looks_like_header(&bands)
         && let Some(above) =
             find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
@@ -488,12 +548,39 @@ fn collect_segment_initial_bands(
         header_divider_y = Some(top_rule.y);
         top_y = above.top_y + 2.0;
         bands.insert(0, above);
+        effective_segment.insert(
+            0,
+            HorizontalRule {
+                y: top_y,
+                left,
+                right,
+                is_double: false,
+                line_indices: Vec::new(),
+            },
+        );
     }
-    (bands.len() >= 2).then_some((
+
+    if segment.len() >= 3
+        && let Some(below) =
+            find_trailing_row_below_rule(spans, left - 4.0, right + 4.0, bot_rule.y, &bands)
+    {
+        bot_y = below.bottom_y - 2.0;
+        bands.push(below);
+        effective_segment.push(HorizontalRule {
+            y: bot_y,
+            left,
+            right,
+            is_double: false,
+            line_indices: Vec::new(),
+        });
+    }
+
+    (bands.len() >= 2).then_some(SegmentInitialBands {
         bands,
-        BBox::new(left, bot_rule.y, right, top_y),
+        table_bounds: BBox::new(left, bot_y, right, top_y),
         header_divider_y,
-    ))
+        effective_segment,
+    })
 }
 
 fn first_band_looks_like_header(bands: &[RowBand]) -> bool {
@@ -590,14 +677,35 @@ fn find_header_band_above_rule(
         .filter(|s| {
             let (cx, cy) = s.bbox.center();
             cy.0 > rule_y + 0.5
-                && cy.0 <= rule_y + (s.font_size.0 * 2.4).max(26.0)
+                && cy.0 <= rule_y + (s.font_size.0 * 3.0).max(32.0)
                 && cx.0 >= left
                 && cx.0 <= right
         })
         .cloned()
         .collect();
-    let bands = build_row_bands(&above);
-    let candidate = bands.into_iter().last()?;
+    let mut bands = build_row_bands(&above);
+    // Drop any caption/note lines at the top of the window.
+    while bands
+        .first()
+        .is_some_and(|b| caption::is_caption_or_note_text(b.text().trim()))
+    {
+        bands.remove(0);
+    }
+    let bottom_band = bands.pop()?;
+    if caption::is_caption_or_note_text(bottom_band.text().trim()) {
+        return None;
+    }
+    // Check whether a wrapped second header line sits immediately above bottom_band.
+    let candidate = if let Some(prev) = bands.last()
+        && (prev.bottom_y - bottom_band.top_y) <= bottom_band.font_size.max(8.0) * 1.1
+        && !caption::is_caption_or_note_text(prev.text().trim())
+        && (prev.runs.len() + bottom_band.runs.len()) >= 2
+        && (prev.runs.iter().all(|r| r.is_bold) || bottom_band.runs.iter().all(|r| r.is_bold))
+    {
+        merge_row_band_slice(&[prev, &bottom_band])
+    } else {
+        bottom_band
+    };
     if candidate.runs.len() < 2 || caption::is_caption_or_note_text(candidate.text().trim()) {
         return None;
     }
@@ -608,6 +716,66 @@ fn find_header_band_above_rule(
         }
     }
     Some(candidate)
+}
+
+fn find_trailing_row_below_rule(
+    spans: &[StyledSpan],
+    left: f32,
+    right: f32,
+    rule_y: f32,
+    above_bands: &[RowBand],
+) -> Option<RowBand> {
+    let cols = extract_column_intervals(above_bands, above_bands);
+    if cols.len() < 2 {
+        return None;
+    }
+    let below: Vec<StyledSpan> = spans
+        .iter()
+        .filter(|s| {
+            let (cx, cy) = s.bbox.center();
+            cy.0 < rule_y - 0.5
+                && cy.0 >= rule_y - (s.font_size.0 * 3.0).max(32.0)
+                && cx.0 >= left
+                && cx.0 <= right
+        })
+        .cloned()
+        .collect();
+    let bands = build_row_bands(&below);
+    let first = bands.first()?;
+    if caption::is_caption_or_note_text(first.text().trim()) {
+        return None;
+    }
+    let gap_from_rule = (rule_y - first.top_y).max(0.0);
+    if gap_from_rule > (first.font_size * 1.8).max(16.0) {
+        return None;
+    }
+    // Collect tightly-wrapped continuation lines of this single trailing row (if any).
+    let mut row_bands: Vec<&RowBand> = vec![first];
+    if let Some(second) = bands.get(1)
+        && (first.bottom_y - second.top_y) <= first.font_size.max(8.0) * 1.0
+        && !caption::is_caption_or_note_text(second.text().trim())
+        && count_occupied_cols(second, &cols) <= 2
+        && second
+            .runs
+            .iter()
+            .all(|r| r.bbox.width().0 < (right - left) * 0.55)
+    {
+        row_bands.push(second);
+    }
+    let merged = if row_bands.len() > 1 {
+        merge_row_band_slice(&row_bands)
+    } else {
+        first.clone()
+    };
+    if merged.runs.len() < 2 || count_occupied_cols(&merged, &cols) < 2 {
+        return None;
+    }
+    // Reject full-width prose paragraph immediately below a table.
+    let rule_w = (right - left).max(1.0);
+    if merged.runs.iter().any(|r| r.bbox.width().0 > rule_w * 0.65) {
+        return None;
+    }
+    Some(merged)
 }
 
 fn rules_separate_body_rows(segment: &[HorizontalRule], bands: &[RowBand]) -> bool {
@@ -1099,6 +1267,7 @@ fn build_borderless_table_from_block(
     block: &[RowBand],
     page_spans: &[StyledSpan],
     rects: &[FilledRect],
+    precision: BorderlessPrecision,
 ) -> Option<Table> {
     if block.len() < 2 {
         return None;
@@ -1118,14 +1287,322 @@ fn build_borderless_table_from_block(
     if !passes_table_guardrails(active_block, &cols, page_width, false) {
         return None;
     }
+    if looks_like_toc_block(active_block, &cols) {
+        return None;
+    }
     let block_bbox = bands_bounding_box(active_block)?;
     if looks_like_chart_candidate(block_bbox, active_block, &cols, page_spans, rects)
         || looks_like_math_formula_fragment(block_bbox, active_block, page_spans)
     {
         return None;
     }
+    if precision == BorderlessPrecision::HighPrecision
+        && !has_strong_borderless_table_evidence(active_block, &cols, block_bbox, rects)
+    {
+        return None;
+    }
     let header_rows = usize::from(first_band_looks_like_header(active_block));
     build_table_from_bands(page, active_block, &cols, None, header_rows, &[], &[], true)
+}
+
+fn has_strong_borderless_table_evidence(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    block_bbox: BBox,
+    rects: &[FilledRect],
+) -> bool {
+    if bands.len() < 3 || cols.len() < 2 {
+        return false;
+    }
+    // Reject blocks whose runs contain inline figure callouts (e.g. "Figure 8: ...").
+    if bands.iter().any(|b| {
+        b.runs.iter().any(|r| {
+            let t = r.text.trim();
+            t.starts_with("Figure ") || t.starts_with("Fig. ")
+        })
+    }) {
+        return false;
+    }
+    let data_cols = count_borderless_data_columns(bands, cols);
+    if data_cols >= 2 {
+        return true;
+    }
+    let has_shading = has_table_shading_rects(block_bbox, bands, rects);
+    if has_shading && (data_cols >= 1 || (cols.len() >= 3 && !has_prose_wall_column(bands, cols))) {
+        return true;
+    }
+    false
+}
+
+fn looks_like_toc_block(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if bands.len() < 2 || cols.len() < 2 || cols.len() > 3 {
+        return false;
+    }
+    let last_col = *cols.last().unwrap();
+    let mut non_empty_last = 0usize;
+    let mut page_tokens = 0usize;
+    let mut arabic_pages: Vec<u32> = Vec::new();
+    for band in bands {
+        let mut cell_text = String::new();
+        for run in &band.runs {
+            let cx = run.bbox.center().0.0;
+            if cx >= last_col.left - 2.0 && cx <= last_col.right + 2.0 {
+                let t = run.text.trim();
+                if !t.is_empty() {
+                    if !cell_text.is_empty() {
+                        cell_text.push(' ');
+                    }
+                    cell_text.push_str(t);
+                }
+            }
+        }
+        let trimmed = cell_text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty_last += 1;
+        if let Some(num) = parse_toc_page_token(trimmed) {
+            page_tokens += 1;
+            if let Some(n) = num {
+                arabic_pages.push(n);
+            }
+        }
+    }
+    if non_empty_last < 2 || page_tokens * 10 < non_empty_last * 6 {
+        return false;
+    }
+    // Check that preceding columns are not numeric data columns.
+    let earlier_data_cols = cols[..cols.len() - 1]
+        .iter()
+        .enumerate()
+        .filter(|&(idx, &col)| {
+            !(idx == 0 && is_sequential_index_column(bands, col))
+                && column_numeric_or_quantity_count(bands, col).0 >= 2
+                && column_is_numeric_or_quantity(bands, col)
+        })
+        .count();
+    if earlier_data_cols >= 1 {
+        return false;
+    }
+    if arabic_pages.len() >= 2 {
+        let non_dec = arabic_pages.windows(2).filter(|w| w[1] >= w[0]).count();
+        return non_dec * 4 >= (arabic_pages.len() - 1) * 3;
+    }
+    // Pure roman numeral ToC (e.g. v, vi, vii, viii).
+    page_tokens >= 3
+}
+
+fn parse_toc_page_token(text: &str) -> Option<Option<u32>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 8 {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        let val = trimmed.parse::<u32>().ok()?;
+        return (1..=9999).contains(&val).then_some(Some(val));
+    }
+    if trimmed.len() <= 7
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'))
+    {
+        return Some(None);
+    }
+    None
+}
+
+fn count_borderless_data_columns(bands: &[RowBand], cols: &[ColInterval]) -> usize {
+    let body = if bands.len() >= 4 && first_band_looks_like_header(bands) {
+        &bands[1..]
+    } else {
+        bands
+    };
+    let mut data_cols = 0usize;
+    for (idx, &col) in cols.iter().enumerate() {
+        if idx == 0 && is_sequential_index_column(body, col) {
+            continue;
+        }
+        let (num_count, total_count) = column_numeric_or_quantity_count(body, col);
+        if num_count >= 2 && total_count > 0 && num_count * 2 >= total_count {
+            data_cols += 1;
+        }
+    }
+    data_cols
+}
+
+fn is_sequential_index_column(bands: &[RowBand], col: ColInterval) -> bool {
+    let mut nums = Vec::new();
+    let mut non_empty = 0usize;
+    for band in bands {
+        let mut cell = String::new();
+        for run in &band.runs {
+            let cx = run.bbox.center().0.0;
+            if cx >= col.left - 2.0 && cx <= col.right + 2.0 {
+                let t = run.text.trim();
+                if !t.is_empty() {
+                    if !cell.is_empty() {
+                        cell.push(' ');
+                    }
+                    cell.push_str(t);
+                }
+            }
+        }
+        let trimmed = cell.trim().trim_end_matches('.');
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty += 1;
+        if let Ok(v) = trimmed.parse::<u32>() {
+            nums.push(v);
+        }
+    }
+    if nums.len() < 3 || nums.len() * 10 < non_empty * 7 {
+        return false;
+    }
+    let step_one = nums.windows(2).filter(|w| w[1] == w[0] + 1).count();
+    step_one * 10 >= (nums.len() - 1) * 7
+}
+
+fn column_is_numeric_or_quantity(bands: &[RowBand], col: ColInterval) -> bool {
+    let (num, total) = column_numeric_or_quantity_count(bands, col);
+    total > 0 && num * 2 >= total
+}
+
+fn column_numeric_or_quantity_count(bands: &[RowBand], col: ColInterval) -> (usize, usize) {
+    let mut total = 0usize;
+    let mut numeric = 0usize;
+    for band in bands {
+        let mut cell = String::new();
+        for run in &band.runs {
+            let cx = run.bbox.center().0.0;
+            if cx >= col.left - 2.0 && cx <= col.right + 2.0 {
+                let t = run.text.trim();
+                if !t.is_empty() {
+                    if !cell.is_empty() {
+                        cell.push(' ');
+                    }
+                    cell.push_str(t);
+                }
+            }
+        }
+        let t = cell.trim();
+        if !t.is_empty() {
+            total += 1;
+            if looks_numeric_or_quantity_cell(t) {
+                numeric += 1;
+            }
+        }
+    }
+    (numeric, total)
+}
+
+fn looks_numeric_or_quantity_cell(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Reject form item labels like "3(a) $", "4(b) $", "2(c)".
+    let bytes = trimmed.as_bytes();
+    for w in bytes.windows(3) {
+        if w[0] == b'(' && w[1].is_ascii_alphabetic() && w[2] == b')' {
+            return false;
+        }
+    }
+    if looks_numeric_cell(trimmed) {
+        return true;
+    }
+    // Short measurement/quantity cell like "*8 ml", "24 ml", "130 ft", "1.8X", "12.5万".
+    let mut digits = 0usize;
+    let mut unit_chars = 0usize;
+    let mut total_non_ws = 0usize;
+    for ch in trimmed.chars() {
+        if is_pdf_whitespace(ch) {
+            continue;
+        }
+        total_non_ws += 1;
+        if ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch) {
+            digits += 1;
+        } else if matches!(
+            ch,
+            '.' | ','
+                | '-'
+                | '+'
+                | '%'
+                | '$'
+                | '€'
+                | '£'
+                | '¥'
+                | '*'
+                | '~'
+                | '<'
+                | '>'
+                | '±'
+                | '/'
+                | '('
+                | ')'
+                | '–'
+                | '—'
+                | '↑'
+                | '↓'
+        ) {
+            // numeric punctuation/marker
+        } else {
+            unit_chars += 1;
+        }
+    }
+    digits >= 1 && total_non_ws <= 12 && unit_chars <= 4 && digits + unit_chars <= 10
+}
+
+fn has_table_shading_rects(block_bbox: BBox, bands: &[RowBand], rects: &[FilledRect]) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let bw = block_bbox.width().0.max(1.0);
+    let bh = block_bbox.height().0.max(1.0);
+    let mut row_strips: Vec<(f32, f32)> = Vec::new();
+    let mut has_header_strip = false;
+    let header_cy = 0.5 * (bands[0].top_y + bands[0].bottom_y);
+
+    for rect in rects {
+        if rect.fill_color.is_transparent() {
+            continue;
+        }
+        // Ignore pure white / near-white page background rects.
+        if rect.fill_color.r >= 250 && rect.fill_color.g >= 250 && rect.fill_color.b >= 250 {
+            continue;
+        }
+        let rb = rect.bbox;
+        let overlap_x =
+            (rb.right.0.min(block_bbox.right.0) - rb.left.0.max(block_bbox.left.0)).max(0.0);
+        let overlap_y = (rb.top.0.min(block_bbox.top.0 + 4.0)
+            - rb.bottom.0.max(block_bbox.bottom.0 - 4.0))
+        .max(0.0);
+        if overlap_x < bw * 0.60 || overlap_y <= 0.0 {
+            continue;
+        }
+        let rh = rb.height().0;
+        if rh < 6.0 || rh > (bh * 0.45).min(48.0) {
+            continue;
+        }
+        let cy = rb.center().1.0;
+        if header_cy >= rb.bottom.0 - 2.0 && header_cy <= rb.top.0 + 2.0 {
+            has_header_strip = true;
+        }
+        if !row_strips
+            .iter()
+            .any(|&(prev_cy, _)| (prev_cy - cy).abs() <= 4.0)
+        {
+            row_strips.push((cy, rh));
+        }
+    }
+    row_strips.len() >= 2 || has_header_strip
+}
+
+fn has_prose_wall_column(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    cols.iter().any(|&col| {
+        let (avg_chars, is_prose) = column_text_profile(bands, col);
+        is_prose && avg_chars >= 28.0
+    })
 }
 
 fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {

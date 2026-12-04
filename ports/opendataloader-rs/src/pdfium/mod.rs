@@ -7,7 +7,7 @@ mod text;
 
 use crate::{
     model::{ExtractError, PageIndex, PdfPrimitiveSource, RawDocument, RawPage},
-    scan::evaluate_page_stats,
+    scan::evaluate_page_stats_with_vectors,
 };
 use geom::PageGeometry;
 use handles::{Bitmap, Document, LibrarySession, Page, TextPage, load_error};
@@ -132,10 +132,11 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
     let (texts, char_counts) =
         text::extract_text_page(&text_page, &geometry, &extracted_objects.text_paint_orders);
     let page_links = links::extract_links(document, &page, &geometry);
-    let stats = evaluate_page_stats(
+    let stats = evaluate_page_stats_with_vectors(
         geometry.effective_box(),
         char_counts,
         &extracted_objects.images,
+        &extracted_objects.line_arts,
     );
     Ok(RawPage {
         index,

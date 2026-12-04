@@ -12,6 +12,14 @@ const ENCODING_WARNING_RATIO_THRESHOLD: f32 = 0.05;
 const MIN_ENCODING_ERROR_CHARS: usize = 3;
 const MIN_PUA_WARNING_CHARS: usize = 8;
 
+const MIN_VECTOR_GLYPH_COUNT: usize = 150;
+const MIN_VECTOR_GLYPH_SIDE_PT: f32 = 1.5;
+const MAX_VECTOR_GLYPH_SIDE_PT: f32 = 220.0;
+const MAX_SINGLE_VECTOR_GLYPH_PAGE_RATIO: f32 = 0.04;
+const MIN_VECTOR_GLYPH_SPREAD_RATIO: f32 = 0.10;
+const MIN_OCR_LAYER_INVISIBLE_CHARS: usize = 20;
+const MAX_OCR_LAYER_VISIBLE_CHARS: usize = 10;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CharMetrics {
     pub total_chars: usize,
@@ -25,6 +33,15 @@ pub struct CharMetrics {
 }
 
 pub fn evaluate_page_stats(page_box: BBox, metrics: CharMetrics, images: &[ImageBox]) -> PageStats {
+    evaluate_page_stats_with_vectors(page_box, metrics, images, &[])
+}
+
+pub fn evaluate_page_stats_with_vectors(
+    page_box: BBox,
+    metrics: CharMetrics,
+    images: &[ImageBox],
+    line_arts: &[BBox],
+) -> PageStats {
     let corrupted = metrics.unicode_map_error_chars
         + metrics.replacement_chars
         + metrics.pua_chars
@@ -40,16 +57,27 @@ pub fn evaluate_page_stats(page_box: BBox, metrics: CharMetrics, images: &[Image
         .iter()
         .map(|image| image.area_ratio)
         .fold(0.0_f32, f32::max);
+    let dominant_image = image_coverage_ratio >= DOMINANT_IMAGE_UNION_THRESHOLD
+        || max_image_coverage_ratio >= DOMINANT_IMAGE_SINGLE_THRESHOLD;
+    let (vector_glyph_candidates, vector_glyph_spread_ratio) =
+        compute_vector_glyph_metrics(page_box, line_arts);
+    let has_vector_outlined_text = valid_chars < PSEUDO_TEXT_MAX_VALID_CHARS
+        && vector_glyph_candidates >= MIN_VECTOR_GLYPH_COUNT
+        && vector_glyph_spread_ratio >= MIN_VECTOR_GLYPH_SPREAD_RATIO;
+    let has_ocr_text_layer = dominant_image
+        && metrics.invisible_non_whitespace_chars >= MIN_OCR_LAYER_INVISIBLE_CHARS
+        && metrics.visible_non_whitespace_chars < MAX_OCR_LAYER_VISIBLE_CHARS;
 
     let has_encoding_issues = detect_encoding_issues(metrics, corrupted, invalid_char_ratio);
-    let needs_ocr = detect_needs_ocr(
-        metrics.non_whitespace_chars,
-        valid_chars,
-        corrupted,
-        invalid_char_ratio,
-        image_coverage_ratio,
-        max_image_coverage_ratio,
-    );
+    let needs_ocr = has_vector_outlined_text
+        || detect_needs_ocr(
+            metrics.non_whitespace_chars,
+            valid_chars,
+            corrupted,
+            invalid_char_ratio,
+            image_coverage_ratio,
+            max_image_coverage_ratio,
+        );
 
     PageStats {
         total_chars: metrics.total_chars,
@@ -63,9 +91,41 @@ pub fn evaluate_page_stats(page_box: BBox, metrics: CharMetrics, images: &[Image
         invalid_char_ratio,
         image_coverage_ratio,
         max_image_coverage_ratio,
+        vector_glyph_candidates,
+        has_vector_outlined_text,
+        has_ocr_text_layer,
         has_encoding_issues,
         needs_ocr,
     }
+}
+
+fn compute_vector_glyph_metrics(page_box: BBox, line_arts: &[BBox]) -> (usize, f32) {
+    let page_area = page_box.area();
+    if page_area <= 0.0 || line_arts.is_empty() {
+        return (0, 0.0);
+    }
+    let max_single_area = page_area * MAX_SINGLE_VECTOR_GLYPH_PAGE_RATIO;
+    let mut count = 0usize;
+    let mut spread: Option<BBox> = None;
+    for &raw_box in line_arts {
+        let Some(rect) = raw_box.intersect(page_box) else {
+            continue;
+        };
+        let w = rect.width().value();
+        let h = rect.height().value();
+        if (MIN_VECTOR_GLYPH_SIDE_PT..=MAX_VECTOR_GLYPH_SIDE_PT).contains(&w)
+            && (MIN_VECTOR_GLYPH_SIDE_PT..=MAX_VECTOR_GLYPH_SIDE_PT).contains(&h)
+            && w * h <= max_single_area
+        {
+            count += 1;
+            spread = Some(match spread {
+                Some(acc) => acc.union(rect),
+                None => rect,
+            });
+        }
+    }
+    let spread_ratio = spread.map_or(0.0, |acc| (acc.area() / page_area).clamp(0.0, 1.0));
+    (count, spread_ratio)
 }
 
 pub fn compute_image_coverage_ratio(page_box: BBox, images: &[ImageBox]) -> f32 {

@@ -136,18 +136,27 @@ fn format_link_and_uri_destinations_match_upstream() {
 }
 
 #[test]
-fn escape_markdown_text_matches_issue_637() {
+fn escape_markdown_text_preserves_prose_and_escapes_html_constructs() {
     assert_eq!(escape_markdown_text(""), "");
     assert_eq!(escape_markdown_text("a\u{0000}b"), "ab");
-    assert_eq!(escape_markdown_text("A & B"), "A &amp; B");
-    assert_eq!(escape_markdown_text("a < b"), "a &lt; b");
-    assert_eq!(escape_markdown_text("a > b"), "a &gt; b");
+    assert_eq!(escape_markdown_text("A & B"), "A & B");
+    assert_eq!(escape_markdown_text("S&P 500"), "S&P 500");
+    assert_eq!(escape_markdown_text("a < b"), "a < b");
+    assert_eq!(escape_markdown_text("a > b"), "a > b");
+    assert_eq!(escape_markdown_text("Val <2>"), "Val <2>");
     assert_eq!(
         escape_markdown_text("<tag> A & B </tag>"),
-        "&lt;tag&gt; A &amp; B &lt;/tag&gt;"
+        "&lt;tag&gt; A & B &lt;/tag&gt;"
     );
     assert_eq!(escape_markdown_text("Plain text 123"), "Plain text 123");
     assert_eq!(escape_markdown_text("&amp;"), "&amp;amp;");
+    assert_eq!(escape_markdown_text("&#123;"), "&amp;#123;");
+    assert_eq!(escape_leading_block_marker("> 50%"), "\\> 50%");
+
+    assert_eq!(
+        opendataloader_rs::markdown::escape_html_text("<tag> A & B </tag>"),
+        "&lt;tag&gt; A &amp; B &lt;/tag&gt;"
+    );
 }
 
 #[test]
@@ -408,10 +417,7 @@ fn dual_mode_table_rendering_gfm_and_html() {
     .unwrap();
     assert!(simple.is_simple_table());
     let simple_md = render_table(&simple, TableRenderMode::Auto);
-    assert_eq!(
-        simple_md,
-        "|Col \\| A|Col B|\n|---|---|\n|Val 1|Val &lt;2&gt;|"
-    );
+    assert_eq!(simple_md, "|Col \\| A|Col B|\n|---|---|\n|Val 1|Val <2>|");
 
     let multi_block = Table::from_cells(
         p0,

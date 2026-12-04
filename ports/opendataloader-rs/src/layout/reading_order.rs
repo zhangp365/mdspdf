@@ -578,7 +578,12 @@ fn recursive_segment(
         h_cut = find_cut_that_uncovers_columns(&indices, items, h_cut);
         true
     } else if has_v {
-        false
+        if let Some(banner_cut) = find_top_banner_cut_above_sidebar(&indices, items, v_cut) {
+            h_cut = banner_cut;
+            true
+        } else {
+            false
+        }
     } else {
         return segment_when_blocked(indices, items, prefer_horizontal);
     };
@@ -596,6 +601,85 @@ fn recursive_segment(
         out.extend(recursive_segment(group, items, prefer_horizontal));
     }
     out
+}
+
+/// Detect a multi-column top banner (e.g. IRS Form W-4 header) sitting cleanly above a narrow left
+/// sidebar + main body when the horizontal gap below the banner is slightly smaller than
+/// `MIN_GAP_THRESHOLD` (e.g. 2–5pt) so XY-cut does not push the banner title below the sidebar.
+fn find_top_banner_cut_above_sidebar(
+    indices: &[usize],
+    items: &[SortItem],
+    v_cut: CutInfo,
+) -> Option<CutInfo> {
+    let region = indices.iter().map(|&i| items[i].bbox).reduce(BBox::union)?;
+    let region_w = region.width().0;
+    let region_h = region.height().0;
+    if region_w <= 0.0 || region_h < 200.0 {
+        return None;
+    }
+    // Only applies when the vertical cut separates a narrow left sidebar (< 28% of region width).
+    let left_ratio = (v_cut.position - region.left.0) / region_w;
+    if !(0.08..=0.28).contains(&left_ratio) {
+        return None;
+    }
+    // Search for a clean horizontal cut in the top 22% of the region with gap >= 2.0pt.
+    let min_cut_y = region.top.0 - region_h * 0.22;
+    let mut sorted_by_top: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&i| !items[i].is_line_art)
+        .collect();
+    if sorted_by_top.len() < 4 {
+        return None;
+    }
+    sorted_by_top.sort_by(|&a, &b| items[b].bbox.top.0.total_cmp(&items[a].bbox.top.0));
+
+    let mut running_bottom = items[sorted_by_top[0]].bbox.bottom.0;
+    let mut above_has_left = false;
+    let mut above_has_right = false;
+    let mut above_has_large_title = false;
+    let mut best_cut: Option<CutInfo> = None;
+
+    for (pos, &idx) in sorted_by_top.iter().enumerate() {
+        let item = items[idx];
+        if pos > 0 {
+            let gap = running_bottom - item.bbox.top.0;
+            let cut_y = 0.5 * (running_bottom + item.bbox.top.0);
+            if gap >= 2.0
+                && cut_y >= min_cut_y
+                && above_has_left
+                && above_has_right
+                && above_has_large_title
+            {
+                // Verify below also spans across the vertical cut (sidebar + body).
+                let below = &sorted_by_top[pos..];
+                let below_left = below
+                    .iter()
+                    .any(|&j| items[j].bbox.right.0 <= v_cut.position + 1.0);
+                let below_right = below
+                    .iter()
+                    .any(|&j| items[j].bbox.left.0 >= v_cut.position - 1.0);
+                if below_left && below_right {
+                    best_cut = Some(CutInfo {
+                        position: cut_y,
+                        gap,
+                    });
+                    break;
+                }
+            }
+        }
+        if item.bbox.right.0 <= v_cut.position + 1.0 {
+            above_has_left = true;
+        }
+        if item.bbox.left.0 >= v_cut.position - 1.0 {
+            above_has_right = true;
+            if item.font_size.is_some_and(|fs| fs >= 13.0) {
+                above_has_large_title = true;
+            }
+        }
+        running_bottom = running_bottom.min(item.bbox.bottom.0);
+    }
+    best_cut
 }
 
 fn segment_when_blocked(

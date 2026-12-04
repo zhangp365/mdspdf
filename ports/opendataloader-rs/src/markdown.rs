@@ -48,6 +48,8 @@ pub struct PageOutput {
     pub markdown: String,
     pub needs_ocr: bool,
     pub has_encoding_issues: bool,
+    pub has_ocr_text_layer: bool,
+    pub has_vector_outlined_text: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +107,8 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             markdown,
             needs_ocr,
             has_encoding_issues: page.stats.has_encoding_issues,
+            has_ocr_text_layer: page.stats.has_ocr_text_layer,
+            has_vector_outlined_text: page.stats.has_vector_outlined_text,
         });
     }
     DocumentOutput {
@@ -167,6 +171,12 @@ pub fn render_html_table(table: &Table) -> String {
 
 pub fn escape_markdown_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
+    push_escaped_markdown(&mut out, value, false, false);
+    out
+}
+
+pub fn escape_html_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
             '\u{0000}' => {}
@@ -179,8 +189,85 @@ pub fn escape_markdown_text(value: &str) -> String {
     out
 }
 
-pub fn escape_html_text(value: &str) -> String {
-    escape_markdown_text(value)
+fn push_escaped_markdown(out: &mut String, text: &str, in_link: bool, in_gfm_table: bool) {
+    let bytes = text.as_bytes();
+    let mut in_escaped_tag = false;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '\u{0000}' => {}
+            '&' if looks_like_html_entity(&bytes[idx..]) => out.push_str("&amp;"),
+            '<' if starts_potential_html_tag(&bytes[idx..]) => {
+                in_escaped_tag = true;
+                out.push_str("&lt;");
+            }
+            '>' if in_escaped_tag => {
+                in_escaped_tag = false;
+                out.push_str("&gt;");
+            }
+            '\\' | '[' | ']' if in_link => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '|' if in_gfm_table => out.push_str("\\|"),
+            _ => {
+                if ch == '\n' {
+                    in_escaped_tag = false;
+                }
+                out.push(ch);
+            }
+        }
+    }
+}
+
+fn starts_potential_html_tag(tail: &[u8]) -> bool {
+    matches!(
+        tail.get(1).copied(),
+        Some(b'A'..=b'Z' | b'a'..=b'z' | b'/' | b'!' | b'?')
+    )
+}
+
+fn looks_like_html_entity(tail: &[u8]) -> bool {
+    if tail.len() < 4 || tail[0] != b'&' {
+        return false;
+    }
+    if tail[1] == b'#' {
+        let (start, is_hex) = if matches!(tail.get(2), Some(b'x' | b'X')) {
+            (3usize, true)
+        } else {
+            (2usize, false)
+        };
+        let max_len = if is_hex { 6 } else { 7 };
+        let mut digits = 0usize;
+        while let Some(&b) = tail.get(start + digits) {
+            if b == b';' {
+                return digits > 0;
+            }
+            let valid = if is_hex {
+                b.is_ascii_hexdigit()
+            } else {
+                b.is_ascii_digit()
+            };
+            if !valid || digits >= max_len {
+                return false;
+            }
+            digits += 1;
+        }
+        return false;
+    }
+    if !tail[1].is_ascii_alphabetic() {
+        return false;
+    }
+    let mut len = 1usize;
+    while let Some(&b) = tail.get(1 + len) {
+        if b == b';' {
+            return len >= 2;
+        }
+        if !b.is_ascii_alphanumeric() || len >= 32 {
+            return false;
+        }
+        len += 1;
+    }
+    false
 }
 
 pub fn format_markdown_link_destination(path: &str) -> String {
@@ -244,6 +331,9 @@ fn leading_block_escape_offset(rest: &str) -> Option<usize> {
         if hashes <= 6 && is_marker_terminator(rest.as_bytes().get(hashes).copied()) {
             return Some(0);
         }
+    }
+    if bytes[0] == b'>' {
+        return Some(0);
     }
     if matches!(bytes[0], b'-' | b'+' | b'*') && is_marker_terminator(bytes.get(1).copied()) {
         return Some(0);
@@ -1276,19 +1366,7 @@ fn append_formatted_piece(
 
 fn escape_inline_core(text: &str, in_link: bool, in_gfm_table: bool) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\\' | '[' | ']' if in_link => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '|' if in_gfm_table => out.push_str("\\|"),
-            _ => out.push(ch),
-        }
-    }
+    push_escaped_markdown(&mut out, text, in_link, in_gfm_table);
     out
 }
 
