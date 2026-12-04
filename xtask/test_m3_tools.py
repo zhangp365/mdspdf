@@ -17,6 +17,7 @@ from publish_release import (
     REQUIRED_ARTIFACTS,
     publish_github_release,
     resolve_ci_run,
+    resolve_release_target,
     validate_tag,
 )
 from release import (
@@ -266,17 +267,18 @@ class M3ConsistencyTests(unittest.TestCase):
                     return []
                 return [{"tag_name": "v0.9.0", "draft": state["draft"], "html_url": "https://example/r"}]
 
-            def fake_run(cmd, check=False):
+            def fake_run(cmd, **kwargs):
                 calls.append(cmd)
                 state["exists"] = True
                 if "create" in cmd:
                     state["draft"] = "--draft" in cmd
                 elif "edit" in cmd:
                     state["draft"] = "--draft=true" in cmd
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with patch("publish_release.gh_json", side_effect=fake_gh_json), patch(
-                "publish_release.subprocess.run", side_effect=fake_run
-            ):
+                "publish_release.gh_api_optional", return_value=None
+            ), patch("publish_release.subprocess.run", side_effect=fake_run):
                 created = publish_github_release("o/r", "v0.9.0", "0.9.0", "deadbeef", [asset], notes, False, False)
                 self.assertFalse(created["draft"])
                 self.assertIn("create", calls[0])
@@ -287,6 +289,81 @@ class M3ConsistencyTests(unittest.TestCase):
                 self.assertFalse(updated["draft"])
                 self.assertIn("upload", calls[1])
                 self.assertIn("--draft=false", calls[2])
+
+    def test_resolve_release_target_handles_tags_branches_and_workflow_fallback(self):
+        existing_tag_api = {
+            "repos/o/r/git/ref/tags/v0.9.0": {"ref": "refs/tags/v0.9.0", "object": {"sha": "abc123"}},
+        }
+        with patch("publish_release.gh_api_optional", side_effect=lambda ep: existing_tag_api.get(ep)):
+            self.assertEqual(resolve_release_target("o/r", "v0.9.0", "abc123", False, "main"), (None, None))
+
+        prefix_only_api = {
+            "repos/o/r/git/ref/tags/v0.9.0": [{"ref": "refs/tags/v0.9.0-rc.1", "object": {"sha": "old"}}],
+            "repos/o/r/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"sha": "head999"}},
+            "repos/o/r/compare/ci111...main": {
+                "status": "ahead",
+                "files": [
+                    {"filename": ".github/workflows/ci.yml"},
+                    {"filename": "xtask/publish_release.py"},
+                ],
+            },
+        }
+        with patch("publish_release.gh_api_optional", side_effect=lambda ep: prefix_only_api.get(ep)):
+            target, note = resolve_release_target("o/r", "v0.9.0", "ci111", False, "main")
+            self.assertEqual(target, "main")
+            self.assertIsNotNone(note)
+            self.assertEqual(resolve_release_target("o/r", "v0.9.0", "ci111", True, "main"), ("ci111", None))
+            self.assertEqual(resolve_release_target("o/r", "v0.9.0", "head999", False, "main"), ("main", None))
+
+        product_changed_api = {
+            "repos/o/r/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"sha": "head999"}},
+            "repos/o/r/compare/ci111...main": {
+                "status": "ahead",
+                "files": [
+                    {"filename": ".github/workflows/ci.yml"},
+                    {"filename": "crates/mdspdf-core/src/lib.rs"},
+                ],
+            },
+        }
+        with patch("publish_release.gh_api_optional", side_effect=lambda ep: product_changed_api.get(ep)):
+            self.assertEqual(resolve_release_target("o/r", "v0.9.0", "ci111", False, "main"), ("ci111", None))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            asset = root / "a.zip"
+            notes = root / "notes.md"
+            asset.write_bytes(b"zip")
+            notes.write_text("# notes\n", encoding="utf-8")
+
+            def fail_403(cmd, **kwargs):
+                return subprocess.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout="",
+                    stderr="HTTP 403: Resource not accessible by integration\n",
+                )
+
+            with patch("publish_release.gh_json", return_value=[]), patch(
+                "publish_release.gh_api_optional", return_value=None
+            ), patch("publish_release.subprocess.run", side_effect=fail_403):
+                with self.assertRaises(RuntimeError) as ctx:
+                    publish_github_release("o/r", "v0.9.0", "0.9.0", "23e86c954cc9", [asset], notes, False, False)
+                self.assertIn("git tag v0.9.0 23e86c954cc9", str(ctx.exception))
+
+            tag_calls = []
+
+            def ok_run(cmd, **kwargs):
+                tag_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with patch(
+                "publish_release.gh_json",
+                return_value=[{"tag_name": "v0.9.0", "draft": False, "html_url": "https://example/r"}],
+            ), patch("publish_release.gh_api_optional", side_effect=lambda ep: existing_tag_api.get(ep)), patch(
+                "publish_release.subprocess.run", side_effect=ok_run
+            ):
+                publish_github_release("o/r", "v0.9.0", "0.9.0", "23e86c954cc9", [asset], notes, False, False, "main")
+                self.assertNotIn("--target", tag_calls[1])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+from urllib.parse import quote
 
 from platforms import ensure_utf8_stdio
 from release import expected_release_assets, read_workspace_version
@@ -17,6 +19,7 @@ REQUIRED_ARTIFACTS = (
     "ci-reports-linux-x64",
     "ci-reports-macos-arm64",
 )
+NON_PRODUCT_PREFIXES = (".github/", "xtask/", "docs/")
 TAG_PATTERN = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$")
 
 
@@ -28,6 +31,19 @@ def gh_json(*args: str):
         errors="replace",
     )
     return json.loads(out)
+
+
+def gh_api_optional(endpoint: str):
+    proc = subprocess.run(
+        ["gh", "api", endpoint],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        return None
+    return json.loads(proc.stdout)
 
 
 def has_required_artifacts(repo: str, run_id: int) -> bool:
@@ -87,6 +103,86 @@ def find_existing_release(repo: str, tag: str) -> dict | None:
     return None
 
 
+def remote_ref_object(repo: str, ref_path: str) -> dict | None:
+    payload = gh_api_optional(f"repos/{repo}/git/ref/{quote(ref_path, safe='/')}")
+    expected = f"refs/{ref_path}"
+    if isinstance(payload, dict) and payload.get("ref") == expected:
+        return payload
+    if isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict) and item.get("ref") == expected:
+                return item
+    return None
+
+
+def commit_touches_workflows(repo: str, sha: str) -> bool:
+    payload = gh_api_optional(f"repos/{repo}/commits/{sha}")
+    if not isinstance(payload, dict):
+        return False
+    return any(
+        item.get("filename", "").startswith(".github/workflows/")
+        for item in payload.get("files", [])
+    )
+
+
+def default_fallback_ref() -> str:
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        return ""
+    return os.environ.get("GITHUB_REF_NAME", "").strip()
+
+
+def resolve_release_target(
+    repo: str,
+    tag: str,
+    target_sha: str,
+    draft: bool,
+    fallback_ref: str | None,
+) -> tuple[str | None, str | None]:
+    if remote_ref_object(repo, f"tags/{tag}") is not None:
+        return None, None
+    if draft or not fallback_ref:
+        return target_sha, None
+    branch_ref = remote_ref_object(repo, f"heads/{fallback_ref}")
+    if branch_ref is None:
+        return target_sha, None
+    branch_sha = branch_ref.get("object", {}).get("sha")
+    if branch_sha == target_sha:
+        return fallback_ref, None
+    compare = gh_api_optional(f"repos/{repo}/compare/{target_sha}...{quote(fallback_ref, safe='/')}")
+    if not isinstance(compare, dict) or compare.get("status") != "ahead":
+        return target_sha, None
+    changed = [item.get("filename", "") for item in compare.get("files", [])]
+    if not changed or len(changed) >= 300:
+        return target_sha, None
+    touches_workflow = any(f.startswith(".github/workflows/") for f in changed) or commit_touches_workflows(
+        repo, target_sha
+    )
+    if touches_workflow and all(f.startswith(NON_PRODUCT_PREFIXES) for f in changed):
+        note = (
+            f"Target commit {target_sha[:12]} has workflow changes without an existing ref; "
+            f"creating tag {tag} on branch '{fallback_ref}' (no product source changes since CI commit)."
+        )
+        return fallback_ref, note
+    return target_sha, None
+
+
+def run_gh_release(cmd: list[str], tag: str, target_sha: str):
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.stdout:
+        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n", flush=True)
+    if proc.stderr:
+        print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr, flush=True)
+    if proc.returncode == 0:
+        return
+    if "Resource not accessible by integration" in proc.stderr:
+        raise RuntimeError(
+            f"GitHub rejected release publication for {tag} (HTTP 403). "
+            f"Target commit {target_sha[:12]} likely modifies .github/workflows/ without an existing ref; "
+            f"push the tag first: git tag {tag} {target_sha} && git push origin {tag}"
+        )
+    raise RuntimeError(f"Command failed (rc={proc.returncode}): {' '.join(cmd)}")
+
+
 def publish_github_release(
     repo: str,
     tag: str,
@@ -96,8 +192,12 @@ def publish_github_release(
     notes_file: Path,
     draft: bool,
     prerelease: bool,
+    fallback_ref: str | None = None,
 ) -> dict:
     existing = find_existing_release(repo, tag)
+    target, note = resolve_release_target(repo, tag, target_sha, draft, fallback_ref)
+    if note:
+        print(note, flush=True)
     asset_args = [str(p) for p in assets]
     title = f"mdspdf {version}"
     if existing is not None:
@@ -105,44 +205,30 @@ def publish_github_release(
             ["gh", "release", "upload", tag, *asset_args, "--clobber", "-R", repo],
             check=True,
         )
-        edit_cmd = [
-            "gh",
-            "release",
-            "edit",
-            tag,
-            "-R",
-            repo,
-            "--target",
-            target_sha,
-            "--title",
-            title,
-            "--notes-file",
-            str(notes_file),
-            f"--draft={'true' if draft else 'false'}",
-            f"--prerelease={'true' if prerelease else 'false'}",
-        ]
-        subprocess.run(edit_cmd, check=True)
+        edit_cmd = ["gh", "release", "edit", tag, "-R", repo]
+        if target:
+            edit_cmd.extend(["--target", target])
+        edit_cmd.extend(
+            [
+                "--title",
+                title,
+                "--notes-file",
+                str(notes_file),
+                f"--draft={'true' if draft else 'false'}",
+                f"--prerelease={'true' if prerelease else 'false'}",
+            ]
+        )
+        run_gh_release(edit_cmd, tag, target_sha)
     else:
-        create_cmd = [
-            "gh",
-            "release",
-            "create",
-            tag,
-            *asset_args,
-            "-R",
-            repo,
-            "--target",
-            target_sha,
-            "--title",
-            title,
-            "--notes-file",
-            str(notes_file),
-        ]
+        create_cmd = ["gh", "release", "create", tag, *asset_args, "-R", repo]
+        if target:
+            create_cmd.extend(["--target", target])
+        create_cmd.extend(["--title", title, "--notes-file", str(notes_file)])
         if draft:
             create_cmd.append("--draft")
         if prerelease:
             create_cmd.append("--prerelease")
-        subprocess.run(create_cmd, check=True)
+        run_gh_release(create_cmd, tag, target_sha)
     updated = find_existing_release(repo, tag)
     if updated is None:
         raise RuntimeError(f"Release {tag} 发布后未在列表中找到")
@@ -194,6 +280,7 @@ def cmd_publish(args):
         notes_file=args.notes.resolve(),
         draft=args.draft,
         prerelease=args.prerelease,
+        fallback_ref=args.fallback_ref or None,
     )
     write_step_summary(info, assets, args.source_run_id)
     print(
@@ -224,6 +311,7 @@ def main():
     p_pub.add_argument("--version", default="")
     p_pub.add_argument("--repo-root", type=Path)
     p_pub.add_argument("--source-run-id", default="")
+    p_pub.add_argument("--fallback-ref", default=default_fallback_ref())
     p_pub.add_argument("--draft", action="store_true")
     p_pub.add_argument("--prerelease", action="store_true")
 
