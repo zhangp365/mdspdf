@@ -28,19 +28,21 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def read_workspace_version() -> str:
-    text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+def read_workspace_version(repo_root: Path | None = None) -> str:
+    root = repo_root or ROOT
+    text = (root / "Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', text)
     if not match:
-        raise RuntimeError("无法在 Cargo.toml 读取 workspace 版本号")
+        raise RuntimeError(f"无法在 {root / 'Cargo.toml'} 读取 workspace 版本号")
     return match.group(1)
 
 
-def read_git_commit() -> str:
-    commit_file = ROOT / "BUILD_COMMIT.txt"
+def read_git_commit(repo_root: Path | None = None) -> str:
+    root = repo_root or ROOT
+    commit_file = root / "BUILD_COMMIT.txt"
     if commit_file.is_file():
         return commit_file.read_text(encoding="utf-8").strip()
-    return subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT, text=True).strip()
+    return subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, text=True).strip()
 
 
 def package_files(binary: Path, plat: Platform) -> list[tuple[str, Path, bool]]:
@@ -195,8 +197,14 @@ def verify_release_bundle(out_dir: Path, version: str, pdfium_version: str) -> d
     return recorded
 
 
-def write_release_notes(out_dir: Path, version: str, pdfium_version: str, notes_path: Path):
-    commit = read_git_commit()
+def write_release_notes(
+    out_dir: Path,
+    version: str,
+    pdfium_version: str,
+    notes_path: Path,
+    repo_root: Path | None = None,
+):
+    commit = read_git_commit(repo_root)
     rows = []
     for triple in PLATFORMS:
         info = json.loads((out_dir / f"build-info-{triple}.json").read_text(encoding="utf-8"))
@@ -206,26 +214,26 @@ def write_release_notes(out_dir: Path, version: str, pdfium_version: str, notes_
     lines = [
         f"# mdspdf {version}",
         "",
-        f"构建提交：`{commit}`（三平台静态单文件发行版，内嵌 qpdf / PDFium / opendataloader-rs）。",
+        f"Built from commit `{commit}` as self-contained static single-file binaries with embedded qpdf, PDFium, and opendataloader-rs.",
         "",
-        "## 支持基线与签名说明",
+        "## Supported Platforms & Signing Notes",
         "",
-        "- **Windows x64** (`x86_64-pc-windows-msvc`)：Windows 10/11 x64，静态 `/MT` CRT，当前未做 Authenticode 签名，下载后请核对 `SHA256SUMS`。",
-        "- **Linux x86_64** (`x86_64-unknown-linux-gnu`)：glibc >= 2.35（Ubuntu 22.04+ 等主流发行版），请核对 `SHA256SUMS`。",
-        "- **macOS arm64** (`aarch64-apple-darwin`)：Apple Silicon、macOS >= 12.0，采用链接器 ad-hoc 签名（未做 Apple 公证）；建议使用 `curl -LO` 下载并校验 `SHA256SUMS`，若通过浏览器下载后被 Gatekeeper 拦截可执行 `xattr -d com.apple.quarantine mdspdf`。",
-        "- **Pandoc（按需外部依赖）**：仅文档互转与 PDF 转 DOCX 需要系统安装 Pandoc >= 3.10；纯 PDF 操作无需 Pandoc。",
+        "- **Windows x64** (`x86_64-pc-windows-msvc`): Windows 10/11 x64, statically linked `/MT` CRT. Binaries are currently unsigned; verify `SHA256SUMS` after download.",
+        "- **Linux x86_64** (`x86_64-unknown-linux-gnu`): glibc >= 2.35 (Ubuntu 22.04+ and compatible distros). Verify `SHA256SUMS` after download.",
+        "- **macOS arm64** (`aarch64-apple-darwin`): Apple Silicon, macOS >= 12.0, ad-hoc signed by the linker (not notarized). Download via `curl -LO` and verify `SHA256SUMS`; if downloaded in a browser and blocked by Gatekeeper, run `xattr -d com.apple.quarantine mdspdf`.",
+        "- **Pandoc (optional external dependency)**: Required only for document format conversions and PDF-to-DOCX (Pandoc >= 3.10). Pure PDF operations run standalone without Pandoc.",
         "",
-        "## 三平台二进制归档",
+        "## Binary Archives",
         "",
-        "| 目标三元组 | 归档文件 | 单文件体积 | SHA-256 前缀 |",
+        "| Target | Archive | Binary Size | SHA-256 Prefix |",
         "| --- | --- | ---: | --- |",
         *rows,
         "",
-        "## GPLv3 对应源码与校验",
+        "## GPLv3 Corresponding Source & Verification",
         "",
-        f"- 主对应源码包（含 `cargo vendor` 与 qpdf/zlib/libjpeg-turbo 源码）：`mdspdf-{version}-source.tar.gz`",
-        f"- PDFium 对应源码包：`pdfium-{pdfium_version}-source.tar.xz`",
-        "- 校验和清单：`SHA256SUMS`（`sha256sum -c SHA256SUMS` / `shasum -a 256 -c SHA256SUMS` / PowerShell `Get-FileHash`）",
+        f"- Main corresponding source archive (includes `cargo vendor` and qpdf/zlib/libjpeg-turbo sources): `mdspdf-{version}-source.tar.gz`",
+        f"- PDFium corresponding source archive: `pdfium-{pdfium_version}-source.tar.xz`",
+        "- Checksums: `SHA256SUMS` (`sha256sum -c SHA256SUMS` on Linux, `shasum -a 256 -c SHA256SUMS` on macOS, or `Get-FileHash` in PowerShell)",
         "",
     ]
     notes_path.parent.mkdir(parents=True, exist_ok=True)
@@ -238,15 +246,17 @@ def main():
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--target", help="目标三元组，默认当前宿主平台")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/dist")
+    parser.add_argument("--repo-root", type=Path, help="读取 Cargo.toml / engines.lock / git commit 的源码根目录")
     parser.add_argument("--check", action="store_true", help="解包并验证产物、可执行位、版本和校验和")
     parser.add_argument("--checksums-only", action="store_true", help="只重建并核对输出目录的 SHA256SUMS 与 build-info")
     parser.add_argument("--verify-release-bundle", action="store_true", help="核对三平台包、源码包、build-info 与 SHA256SUMS 共 9 项完整发行资产")
-    parser.add_argument("--write-notes", type=Path, help="写入中文 GitHub Release 说明 Markdown")
+    parser.add_argument("--write-notes", type=Path, help="写入英文 GitHub Release 说明 Markdown")
     args = parser.parse_args()
 
     out_dir = args.output_dir.resolve()
-    version = read_workspace_version()
-    pdfium_version = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))["pdfium"]["version"]
+    repo_root = args.repo_root.resolve() if args.repo_root else ROOT
+    version = read_workspace_version(repo_root)
+    pdfium_version = json.loads((repo_root / "engines.lock").read_text(encoding="utf-8"))["pdfium"]["version"]
     if args.checksums_only:
         write_sha256sums(out_dir)
         recorded = (
@@ -255,7 +265,7 @@ def main():
             else verify_checksums_and_build_info(out_dir)
         )
         if args.write_notes:
-            write_release_notes(out_dir, version, pdfium_version, args.write_notes.resolve())
+            write_release_notes(out_dir, version, pdfium_version, args.write_notes.resolve(), repo_root=repo_root)
         print("PASS:", json.dumps({"checksums": recorded}, ensure_ascii=False))
         return
 

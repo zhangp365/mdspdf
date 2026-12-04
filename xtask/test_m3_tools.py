@@ -183,8 +183,14 @@ class M3ConsistencyTests(unittest.TestCase):
             notes = root / "release-notes.md"
             write_release_notes(dist, "0.9.0", "149.0.7809.0", notes)
             text = notes.read_text(encoding="utf-8")
-            for needle in ("mdspdf 0.9.0", "xattr -d com.apple.quarantine", "pdfium-149.0.7809.0-source.tar.xz"):
+            for needle in (
+                "# mdspdf 0.9.0",
+                "## Supported Platforms & Signing Notes",
+                "xattr -d com.apple.quarantine",
+                "pdfium-149.0.7809.0-source.tar.xz",
+            ):
                 self.assertIn(needle, text)
+            self.assertFalse(any("\u4e00" <= ch <= "\u9fff" for ch in text))
             (dist / "pdfium-149.0.7809.0-source.tar.xz").unlink()
             with self.assertRaises(RuntimeError):
                 verify_release_bundle(dist, "0.9.0", "149.0.7809.0")

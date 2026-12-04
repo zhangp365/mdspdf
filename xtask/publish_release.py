@@ -153,17 +153,17 @@ def write_step_summary(release_info: dict, assets: list[Path], run_id: str | Non
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
         return
-    status = "Draft（草稿，需在 Releases 页点击 Publish release）" if release_info.get("draft") else "已正式发布"
+    status = "Draft (publish in GitHub Releases page)" if release_info.get("draft") else "Published"
     lines = [
         f"## GitHub Release `{release_info.get('tag_name')}`",
         "",
-        f"- 状态：{status}",
-        f"- 链接：{release_info.get('html_url')}",
+        f"- Status: {status}",
+        f"- URL: {release_info.get('html_url')}",
     ]
     if run_id:
-        lines.append(f"- 来源 CI Run：`{run_id}`")
-    lines.append(f"- 资产数量：{len(assets)}")
-    lines.extend(["", "### 资产清单", ""])
+        lines.append(f"- Source CI Run: `{run_id}`")
+    lines.append(f"- Assets: {len(assets)}")
+    lines.extend(["", "### Uploaded Assets", ""])
     lines.extend(f"- `{p.name}` ({p.stat().st_size:,} B)" for p in assets)
     with Path(summary_path).open("a", encoding="utf-8", newline="\n") as stream:
         stream.write("\n".join(lines) + "\n")
@@ -178,19 +178,9 @@ def cmd_find_ci_run(args):
     print(json.dumps({"run_id": run_id, "head_sha": head_sha}, ensure_ascii=False))
 
 
-def read_version_from_root(repo_root: Path) -> str:
-    text = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', text)
-    if not match:
-        raise RuntimeError(f"无法在 {repo_root / 'Cargo.toml'} 读取版本号")
-    return match.group(1)
-
-
 def cmd_publish(args):
     repo_root = args.repo_root.resolve() if args.repo_root else ROOT
-    version = args.version or (
-        read_version_from_root(repo_root) if args.repo_root else read_workspace_version()
-    )
+    version = args.version or read_workspace_version(repo_root)
     lock_path = repo_root / "engines.lock"
     pdfium_version = json.loads(lock_path.read_text(encoding="utf-8"))["pdfium"]["version"]
     tag = validate_tag(args.tag or f"v{version}")
