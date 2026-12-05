@@ -5,13 +5,13 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 from urllib.parse import quote
 
 from platforms import ensure_utf8_stdio
-from release import expected_release_assets, read_workspace_version
+from release import expected_release_assets, read_workspace_version, verify_release_bundle
+from release_version import require_matching_version, version_from_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_ARTIFACTS = (
@@ -20,7 +20,6 @@ REQUIRED_ARTIFACTS = (
     "ci-reports-macos-arm64",
 )
 NON_PRODUCT_PREFIXES = (".github/", "xtask/", "docs/")
-TAG_PATTERN = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$")
 
 
 def gh_json(*args: str):
@@ -81,12 +80,12 @@ def resolve_ci_run(repo: str, workflow: str, explicit_run_id: str | None) -> tup
 
 def validate_tag(tag: str) -> str:
     cleaned = tag.strip()
-    if not TAG_PATTERN.match(cleaned):
-        raise RuntimeError(f"非法 Release tag：{cleaned}")
+    version_from_tag(cleaned)
     return cleaned
 
 
 def collect_release_assets(dist_dir: Path, version: str, pdfium_version: str) -> list[Path]:
+    verify_release_bundle(dist_dir, version, pdfium_version)
     _, expected_all = expected_release_assets(version, pdfium_version)
     assets = [dist_dir / name for name in expected_all]
     missing = [p.name for p in assets if not p.is_file()]
@@ -194,6 +193,7 @@ def publish_github_release(
     prerelease: bool,
     fallback_ref: str | None = None,
 ) -> dict:
+    require_matching_version(tag, version)
     existing = find_existing_release(repo, tag)
     target, note = resolve_release_target(repo, tag, target_sha, draft, fallback_ref)
     if note:
@@ -270,6 +270,7 @@ def cmd_publish(args):
     lock_path = repo_root / "engines.lock"
     pdfium_version = json.loads(lock_path.read_text(encoding="utf-8"))["pdfium"]["version"]
     tag = validate_tag(args.tag or f"v{version}")
+    require_matching_version(tag, version)
     assets = collect_release_assets(args.dist_dir.resolve(), version, pdfium_version)
     info = publish_github_release(
         repo=args.repo,

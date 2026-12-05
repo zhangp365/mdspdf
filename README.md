@@ -257,6 +257,12 @@ cargo build --locked --release -p mdspdf-cli
 
 > **Windows PowerShell tip**: If a newly installed `cargo` is not yet in your open terminal `PATH`, run `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"` before `cargo build`. If qpdf is already built locally, use `python xtask/native.py --only-pdfium`.
 
+### Publish a Release
+
+Push a version tag such as `v0.9.1` to run all three CI platforms and publish a stable GitHub Release after they pass. CI uses the tag version for the binary, archive names, release title, and corresponding source. The source archive includes the same version in `Cargo.toml` and `Cargo.lock` for offline rebuilds. For a local tagged build, run `python xtask/release_version.py --tag v0.9.1` before building.
+
+The **CI** workflow also supports manual runs: set `release_tag` to choose the build version and enable `publish_release` to publish. **Release From Latest CI** reuses existing artifacts and reads their version from the three `build-info` files; its optional tag must match that version. To publish a different version, run CI again with the desired tag.
+
 <details>
 <summary>Verification, acceptance test suite & release packaging commands</summary>
 

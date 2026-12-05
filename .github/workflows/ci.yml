@@ -12,7 +12,7 @@ on:
         required: false
         default: false
       release_tag:
-        description: 'Release tag (empty defaults to v<Cargo.toml version>, e.g. v0.9.0)'
+        description: 'Release tag and build version (empty uses selected tag or Cargo.toml version)'
         type: string
         required: false
         default: ''
@@ -29,6 +29,7 @@ on:
 permissions:
   contents: read
 env:
+  MDSPDF_RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
   CARGO_INCREMENTAL: "0"
@@ -39,6 +40,8 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - name: Set build version from release tag
+        run: python xtask/release_version.py
       - uses: actions/cache@v4
         with:
           path: |
@@ -97,6 +100,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Set build version from release tag
+        run: python3 xtask/release_version.py
       - uses: actions/cache@v4
         with:
           path: |
@@ -122,6 +127,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Set build version from release tag
+        run: python3 xtask/release_version.py
       - uses: actions/cache@v4
         with:
           path: |
@@ -157,6 +164,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Set release version from tag
+        run: python3 xtask/release_version.py
       - uses: actions/download-artifact@v4
         with:
           pattern: ci-reports-*
@@ -173,7 +182,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          INPUT_RELEASE_TAG: ${{ env.MDSPDF_RELEASE_TAG }}
           INPUT_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
           INPUT_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
         run: |

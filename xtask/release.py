@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import subprocess
@@ -15,6 +14,7 @@ import tempfile
 import zipfile
 
 from platforms import PLATFORMS, Platform, ensure_utf8_stdio, resolve_platform
+from release_version import read_workspace_version
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
@@ -26,15 +26,6 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def read_workspace_version(repo_root: Path | None = None) -> str:
-    root = repo_root or ROOT
-    text = (root / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', text)
-    if not match:
-        raise RuntimeError(f"无法在 {root / 'Cargo.toml'} 读取 workspace 版本号")
-    return match.group(1)
 
 
 def read_git_commit(repo_root: Path | None = None) -> str:
@@ -190,6 +181,11 @@ def verify_release_bundle(out_dir: Path, version: str, pdfium_version: str) -> d
     missing = [name for name in expected_all if not (out_dir / name).is_file()]
     if missing:
         raise RuntimeError(f"发行目录缺少必需资产：{missing}")
+    for triple, plat in PLATFORMS.items():
+        info = json.loads((out_dir / f"build-info-{triple}.json").read_text(encoding="utf-8"))
+        if (info["version"] != version or info["target"] != triple
+                or info["archive"] != f"mdspdf-{version}-{triple}{plat.package_ext}"):
+            raise RuntimeError(f"build-info 版本、平台或包名不一致：{triple}")
     recorded = verify_checksums_and_build_info(out_dir)
     missing_sums = [name for name in expected_archives if name not in recorded]
     if missing_sums:
@@ -212,8 +208,6 @@ def write_release_notes(
             f"| `{triple}` | `{info['archive']}` | {info['binary_bytes']:,} B | `{info['archive_sha256'][:16]}...` |"
         )
     lines = [
-        f"# mdspdf {version}",
-        "",
         f"Built from commit `{commit}` as self-contained static single-file binaries with embedded qpdf, PDFium, and opendataloader-rs.",
         "",
         "## Supported Platforms & Signing Notes",

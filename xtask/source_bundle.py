@@ -15,6 +15,7 @@ import urllib.request
 
 from platforms import ensure_utf8_stdio
 from release import read_git_commit, read_workspace_version, sha256_file, write_sha256sums
+from release_version import set_workspace_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,11 +53,12 @@ def write_offline_cargo_config(repo_dir: Path, vendor_toml: str):
     config_path.write_text(merged, encoding="utf-8", newline="\n")
 
 
-def build_main_source_bundle(out_dir: Path) -> Path:
-    version = read_workspace_version()
-    commit = read_git_commit()
-    lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
-    cache = ROOT / "target/downloads"
+def build_main_source_bundle(out_dir: Path, repo_root: Path | None = None) -> Path:
+    root = repo_root or ROOT
+    version = read_workspace_version(root)
+    commit = read_git_commit(root)
+    lock = json.loads((root / "engines.lock").read_text(encoding="utf-8"))
+    cache = root / "target/downloads"
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle_name = f"mdspdf-{version}-source"
     archive = out_dir / f"{bundle_name}.tar.gz"
@@ -65,9 +67,10 @@ def build_main_source_bundle(out_dir: Path) -> Path:
         stage_root = Path(tmp) / bundle_name
         stage_root.mkdir()
         git_tar = Path(tmp) / "git-tree.tar"
-        subprocess.run(["git", "archive", "--format=tar", "-o", str(git_tar), "HEAD"], cwd=ROOT, check=True)
+        subprocess.run(["git", "archive", "--format=tar", "-o", str(git_tar), "HEAD"], cwd=root, check=True)
         with tarfile.open(git_tar) as tf:
             tf.extractall(stage_root)
+        set_workspace_version(stage_root, version)
         (stage_root / "BUILD_COMMIT.txt").write_text(f"{commit}\n", encoding="utf-8", newline="\n")
 
         vendor_cfg = subprocess.check_output(
@@ -114,11 +117,12 @@ def collect_args_gn(pdfium: dict, cache: Path, args_dir: Path, args_gn_dir: Path
     return args_hashes
 
 
-def build_pdfium_source_bundle(out_dir: Path, args_gn_dir: Path | None = None) -> Path:
-    lock = json.loads((ROOT / "engines.lock").read_text(encoding="utf-8"))
+def build_pdfium_source_bundle(out_dir: Path, args_gn_dir: Path | None = None, repo_root: Path | None = None) -> Path:
+    root = repo_root or ROOT
+    lock = json.loads((root / "engines.lock").read_text(encoding="utf-8"))
     pdfium = lock["pdfium"]
     version = pdfium["version"]
-    cache = ROOT / "target/downloads"
+    cache = root / "target/downloads"
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle_name = f"pdfium-{version}-source"
     archive = out_dir / f"{bundle_name}.tar.xz"
@@ -165,12 +169,12 @@ def build_pdfium_source_bundle(out_dir: Path, args_gn_dir: Path | None = None) -
 
 
 def verify_offline_rebuild(source_archive: Path, native_dir: Path):
-    version = read_workspace_version()
     with tempfile.TemporaryDirectory(prefix="mdspdf-offline-rebuild-") as tmp:
         root = Path(tmp)
         with tarfile.open(source_archive) as tf:
             tf.extractall(root)
         src_dir = next(p for p in root.iterdir() if p.is_dir())
+        version = read_workspace_version(src_dir)
         if (src_dir / ".git").exists():
             raise RuntimeError("源码包不应包含 .git 目录")
         env = dict(os.environ)
@@ -201,6 +205,7 @@ def main():
     ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/dist")
+    parser.add_argument("--repo-root", type=Path, default=ROOT, help="对应 CI 提交的源码根目录")
     parser.add_argument("--pdfium-source", action="store_true", help="同时生成 pdfium-149.0.7809.0-source.tar.xz")
     parser.add_argument("--args-gn-dir", type=Path, help="包含 <target>.args.gn 的目录，优先于下载缓存")
     parser.add_argument("--verify-offline", type=Path, help="验证指定源码包离线构建，需配合 --native-dir")
@@ -214,10 +219,10 @@ def main():
         return
 
     out_dir = args.output_dir.resolve()
-    build_main_source_bundle(out_dir)
+    build_main_source_bundle(out_dir, repo_root=args.repo_root.resolve())
     if args.pdfium_source:
         args_gn_dir = args.args_gn_dir.resolve() if args.args_gn_dir else None
-        build_pdfium_source_bundle(out_dir, args_gn_dir=args_gn_dir)
+        build_pdfium_source_bundle(out_dir, args_gn_dir=args_gn_dir, repo_root=args.repo_root.resolve())
 
 
 if __name__ == "__main__":

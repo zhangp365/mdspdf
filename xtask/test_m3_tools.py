@@ -185,12 +185,13 @@ class M3ConsistencyTests(unittest.TestCase):
             write_release_notes(dist, "0.9.0", "149.0.7809.0", notes)
             text = notes.read_text(encoding="utf-8")
             for needle in (
-                "# mdspdf 0.9.0",
                 "## Supported Platforms & Signing Notes",
                 "xattr -d com.apple.quarantine",
                 "pdfium-149.0.7809.0-source.tar.xz",
             ):
                 self.assertIn(needle, text)
+            self.assertTrue(text.startswith("Built from commit `"))
+            self.assertFalse(any(line.startswith("# ") for line in text.splitlines()))
             self.assertFalse(any("\u4e00" <= ch <= "\u9fff" for ch in text))
             (dist / "pdfium-149.0.7809.0-source.tar.xz").unlink()
             with self.assertRaises(RuntimeError):
