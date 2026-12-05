@@ -9,6 +9,8 @@ pub struct ExtractedPage {
     pub markdown: String,
     pub needs_ocr: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_encoding_issues: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_ocr_text_layer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_vector_outlined_text: bool,

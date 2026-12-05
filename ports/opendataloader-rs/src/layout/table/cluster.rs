@@ -11,6 +11,18 @@ use crate::model::{
 mod compact;
 mod single_column;
 mod text_grid;
+mod vertical_rules;
+
+pub fn detect_vertical_rule_tables(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    used: &[bool],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    vertical_rules::detect(page, spans, lines, rects, used, existing)
+}
 
 pub fn detect_compact_schema_tables(
     page: PageIndex,
@@ -45,6 +57,14 @@ const MAX_BODY_ROW_GAP_PT: f32 = 56.0;
 const MAX_BORDERLESS_ROW_GAP_RATIO: f32 = 3.0;
 const MAX_WIDE_RUN_RATIO: f32 = 0.65;
 const ALIGN_TOL_RATIO: f32 = 0.8;
+
+fn small_text_scale(font_size: f32) -> f32 {
+    (font_size / 8.0).clamp(0.25, 1.0)
+}
+
+fn cell_merge_gap(font_size: f32) -> f32 {
+    (font_size * CELL_MERGE_GAP_RATIO).max(MIN_CELL_MERGE_GAP * small_text_scale(font_size))
+}
 
 #[derive(Clone, Debug)]
 pub struct DetectedClusterTable {
@@ -1379,11 +1399,61 @@ fn build_borderless_table_from_block(
     }
     let refined_block = resegment_block_by_aligned_gutters(block);
     let active_block = refined_block.as_deref().unwrap_or(block);
-    let (header_slice, body_slice) = if active_block.len() >= 3 {
-        (&active_block[..1], &active_block[1..])
-    } else {
-        (&active_block[..0], active_block)
-    };
+    // Infer columns from quantitative records, not from left-aligned schema
+    // labels above right-aligned values. A wrapped schema can occupy more
+    // than one baseline and must not invent extra columns.
+    let first_record = active_block
+        .iter()
+        .position(|b| {
+            b.runs
+                .iter()
+                .filter(|r| {
+                    crate::layout::numbers::is_formatted_number(
+                        r.text.trim_start_matches(['*', '–']),
+                    )
+                })
+                .count()
+                >= 2
+        })
+        .filter(|&i| (2..=4).contains(&i))
+        .unwrap_or(usize::from(active_block.len() >= 3));
+    let legacy_header = usize::from(active_block.len() >= 3);
+    build_borderless_with_schema(
+        page,
+        page_width,
+        active_block,
+        page_spans,
+        rects,
+        precision,
+        legacy_header,
+    )
+    .or_else(|| {
+        if first_record != legacy_header {
+            build_borderless_with_schema(
+                page,
+                page_width,
+                active_block,
+                page_spans,
+                rects,
+                precision,
+                first_record,
+            )
+        } else {
+            None
+        }
+    })
+}
+
+fn build_borderless_with_schema(
+    page: PageIndex,
+    page_width: f32,
+    active_block: &[RowBand],
+    page_spans: &[StyledSpan],
+    rects: &[FilledRect],
+    precision: BorderlessPrecision,
+    header_end: usize,
+) -> Option<Table> {
+    let (header_slice, body_slice) = active_block.split_at(header_end);
     let mut cols = extract_column_intervals(body_slice, active_block);
     if cols.len() >= 2 {
         refine_cols_with_header_runs(&mut cols, header_slice);
@@ -1470,11 +1540,44 @@ fn has_strong_borderless_table_evidence(
     if data_cols >= 2 {
         return true;
     }
+    if data_cols == 1 && has_label_value_records(bands, cols) {
+        return true;
+    }
     let has_shading = has_table_shading_rects(block_bbox, bands, rects);
     if has_shading && (data_cols >= 1 || (cols.len() >= 3 && !has_prose_wall_column(bands, cols))) {
         return true;
     }
     false
+}
+
+fn has_label_value_records(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if cols.len() != 2 || bands.len() < 4 || !has_column_alignment(bands, cols) {
+        return false;
+    }
+    let mut records = 0;
+    let mut formatted = 0;
+    for band in bands {
+        if band.runs.len() != 2 {
+            continue;
+        }
+        let label = band.runs[0].text.trim();
+        let value = band.runs[1].text.trim();
+        if label.chars().any(char::is_alphabetic)
+            && label.chars().count() <= 72
+            && label.split_whitespace().count() <= 9
+            && !label.ends_with(['.', '?', '!', ':'])
+            && crate::layout::numbers::is_formatted_number(value)
+        {
+            records += 1;
+            formatted += usize::from(
+                value.contains([',', '.', '€', '$', '£', '%'])
+                    || value.split_whitespace().count() > 1,
+            );
+        }
+    }
+    // Decimal/amount syntax separates a quantitative register from a ToC,
+    // numbered list, date sidebar or two prose columns.
+    records >= 3 && records * 5 >= (bands.len() - 1) * 4 && formatted * 5 >= records * 4
 }
 
 fn looks_like_toc_block(bands: &[RowBand], cols: &[ColInterval]) -> bool {
@@ -1789,13 +1892,23 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
     }
     let mut gutters: Vec<f32> = Vec::new();
     let mut has_compact_gutter = false;
+    let scale = block
+        .iter()
+        .map(|b| small_text_scale(b.font_size))
+        .fold(1.0_f32, f32::min);
     for pair in merged.windows(2) {
         let gap_l = pair[0].1;
         let gap_r = pair[1].0;
         let gap = gap_r - gap_l;
-        if gap >= MIN_COL_SEPARATOR_GAP {
+        let small_numeric_gap = scale < 1.0 && gutter_has_numeric_anchor(block, gap_l, gap_r);
+        if gap >= MIN_COL_SEPARATOR_GAP
+            || (gap >= MIN_COL_SEPARATOR_GAP * scale && small_numeric_gap)
+        {
             gutters.push(0.5 * (gap_l + gap_r));
-        } else if gap >= 2.0 && gutter_has_strong_column_anchor(block, gap_l, gap_r) {
+        } else if gap >= 2.0 * scale
+            && (gap >= 2.0 || small_numeric_gap)
+            && gutter_has_strong_column_anchor(block, gap_l, gap_r)
+        {
             gutters.push(0.5 * (gap_l + gap_r));
             has_compact_gutter = true;
         }
@@ -1823,6 +1936,19 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
             })
             .collect(),
     )
+}
+
+fn gutter_has_numeric_anchor(block: &[RowBand], left: f32, right: f32) -> bool {
+    block
+        .iter()
+        .filter(|b| {
+            b.raw_tokens.iter().any(|t| {
+                ((t.bbox.right.0 - left).abs() < 1.5 || (t.bbox.left.0 - right).abs() < 1.5)
+                    && looks_numeric_cell(t.text.trim())
+            })
+        })
+        .count()
+        >= 3
 }
 
 fn gutter_has_strong_column_anchor(block: &[RowBand], gap_l: f32, gap_r: f32) -> bool {
@@ -1856,7 +1982,7 @@ fn rebuild_band_runs_with_gutters(band: &RowBand, gutters: &[f32]) -> RowBand {
     sorted.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let mut runs: Vec<TokenRun> = Vec::new();
     for token in sorted {
-        let merge_gap = (token.font_size * CELL_MERGE_GAP_RATIO).max(MIN_CELL_MERGE_GAP);
+        let merge_gap = cell_merge_gap(token.font_size);
         if let Some(last) = runs.last_mut() {
             let crosses_gutter = gutters
                 .iter()
@@ -1929,7 +2055,7 @@ fn expand_spans_by_wide_gaps(
 
 fn split_span_by_wide_gaps(span: &StyledSpan, out: &mut Vec<StyledSpan>) {
     let chars: Vec<char> = span.text.chars().collect();
-    if chars.len() < 4 {
+    if chars.len() < 4 || crate::layout::numbers::is_atomic_number(span) {
         out.push(span.clone());
         return;
     }
@@ -2085,7 +2211,7 @@ fn coalesce_row_runs(row: &[&StyledSpan]) -> RowBand {
         fs_sum += span.font_size.0;
         let token = token_run_from_span(span);
         raw_tokens.push(token.clone());
-        let merge_gap = (span.font_size.0 * CELL_MERGE_GAP_RATIO).max(MIN_CELL_MERGE_GAP);
+        let merge_gap = cell_merge_gap(span.font_size.0);
         if let Some(last) = runs.last_mut()
             && span.bbox.left.0 - last.bbox.right.0 < merge_gap
         {
@@ -2510,6 +2636,10 @@ fn cols_have_valid_gaps(
     cols: &[ColInterval],
     has_horizontal_rules: bool,
 ) -> bool {
+    let scale = bands
+        .iter()
+        .map(|b| small_text_scale(b.font_size))
+        .fold(1.0_f32, f32::min);
     let min_gap = if has_horizontal_rules {
         MIN_COL_SEPARATOR_GAP * 0.5
     } else {
@@ -2517,8 +2647,8 @@ fn cols_have_valid_gaps(
     };
     cols.windows(2).all(|w| {
         let gap = w[1].left - w[0].right;
-        gap >= min_gap
-            || (gap >= 2.0 && gutter_has_strong_column_anchor(bands, w[0].right, w[1].left))
+        gap >= min_gap * scale
+            || (gap >= 2.0 * scale && gutter_has_strong_column_anchor(bands, w[0].right, w[1].left))
     })
 }
 

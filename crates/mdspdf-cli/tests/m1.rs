@@ -628,6 +628,13 @@ fn errors_stdout_overwrite_and_partial_delivery() {
     );
     assert_eq!(result["processed_pages"], serde_json::json!([1]));
     assert_eq!(result["skipped_pages"], serde_json::json!([2]));
+    assert_eq!(result["status"], "partial");
+    assert!(output.is_file());
+    assert!(
+        fs::read_to_string(&output)
+            .unwrap()
+            .contains("source page 1")
+    );
     for pages in ["0", "3", "2-1", "even,3"] {
         let result = report(
             &[

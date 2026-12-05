@@ -128,6 +128,12 @@ impl SpanCollector {
 
     fn finish(mut self) -> (Vec<TextSpan>, CharMetrics) {
         self.flush();
+        self.counts.decorative_unmapped_chars = self
+            .spans
+            .iter()
+            .filter(|s| s.is_unmapped_leader())
+            .map(|s| s.char_count)
+            .sum();
         (self.spans, self.counts)
     }
 }

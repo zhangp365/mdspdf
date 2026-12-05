@@ -602,16 +602,19 @@ fn merged_continuation_table_page_does_not_trigger_false_needs_ocr() {
     let p0 = build_page(0, &[("科目", "金额"), ("收入", "100"), ("成本", "60")]);
     let p1 = build_page(1, &[("科目", "金额"), ("费用", "20"), ("利润", "20")]);
     let p2 = make_raw_page(2, 595.0, 842.0, Vec::new());
+    let mut p3 = make_raw_page(3, 595.0, 842.0, Vec::new());
+    p3.stats.needs_ocr = true;
 
     let layout = analyze_document(
-        &make_raw_document(vec![p0, p1, p2]),
+        &make_raw_document(vec![p0, p1, p2, p3]),
         &LayoutConfig::default(),
     );
     let output: DocumentOutput = render_document(&layout, &MarkdownConfig::default());
     assert!(!output.pages[0].needs_ocr);
     assert!(!output.pages[1].needs_ocr);
-    assert!(output.pages[2].needs_ocr);
-    assert_eq!(output.pages_needing_ocr_one_based(), vec![3]);
+    assert!(!output.pages[2].needs_ocr);
+    assert!(output.pages[3].needs_ocr);
+    assert_eq!(output.pages_needing_ocr_one_based(), vec![4]);
     assert!(output.combined_markdown().contains("利润"));
 }
 

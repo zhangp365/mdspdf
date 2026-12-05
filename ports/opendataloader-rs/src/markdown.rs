@@ -9,7 +9,7 @@ use crate::{
         is_pdf_whitespace,
     },
 };
-use std::{collections::HashSet, fmt::Write as _};
+use std::fmt::Write as _;
 
 const LIST_SEPARATOR_MD: &str = "<!-- -->";
 
@@ -96,12 +96,13 @@ impl DocumentOutput {
 }
 
 pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> DocumentOutput {
-    let covered_by_tables = collect_merged_table_pages(doc);
     let mut pages = Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
         let markdown = render_page(page, config);
-        let needs_ocr = page.stats.needs_ocr
-            || (markdown.trim().is_empty() && !covered_by_tables.contains(&page.index));
+        // Empty output can be a blank divider, removed running furniture, or
+        // a continuation table moved to the preceding page. OCR is decided
+        // from source text/image/vector evidence, never Markdown emptiness.
+        let needs_ocr = page.stats.needs_ocr;
         pages.push(PageOutput {
             page: page.index,
             markdown,
@@ -372,36 +373,6 @@ fn is_thematic_break_line(rest: &str) -> bool {
         }
     }
     count >= 3
-}
-
-fn collect_merged_table_pages(doc: &LayoutDocument) -> HashSet<PageIndex> {
-    let mut pages = HashSet::new();
-    for page in &doc.pages {
-        collect_table_pages_in_nodes(&page.nodes, &mut pages);
-    }
-    pages
-}
-
-fn collect_table_pages_in_nodes(nodes: &[LayoutNode], pages: &mut HashSet<PageIndex>) {
-    for node in nodes {
-        match node {
-            LayoutNode::Table(table) => {
-                for seg in &table.page_segments {
-                    pages.insert(seg.page);
-                }
-                for p in table.page.zero_based()..=table.end_page.zero_based() {
-                    pages.insert(PageIndex::from_zero_based(p));
-                }
-            }
-            LayoutNode::List(list) => {
-                for item in &list.items {
-                    collect_table_pages_in_nodes(&item.contents, pages);
-                }
-            }
-            LayoutNode::HeaderFooter(hf) => collect_table_pages_in_nodes(&hf.contents, pages),
-            _ => {}
-        }
-    }
 }
 
 struct IndentingWriter {

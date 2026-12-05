@@ -27,14 +27,30 @@ pub fn report(args: &[&OsStr], code: i32) -> Value {
     serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)))
 }
-pub fn pdf(path: &Path, count: u32, blank_last: bool) {
+pub fn pdf(path: &Path, count: u32, scan_last: bool) {
     let mut doc = Document::load_mem(include_bytes!("../../../../assets/probe.pdf")).unwrap();
     let first = *doc.get_pages().get(&1).unwrap();
     let mut kids = Vec::new();
+    // A truly blank page does not need OCR. Model a scan with a page-sized
+    // raster instead of relying on an empty content stream as a scan proxy.
+    let scan = doc.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject", "Subtype"=>"Image", "Width"=>16, "Height"=>16,
+            "ColorSpace"=>"DeviceRGB", "BitsPerComponent"=>8,
+        },
+        vec![180; 16 * 16 * 3],
+    ));
     for n in 1..=count {
         let mut page = doc.get_dictionary(first).unwrap().clone();
-        let content = if blank_last && n == count {
-            String::new()
+        let content = if scan_last && n == count {
+            let mut resources = match page.get(b"Resources").unwrap() {
+                Object::Reference(id) => doc.get_dictionary(*id).unwrap().clone(),
+                Object::Dictionary(resources) => resources.clone(),
+                other => panic!("unexpected resources: {other:?}"),
+            };
+            resources.set("XObject", dictionary! { "Scan"=>scan });
+            page.set("Resources", resources);
+            "q 612 0 0 792 0 0 cm /Scan Do Q".to_owned()
         } else {
             format!("BT /F1 12 Tf 30 700 Td (Unique source page {n}) Tj ET")
         };

@@ -359,7 +359,7 @@ fn build_table_collection(
         used_lines,
         &filtered.spans,
     );
-    let filtered_grids = grid_result
+    let filtered_grids: Vec<_> = grid_result
         .grids
         .into_iter()
         .filter(|g| {
@@ -371,7 +371,32 @@ fn build_table_collection(
             )
         })
         .collect();
-    let mut collection = TableBordersCollection::from_grids(filtered_grids);
+    let mut collection = TableBordersCollection::new();
+    let mut vertical = cluster::detect_vertical_rule_tables(
+        filtered.page,
+        &filtered.spans,
+        &filtered.lines,
+        &filtered.rects,
+        used_lines,
+        &collection,
+    );
+    // Do not replace a larger measured grid with a cropped body fragment.
+    // The sparse-rule recovery is allowed to refine the same envelope, or
+    // recover a full table around a small isolated header grid.
+    vertical.retain(|candidate| {
+        !filtered_grids.iter().any(|grid| {
+            candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
+                && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
+        })
+    });
+    push_cluster_tables(&mut collection, vertical);
+    for grid in filtered_grids {
+        collection.push_non_overlapping_entry(TableBorderEntry {
+            table: grid.table,
+            double_rule_ys: grid.double_rule_ys,
+            used_line_indices: grid.used_line_indices,
+        });
+    }
     let ruled = cluster::detect_horizontal_rule_tables_with_rects(
         filtered.page,
         filtered.page_box,

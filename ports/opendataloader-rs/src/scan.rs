@@ -22,6 +22,7 @@ const MAX_OCR_LAYER_VISIBLE_CHARS: usize = 10;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CharMetrics {
+    pub decorative_unmapped_chars: usize,
     pub total_chars: usize,
     pub non_whitespace_chars: usize,
     pub visible_non_whitespace_chars: usize,
@@ -69,12 +70,17 @@ pub fn evaluate_page_stats_with_vectors(
         && metrics.visible_non_whitespace_chars < MAX_OCR_LAYER_VISIBLE_CHARS;
 
     let has_encoding_issues = detect_encoding_issues(metrics, corrupted, invalid_char_ratio);
+    let body_corrupted = corrupted.saturating_sub(metrics.decorative_unmapped_chars);
+    let body_chars = metrics
+        .non_whitespace_chars
+        .saturating_sub(metrics.decorative_unmapped_chars);
+    let body_invalid_ratio = body_corrupted as f32 / body_chars.max(1) as f32;
     let needs_ocr = has_vector_outlined_text
         || detect_needs_ocr(
-            metrics.non_whitespace_chars,
+            body_chars,
             valid_chars,
-            corrupted,
-            invalid_char_ratio,
+            body_corrupted,
+            body_invalid_ratio,
             image_coverage_ratio,
             max_image_coverage_ratio,
         );

@@ -237,6 +237,34 @@ fn assign_item_to_cells(
         TableInputItem::Span(span) => {
             let before = span.slice_before_x(table.bbox.left.0);
             let after = span.slice_after_x(table.bbox.right.0);
+            // Inferred gutters can pass through a glyph's overhang. Do not
+            // invent fragments of one word or one amount in adjacent cells.
+            if table.is_borderless
+                && cell_ids.len() > 1
+                && before.is_none()
+                && after.is_none()
+                && (crate::layout::numbers::is_atomic_number(&span)
+                    || (!span.text.chars().any(is_pdf_whitespace)
+                        && span.text.chars().any(char::is_alphabetic)))
+            {
+                let cid = if crate::layout::numbers::is_atomic_number(&span) {
+                    cell_ids
+                        .iter()
+                        .copied()
+                        .max_by(|a, b| {
+                            span.bbox
+                                .overlap_area(table.cells[a.index()].bbox)
+                                .total_cmp(&span.bbox.overlap_area(table.cells[b.index()].bbox))
+                        })
+                        .unwrap()
+                } else {
+                    // Descriptive words belong to the label where they start,
+                    // even when an inferred boundary crosses a long overhang.
+                    cell_ids[0]
+                };
+                buckets[cid.index()].push(TableInputItem::Span(span));
+                return;
+            }
             if cell_ids.len() > 1 {
                 for &cid in cell_ids {
                     let cell_box = table.cells[cid.index()].bbox;
@@ -378,7 +406,7 @@ fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<Layou
 }
 
 fn process_table_cell_content(
-    items: Vec<TableInputItem>,
+    mut items: Vec<TableInputItem>,
     collection: &mut TableBordersCollection,
     ctx: &TableProcessContext<'_>,
     depth: usize,
@@ -387,6 +415,7 @@ fn process_table_cell_content(
     if items.is_empty() {
         return Vec::new();
     }
+    remove_spaced_dot_leaders(&mut items);
     let nested = process_table_borders_with_depth(items, collection, ctx, depth);
     consumed_line_indices.extend(nested.consumed_line_indices);
     let mut nodes = build_cell_initial_nodes(nested.remaining_items, nested.emitted_nodes, ctx);
@@ -397,6 +426,52 @@ fn process_table_cell_content(
     nodes = list::process_lists_from_text_nodes(nodes);
     heading::process_headings(&mut nodes, true);
     nodes
+}
+
+fn remove_spaced_dot_leaders(items: &mut Vec<TableInputItem>) {
+    if !items.iter().any(
+        |item| matches!(item, TableInputItem::Span(s) if s.text.chars().any(char::is_alphabetic)),
+    ) {
+        return;
+    }
+    let dots: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            if let TableInputItem::Span(s) = item
+                && s.text.trim() == "."
+            {
+                Some((i, s))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if dots.len() < 3 {
+        return;
+    }
+    let mut remove = vec![false; items.len()];
+    for trio in dots.windows(3) {
+        let fs = trio[0].1.font_size.0;
+        let dx0 = trio[1].1.bbox.left.0 - trio[0].1.bbox.left.0;
+        let dx1 = trio[2].1.bbox.left.0 - trio[1].1.bbox.left.0;
+        if (fs * 0.35..=fs * 2.0).contains(&dx0)
+            && (dx0 - dx1).abs() <= fs * 0.2
+            && trio
+                .iter()
+                .all(|(_, s)| (s.baseline.0 - trio[0].1.baseline.0).abs() <= fs * 0.2)
+        {
+            for &(i, _) in trio {
+                remove[i] = true;
+            }
+        }
+    }
+    let mut index = 0;
+    items.retain(|_| {
+        let keep = !remove[index];
+        index += 1;
+        keep
+    });
 }
 
 fn build_cell_initial_nodes(
@@ -570,7 +645,9 @@ fn normalize_undersegmented_coarse_rows(
     let mut splits: Vec<Option<Vec<CoarseSubBand>>> = Vec::with_capacity(table.row_count());
     let mut any_split = false;
     for r in 0..table.row_count() {
-        let split = if is_splittable_coarse_row(&table, r) {
+        let split = if table.rows[r].is_header_row {
+            None
+        } else if is_splittable_coarse_row(&table, r) {
             detect_coarse_row_sub_bands(&table, r, &orig_buckets, config)
         } else if is_splittable_wide_coarse_row(&table, r) {
             detect_wide_coarse_row_sub_bands(&table, r, &orig_buckets, config)
@@ -760,7 +837,7 @@ fn split_span_for_wide_table_cell(
 ) -> Vec<StyledSpan> {
     let text = span.text.as_str();
     let total_chars = text.chars().count();
-    if total_chars <= 1 {
+    if total_chars <= 1 || crate::layout::numbers::is_atomic_number(span) {
         return vec![span.clone()];
     }
     // Check if the span actually crosses a column boundary inside [col_start, col_end).

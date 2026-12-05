@@ -52,6 +52,8 @@ pub struct FilteredPage {
 }
 
 pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
+    let upright = super::rotation::upright_page(raw);
+    let raw = upright.as_ref();
     let page_box = raw.effective_box();
     let mut spans = build_initial_spans(raw);
     let mut images = raw.images.clone();
@@ -97,6 +99,9 @@ fn build_initial_spans(raw: &RawPage) -> Vec<StyledSpan> {
     let ocr_only_page = is_ocr_layered_scan(&raw.stats);
     let mut spans = Vec::with_capacity(raw.texts.len());
     for raw_span in &raw.texts {
+        if raw_span.is_unmapped_leader() {
+            continue;
+        }
         let mut span = StyledSpan::from_raw(raw_span);
         if !ocr_only_page
             && is_intrinsically_invisible(
@@ -531,7 +536,7 @@ pub fn split_spans_by_wide_whitespace(spans: Vec<StyledSpan>) -> Vec<StyledSpan>
 
 fn split_single_span_by_wide_whitespace(span: StyledSpan, out: &mut Vec<StyledSpan>) {
     let count = span.char_len();
-    if count < 3 || span.symbol_ends.len() != count + 1 {
+    if count < 3 || span.symbol_ends.len() != count + 1 || super::numbers::is_atomic_number(&span) {
         out.push(span);
         return;
     }

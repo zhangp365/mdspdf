@@ -49,6 +49,7 @@ fn to_extracted_pages(output: DocumentOutput) -> Vec<ExtractedPage> {
             page: page.page.one_based(),
             markdown: page.markdown,
             needs_ocr: page.needs_ocr,
+            has_encoding_issues: page.has_encoding_issues,
             has_ocr_text_layer: page.has_ocr_text_layer,
             has_vector_outlined_text: page.has_vector_outlined_text,
         })

@@ -490,6 +490,19 @@ pub struct TextSpan {
 }
 
 impl TextSpan {
+    /// Repeated unmapped glyphs with dot-sized ink, rather than unreadable
+    /// body characters. Keep the raw warning, but do not demand body OCR.
+    pub(crate) fn is_unmapped_leader(&self) -> bool {
+        self.char_count >= 3
+            && self.text.chars().all(|c| c == '\u{FFFD}')
+            && self.bbox.height().0 <= self.font_size.0 * 0.18
+            && self.bbox.width().0 >= self.font_size.0
+            && self.glyph_boxes.len() == self.char_count
+            && self.glyph_boxes.iter().all(|b| {
+                b.height().0 <= self.font_size.0 * 0.18 && b.width().0 <= self.font_size.0 * 0.5
+            })
+    }
+
     pub fn effective_font_weight(&self) -> f32 {
         let base = match self.font_weight {
             Some(weight) if weight > 0 => weight as f32,

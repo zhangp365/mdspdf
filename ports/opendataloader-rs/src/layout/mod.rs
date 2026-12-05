@@ -5,8 +5,10 @@ pub mod heading;
 pub mod line;
 pub mod list;
 pub mod list_labels;
+pub(crate) mod numbers;
 pub mod paragraph;
 pub mod reading_order;
+mod rotation;
 pub mod table;
 pub mod text_utils;
 
@@ -85,7 +87,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
         .iter()
-        .map(|page| Some(page.effective_box()))
+        .map(|page| Some(rotation::page_box(page)))
         .collect();
 
     header_footer::process_headers_and_footers_with_slots(&mut page_nodes, &page_boxes, &slot_map);
@@ -214,7 +216,7 @@ fn finalize_layout_page(
     if include_header_footer {
         return LayoutPage {
             index: raw.index,
-            media_box: raw.effective_box(),
+            media_box: rotation::page_box(raw),
             nodes,
             headers_footers: Vec::new(),
             stats: raw.stats,
@@ -230,7 +232,7 @@ fn finalize_layout_page(
     }
     LayoutPage {
         index: raw.index,
-        media_box: raw.effective_box(),
+        media_box: rotation::page_box(raw),
         nodes: body,
         headers_footers,
         stats: raw.stats,

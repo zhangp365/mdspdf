@@ -41,6 +41,18 @@ pub(super) fn run_info(
 }
 
 fn emit_page_quality_warnings(pages: &[mdspdf_core::ExtractedPage], warnings: &mut Vec<Value>) {
+    let encoding_pages: Vec<u32> = pages
+        .iter()
+        .filter(|p| p.has_encoding_issues && !p.needs_ocr)
+        .map(|p| p.page)
+        .collect();
+    if !encoding_pages.is_empty() {
+        warnings.push(json!({
+            "code": "encoding_issues",
+            "pages": encoding_pages,
+            "message": "页面存在无法映射的字形，已保留可读正文；装饰性点引导线可能被省略，请核对原页"
+        }));
+    }
     let ocr_layer_pages: Vec<u32> = pages
         .iter()
         .filter(|p| p.has_ocr_text_layer && !p.needs_ocr)
