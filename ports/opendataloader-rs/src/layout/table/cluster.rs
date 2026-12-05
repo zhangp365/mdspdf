@@ -488,6 +488,7 @@ fn build_ruled_table_from_segment(
         return None;
     }
     refine_cols_with_header_runs(&mut cols, raw_header);
+    insert_missing_header_cols(&mut cols, raw_header);
 
     let (grouped_bands, row_ys, header_rows, group_spans) = group_segment_bands(
         &effective_segment,
@@ -560,7 +561,7 @@ fn collect_segment_initial_bands(
         );
     }
 
-    if segment.len() >= 3
+    if segment.len() >= 2
         && let Some(below) =
             find_trailing_row_below_rule(spans, left - 4.0, right + 4.0, bot_rule.y, &bands)
     {
@@ -691,21 +692,31 @@ fn find_header_band_above_rule(
     {
         bands.remove(0);
     }
-    let bottom_band = bands.pop()?;
+    let bottom_band = bands.last()?;
     if caption::is_caption_or_note_text(bottom_band.text().trim()) {
         return None;
     }
-    // Check whether a wrapped second header line sits immediately above bottom_band.
-    let candidate = if let Some(prev) = bands.last()
-        && (prev.bottom_y - bottom_band.top_y) <= bottom_band.font_size.max(8.0) * 1.1
-        && !caption::is_caption_or_note_text(prev.text().trim())
-        && (prev.runs.len() + bottom_band.runs.len()) >= 2
-        && (prev.runs.iter().all(|r| r.is_bold) || bottom_band.runs.iter().all(|r| r.is_bold))
-    {
-        merge_row_band_slice(&[prev, &bottom_band])
-    } else {
-        bottom_band
-    };
+    if bottom_band.bottom_y - rule_y > (bottom_band.font_size * 1.8).max(16.0) {
+        return None;
+    }
+    // Wrapped labels may be unbolded and vertically centered in different columns.
+    // Collect the connected suffix, stopping at a caption or full-width prose.
+    let mut start = bands.len() - 1;
+    while start > 0 {
+        let prev = &bands[start - 1];
+        let next = &bands[start];
+        if prev.bottom_y - next.top_y > next.font_size.max(8.0) * 0.8
+            || caption::is_caption_or_note_text(prev.text().trim())
+            || prev
+                .runs
+                .iter()
+                .any(|r| r.bbox.width().0 > (right - left) * 0.65)
+        {
+            break;
+        }
+        start -= 1;
+    }
+    let candidate = merge_row_band_slice(&bands[start..].iter().collect::<Vec<_>>());
     if candidate.runs.len() < 2 || caption::is_caption_or_note_text(candidate.text().trim()) {
         return None;
     }
@@ -751,16 +762,19 @@ fn find_trailing_row_below_rule(
     }
     // Collect tightly-wrapped continuation lines of this single trailing row (if any).
     let mut row_bands: Vec<&RowBand> = vec![first];
-    if let Some(second) = bands.get(1)
-        && (first.bottom_y - second.top_y) <= first.font_size.max(8.0) * 1.0
-        && !caption::is_caption_or_note_text(second.text().trim())
-        && count_occupied_cols(second, &cols) <= 2
-        && second
-            .runs
-            .iter()
-            .all(|r| r.bbox.width().0 < (right - left) * 0.55)
-    {
-        row_bands.push(second);
+    for next in bands.iter().skip(1) {
+        let prev = *row_bands.last()?;
+        if prev.bottom_y - next.top_y > first.font_size.max(8.0) * 0.8
+            || next.baseline < first.baseline - first.font_size * 1.8
+            || caption::is_caption_or_note_text(next.text().trim())
+            || next
+                .runs
+                .iter()
+                .any(|r| r.bbox.width().0 >= (right - left) * 0.65)
+        {
+            break;
+        }
+        row_bands.push(next);
     }
     let merged = if row_bands.len() > 1 {
         merge_row_band_slice(&row_bands)
@@ -854,6 +868,23 @@ fn should_split_slot_into_records(slot_bands: &[&RowBand], cols: &[ColInterval])
         .filter(|b| count_occupied_cols(b, cols) >= 2)
         .collect();
     if multi.len() < 2 {
+        return false;
+    }
+    // A second baseline in two columns is often a wrapped cell, not another
+    // record. Numeric records are strong evidence; text records need separation.
+    let numeric_rows = multi
+        .iter()
+        .filter(|b| {
+            b.runs
+                .iter()
+                .any(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+        })
+        .count();
+    if numeric_rows < 2
+        && !multi
+            .windows(2)
+            .any(|w| w[0].baseline - w[1].baseline >= w[0].font_size.max(w[1].font_size) * 1.5)
+    {
         return false;
     }
     if cols.len() >= 3 {
@@ -1284,6 +1315,8 @@ fn build_borderless_table_from_block(
         refine_cols_with_header_runs(&mut cols, header_slice);
         insert_missing_header_cols(&mut cols, header_slice);
     }
+    let wrapped_header = merge_wrapped_borderless_header(active_block, &cols);
+    let active_block = wrapped_header.as_deref().unwrap_or(active_block);
     if !passes_table_guardrails(active_block, &cols, page_width, false) {
         return None;
     }
@@ -1303,6 +1336,42 @@ fn build_borderless_table_from_block(
     }
     let header_rows = usize::from(first_band_looks_like_header(active_block));
     build_table_from_bands(page, active_block, &cols, None, header_rows, &[], &[], true)
+}
+
+fn merge_wrapped_borderless_header(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+) -> Option<Vec<RowBand>> {
+    // Locate the first quantitative record. Everything above it must form a
+    // compact text-only header, rather than multiple evenly spaced text records.
+    let first_data = bands.iter().position(|b| {
+        b.runs
+            .iter()
+            .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+            .count()
+            >= 2
+    })?;
+    if !(2..=4).contains(&first_data) || cols.len() < 2 {
+        return None;
+    }
+    let prefix = &bands[..first_data];
+    if first_band_looks_like_header(prefix)
+        || prefix
+            .iter()
+            .any(|b| b.runs.iter().any(|r| looks_numeric_cell(r.text.trim())))
+        || prefix.windows(2).any(|w| {
+            let font_size = w[0].font_size.max(w[1].font_size);
+            w[0].bottom_y - w[1].top_y > font_size * 0.5
+                || w[0].baseline - w[1].baseline > font_size * 1.5
+        })
+    {
+        return None;
+    }
+    let header = merge_row_band_slice(&prefix.iter().collect::<Vec<_>>());
+    let mut merged = Vec::with_capacity(bands.len() - first_data + 1);
+    merged.push(header);
+    merged.extend_from_slice(&bands[first_data..]);
+    Some(merged)
 }
 
 fn has_strong_borderless_table_evidence(

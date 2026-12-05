@@ -780,12 +780,14 @@ fn split_span_for_wide_table_cell(
     while i < chars.len() {
         let ch = chars[i].1;
         // Detect dot-leader run (3+ dots possibly interspersed with single spaces).
-        if ch == '.' {
+        if matches!(ch, '.' | '·' | '…') {
             let mut j = i;
             let mut dot_count = 0usize;
-            while j < chars.len() && (chars[j].1 == '.' || chars[j].1 == ' ') {
-                if chars[j].1 == '.' {
-                    dot_count += 1;
+            while j < chars.len()
+                && (matches!(chars[j].1, '.' | '·' | '…') || is_pdf_whitespace(chars[j].1))
+            {
+                if matches!(chars[j].1, '.' | '·' | '…') {
+                    dot_count += if chars[j].1 == '…' { 3 } else { 1 };
                 }
                 j += 1;
             }
@@ -804,11 +806,10 @@ fn split_span_for_wide_table_cell(
                 j += 1;
             }
             let gap_len = j - i;
-            // Estimate x at whitespace position to see if it straddles a column boundary.
-            let frac = i as f32 / total_chars as f32;
-            let approx_x = span.bbox.left.0 + span.bbox.width().0 * frac;
+            let gap_left = span.symbol_boundary_x(i).unwrap_or(span.bbox.left.0);
+            let gap_right = span.symbol_boundary_x(j).unwrap_or(gap_left);
             let near_boundary = (col_start + 1..col_end)
-                .any(|c| (approx_x - x_coords[c]).abs() <= span.font_size.0.max(8.0) * 1.5);
+                .any(|c| gap_left <= x_coords[c] + 2.0 && gap_right >= x_coords[c] - 2.0);
             if gap_len >= 2 || near_boundary {
                 if let Some(s) = seg_start.take() {
                     ranges.push((s, i));
@@ -828,30 +829,15 @@ fn split_span_for_wide_table_cell(
     if ranges.is_empty() {
         return Vec::new();
     }
-    let width = span.bbox.width().0;
     let mut out = Vec::with_capacity(ranges.len());
     for (ci_start, ci_end) in ranges {
-        let byte_start = chars[ci_start].0;
-        let byte_end = if ci_end < chars.len() {
-            chars[ci_end].0
-        } else {
-            text.len()
-        };
-        let sub = text[byte_start..byte_end].trim();
-        if sub.is_empty() || is_dot_leader_only(sub) {
-            continue;
+        // Preserve glyph bounds and slice their metadata with the text. Character
+        // counts are not proportional to widths in ordinary PDF fonts.
+        if let Some(piece) = span.slice_chars(ci_start, ci_end).and_then(|s| s.trimmed())
+            && !is_dot_leader_only(&piece.text)
+        {
+            out.push(piece);
         }
-        let left = span.bbox.left.0 + width * (ci_start as f32 / total_chars as f32);
-        let right = span.bbox.left.0 + width * (ci_end as f32 / total_chars as f32);
-        let mut piece = span.clone();
-        piece.text = sub.to_string();
-        piece.bbox = BBox::new(
-            left,
-            span.bbox.bottom.0,
-            right.max(left + 0.5),
-            span.bbox.top.0,
-        );
-        out.push(piece);
     }
     out
 }
