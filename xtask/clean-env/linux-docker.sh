@@ -17,30 +17,33 @@ cat <<'EOF' >"$STAGE/run.sh"
 #!/bin/sh
 set -eu
 export TMPDIR=/tmp
-export PATH=/work/empty
 mkdir -p /work/empty /work/app /work/run /work/old /work/pandoc
 cp /bundle/mdspdf /work/app/mdspdf
 chmod 555 /work/app/mdspdf /work/app
 BIN=/work/app/mdspdf
+run_empty() { PATH=/work/empty "$BIN" "$@"; }
+run_pandoc() { PATH="$PANDOC_DIR" "$BIN" "$@"; }
 
-"$BIN" --version >/work/run/version.txt
-"$BIN" doctor --json >/work/run/doctor1.json
-"$BIN" licenses --json >/work/run/licenses.json
+run_empty --version >/work/run/version.txt
+run_empty doctor --json >/work/run/doctor1.json
+run_empty licenses --json >/work/run/licenses.json
 
-"$BIN" /bundle/probe.pdf -o /work/run/out.md --json >/dev/null
-"$BIN" merge /bundle/probe.pdf /bundle/probe.pdf -o /work/run/merged.pdf --json >/dev/null
-"$BIN" split /work/run/merged.pdf -o /work/run/parts --json >/dev/null
+run_empty /bundle/probe.pdf -o /work/run/out.md --json >/dev/null
+grep -q "readable text" /work/run/out.md
+run_empty merge /bundle/probe.pdf /bundle/probe.pdf -o /work/run/merged.pdf --json >/dev/null
+run_empty split /work/run/merged.pdf -o /work/run/parts --json >/dev/null
 printf 'clean-secret\n' >/work/run/pw.txt
-"$BIN" encrypt /work/run/merged.pdf --password-file /work/run/pw.txt -o /work/run/locked.pdf --json >/dev/null
-"$BIN" decrypt /work/run/locked.pdf --password-file /work/run/pw.txt -o /work/run/unlocked.pdf --json >/dev/null
-"$BIN" extract-images /bundle/probe.pdf -o /work/run/images --json >/dev/null
+run_empty encrypt /work/run/merged.pdf --password-file /work/run/pw.txt -o /work/run/locked.pdf --json >/dev/null
+run_empty decrypt /work/run/locked.pdf --password-file /work/run/pw.txt -o /work/run/unlocked.pdf --json >/dev/null
+run_empty extract-images /bundle/probe.pdf -o /work/run/images --json >/dev/null
 
 mkdir -p "/work/run/中文 空间"
 cp /bundle/probe.pdf "/work/run/中文 空间/测试 样本.pdf"
-"$BIN" "/work/run/中文 空间/测试 样本.pdf" -o "/work/run/中文 空间/结果.md" --json >/dev/null
+run_empty "/work/run/中文 空间/测试 样本.pdf" -o "/work/run/中文 空间/结果.md" --json >/dev/null
+grep -q "readable text" "/work/run/中文 空间/结果.md"
 
 set +e
-"$BIN" /bundle/probe.pdf -o /work/run/missing.docx --json >/work/run/missing.json
+run_empty /bundle/probe.pdf -o /work/run/missing.docx --json >/work/run/missing.json
 RC_MISSING=$?
 set -e
 test "$RC_MISSING" -eq 8
@@ -57,20 +60,21 @@ test ! -e /work/run/old.docx
 
 tar -xzf /bundle/pandoc-3.10-linux.tar.gz -C /work/pandoc
 PANDOC_DIR="$(dirname "$(find /work/pandoc -type f -name pandoc | head -n 1)")"
-export PATH="$PANDOC_DIR"
-"$BIN" /bundle/probe.pdf -o /work/run/retry.docx --json >/dev/null
+run_pandoc /bundle/probe.pdf -o /work/run/retry.docx --json >/dev/null
 printf '# 净环境\n\n离线测试。\n' >/work/run/doc.md
-"$BIN" /work/run/doc.md -o /work/run/doc.docx --json >/dev/null
-"$BIN" /work/run/doc.docx -o /work/run/doc.html --json >/dev/null
-"$BIN" /work/run/doc.html -o /work/run/doc-back.md --json >/dev/null
-"$BIN" doctor --json >/work/run/doctor2.json
+run_pandoc /work/run/doc.md -o /work/run/doc.docx --json >/dev/null
+run_pandoc /work/run/doc.docx -o /work/run/doc.html --json >/dev/null
+run_pandoc /work/run/doc.html -o /work/run/doc-back.md --json >/dev/null
+grep -q "离线测试。" /work/run/doc-back.md
+run_pandoc doctor --json >/work/run/doctor2.json
 
-cp /work/run/version.txt /work/run/doctor1.json /work/run/doctor2.json /work/run/missing.json /work/run/old.json /out/
+cp /work/run/version.txt /work/run/doctor1.json /work/run/doctor2.json /work/run/licenses.json /work/run/missing.json /work/run/old.json /work/run/retry.docx /out/
 grep -q ' /tmp tmpfs .*noexec' /proc/mounts && printf 'true\n' >/out/noexec.txt || printf 'false\n' >/out/noexec.txt
 EOF
 chmod 755 "$STAGE/run.sh"
 
 docker run --rm \
+    --user "$(id -u):$(id -g)" \
     --network none \
     --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,size=256m \
@@ -81,15 +85,19 @@ docker run --rm \
     /bin/sh /bundle/run.sh
 
 python3 - "$STAGE/out" "$REPORT" <<'PY'
-import json, pathlib, sys
+import json, pathlib, sys, zipfile
 out = pathlib.Path(sys.argv[1])
 report_path = pathlib.Path(sys.argv[2])
 d1 = json.loads((out / "doctor1.json").read_text(encoding="utf-8"))
 d2 = json.loads((out / "doctor2.json").read_text(encoding="utf-8"))
+lic = json.loads((out / "licenses.json").read_text(encoding="utf-8"))
 m = json.loads((out / "missing.json").read_text(encoding="utf-8"))
 o = json.loads((out / "old.json").read_text(encoding="utf-8"))
 noexec = (out / "noexec.txt").read_text(encoding="utf-8").strip() == "true"
+with zipfile.ZipFile(out / "retry.docx") as zf:
+    assert zf.testzip() is None and "word/document.xml" in zf.namelist()
 assert d1["pdf_operations"]["available"] and not d1["document_conversion"]["available"]
+assert lic["status"] == "ok" and len(lic["notices"]) >= 20
 assert m["error"]["code"] == "dependency_missing" and m["outputs"] == []
 assert o["error"]["code"] == "dependency_incompatible" and o["outputs"] == []
 assert d2["document_conversion"]["available"] and noexec
@@ -99,6 +107,7 @@ report = {
     "env_level": "linux_docker_offline_readonly_noexec",
     "noexec_tmpdir_verified": noexec,
     "version_line": (out / "version.txt").read_text(encoding="utf-8").splitlines()[0],
+    "license_notices": len(lic["notices"]),
     "pandoc_version_after_install": d2["document_conversion"]["version"],
     "passed": True,
 }
