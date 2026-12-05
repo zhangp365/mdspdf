@@ -1,9 +1,9 @@
 name: CI
-# 推送 tag 时在三平台 CI 通过后发布正式 Release；也支持手动启动。
+# 仅 Cargo.toml 改动时检查版本；版本变化后才启动三平台 CI 并自动发布。
 on:
   push:
-    tags:
-      - '**'
+    branches: [main]
+    paths: [Cargo.toml]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -11,11 +11,6 @@ on:
         type: boolean
         required: false
         default: false
-      release_tag:
-        description: 'Release tag and build version (empty uses selected tag or Cargo.toml version)'
-        type: string
-        required: false
-        default: ''
       draft:
         description: 'Save as Draft Release instead of publishing immediately'
         type: boolean
@@ -29,18 +24,34 @@ on:
 permissions:
   contents: read
 env:
-  MDSPDF_RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect workspace version change
+        id: version
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 xtask/release_version.py --check-release --before "$BEFORE_SHA"
   windows:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
-      - name: Set build version from release tag
+      - name: Sync lockfile with Cargo.toml version
         run: python xtask/release_version.py
       - uses: actions/cache@v4
         with:
@@ -97,10 +108,12 @@ jobs:
             target/dist/build-info-x86_64-pc-windows-msvc.json
             target/dist/mdspdf-*-x86_64-pc-windows-msvc.zip
   linux:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Set build version from release tag
+      - name: Sync lockfile with Cargo.toml version
         run: python3 xtask/release_version.py
       - uses: actions/cache@v4
         with:
@@ -124,10 +137,12 @@ jobs:
             target/dist/build-info-x86_64-unknown-linux-gnu.json
             target/dist/mdspdf-*-x86_64-unknown-linux-gnu.tar.gz
   macos:
+    needs: version
+    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Set build version from release tag
+      - name: Sync lockfile with Cargo.toml version
         run: python3 xtask/release_version.py
       - uses: actions/cache@v4
         with:
@@ -152,10 +167,10 @@ jobs:
             target/dist/build-info-aarch64-apple-darwin.json
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
   release:
-    needs: [windows, linux, macos]
+    needs: [version, windows, linux, macos]
     if: >-
       ${{ success() && (
-        (github.event_name == 'push' && github.ref_type == 'tag') ||
+        needs.version.outputs.should_release == 'true' ||
         (github.event_name == 'workflow_dispatch' &&
           (inputs.publish_release == true || inputs.publish_release == 'true'))
       ) }}
@@ -164,7 +179,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Set release version from tag
+      - name: Sync lockfile with Cargo.toml version
         run: python3 xtask/release_version.py
       - uses: actions/download-artifact@v4
         with:
@@ -179,12 +194,16 @@ jobs:
           find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
           python3 xtask/source_bundle.py --pdfium-source --args-gn-dir target/release-args-gn --output-dir target/release-dist
           python3 xtask/release.py --checksums-only --verify-release-bundle --write-notes target/release-notes.md --output-dir target/release-dist
+      - name: Tag the tested commit
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: git push origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ env.MDSPDF_RELEASE_TAG }}
+          INPUT_RELEASE_TAG: ${{ needs.version.outputs.tag }}
           INPUT_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
-          INPUT_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          INPUT_PRERELEASE: ${{ needs.version.outputs.prerelease == 'true' || (github.event_name == 'workflow_dispatch' && inputs.prerelease) }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()

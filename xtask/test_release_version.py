@@ -1,4 +1,4 @@
-"""回归覆盖 tag 构建、复用旧 CI 产物与源码包中的版本一致性。"""
+"""回归覆盖 Cargo 版本触发发布、复用旧 CI 产物与源码包中的版本一致性。"""
 import json
 import os
 from pathlib import Path
@@ -52,6 +52,109 @@ def make_artifacts(root, version="0.9.1"):
             "version": version, "target": triple,
             "archive": f"mdspdf-{version}-{triple}{plat.package_ext}",
         }), encoding="utf-8")
+
+
+class ReleaseTriggerTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        make_workspace(self.root)
+        self.git("init", "--quiet")
+        self.commit()
+        self.before = self.git("rev-parse", "HEAD").strip()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", *args], cwd=self.root, text=True, encoding="utf-8", stderr=subprocess.PIPE
+        )
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "Test release trigger")
+
+    def set_manifest_version(self, version):
+        manifest = self.root / "Cargo.toml"
+        text = manifest.read_text(encoding="utf-8")
+        previous = read_workspace_version(self.root)
+        manifest.write_text(text.replace(f'version = "{previous}"', f'version = "{version}"'), encoding="utf-8")
+
+    def detect(self, before=None, *extra):
+        output = self.root / "github-output"
+        output.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo-root", str(self.root), "--check-release",
+             "--before", self.before if before is None else before, *extra],
+            env=dict(os.environ, MDSPDF_RELEASE_TAG="", GITHUB_OUTPUT=str(output)),
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
+        return result, values
+
+    def test_only_cargo_version_change_releases_and_repairs_stale_lockfile(self):
+        self.set_manifest_version("0.9.2")
+        self.commit()
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, {
+            "version": "0.9.2", "tag": "v0.9.2", "should_release": "true", "prerelease": "false",
+        })
+        self.assertEqual((self.root / "Cargo.lock").read_text().count('version = "0.9.2"'), 2)
+
+    def test_dependency_change_does_not_release(self):
+        with (self.root / "Cargo.toml").open("a", encoding="utf-8") as stream:
+            stream.write('\n[workspace.dependencies]\nanyhow = "1"\n')
+        self.commit()
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["should_release"], "false")
+
+    def test_multi_commit_push_compares_against_push_before_not_parent(self):
+        self.set_manifest_version("0.9.2-rc.1+build.7")
+        self.commit()
+        (self.root / "README.md").write_text("Another commit in the same push\n")
+        self.commit()
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["should_release"], "true")
+        self.assertEqual(output["tag"], "v0.9.2-rc.1+build.7")
+        self.assertEqual(output["prerelease"], "true")
+
+    def test_version_reverted_within_push_does_not_release(self):
+        self.set_manifest_version("0.9.2")
+        self.commit()
+        self.set_manifest_version("0.9.0")
+        self.commit()
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["should_release"], "false")
+
+    def test_existing_tag_skips_release_but_similar_tag_does_not(self):
+        self.set_manifest_version("0.9.2")
+        self.commit()
+        self.git("tag", "v0.9.2-rc.1")
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["should_release"], "true")
+        self.git("tag", "v0.9.2")
+        result, output = self.detect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["should_release"], "false")
+
+    def test_manual_run_and_new_branch_do_not_automatically_release(self):
+        for before in ("", "0" * 40):
+            with self.subTest(before=before):
+                result, output = self.detect(before)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output["should_release"], "false")
+
+    def test_unknown_previous_commit_and_version_override_cannot_trigger_release(self):
+        for before, extra in [("f" * 40, []), ("HEAD~1", []), (self.before, ["--tag", "v0.9.2"])]:
+            with self.subTest(before=before, extra=extra):
+                result, output = self.detect(before, *extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, {})
 
 
 class ReleaseVersionTests(unittest.TestCase):

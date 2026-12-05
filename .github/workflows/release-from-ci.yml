@@ -7,11 +7,6 @@ on:
         type: string
         required: false
         default: ''
-      release_tag:
-        description: 'Release tag (must match CI artifact version; empty uses v<artifact version>)'
-        type: string
-        required: false
-        default: ''
       draft:
         description: 'Save as Draft Release instead of publishing immediately'
         type: boolean
@@ -54,8 +49,6 @@ jobs:
           path: target/release-stage
       - name: Resolve release version from CI artifacts
         id: version
-        env:
-          MDSPDF_RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 xtask/release_version.py --repo-root ci-checkout --from-artifacts target/release-stage
       - name: Assemble release bundle and source archives
         run: |
@@ -65,6 +58,11 @@ jobs:
           find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
           python3 xtask/source_bundle.py --repo-root ci-checkout --pdfium-source --args-gn-dir "$PWD/target/release-args-gn" --output-dir "$PWD/target/release-dist"
           python3 xtask/release.py --repo-root ci-checkout --checksums-only --verify-release-bundle --write-notes "$PWD/target/release-notes.md" --output-dir "$PWD/target/release-dist"
+      - name: Tag the tested CI commit
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          CI_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: git -C ci-checkout push origin "$CI_SHA:refs/tags/$RELEASE_TAG"
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

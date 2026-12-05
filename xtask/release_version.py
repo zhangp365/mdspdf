@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 
 from platforms import PLATFORMS, ensure_utf8_stdio
 
@@ -32,13 +33,43 @@ def _section(text: str, name: str) -> re.Match:
     return match
 
 
-def read_workspace_version(repo_root: Path | None = None) -> str:
+def read_workspace_version(repo_root: Path | None = None, revision: str | None = None) -> str:
     root = repo_root or ROOT
-    section = _section((root / "Cargo.toml").read_text(encoding="utf-8"), "workspace.package")
+    if revision is None:
+        text = (root / "Cargo.toml").read_text(encoding="utf-8")
+    else:
+        text = subprocess.check_output(
+            ["git", "show", f"{revision}:Cargo.toml"], cwd=root, text=True, encoding="utf-8"
+        )
+    section = _section(text, "workspace.package")
     match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', section.group("body"))
     if match is None:
         raise RuntimeError(f"无法在 {root / 'Cargo.toml'} 读取 workspace 版本号")
     return match.group(1)
+
+
+def should_release(repo_root: Path, before: str, version: str) -> bool:
+    """比较整个 push 前后的版本；已存在的版本 tag 不重复构建或发布。"""
+    if not before or before == "0" * 40:
+        print("Skip automatic release: no previous push commit")
+        return False
+    if re.fullmatch(r"[0-9a-fA-F]{40}", before) is None:
+        raise RuntimeError(f"非法 push 前置提交：{before}")
+    previous = read_workspace_version(repo_root, revision=before)
+    if previous == version:
+        print(f"Skip automatic release: workspace version is still {version}")
+        return False
+    tag = f"v{version}"
+    result = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}"], cwd=repo_root
+    )
+    if result.returncode == 0:
+        print(f"Skip automatic release: tag {tag} already exists")
+        return False
+    if result.returncode != 1:
+        raise RuntimeError(f"无法检查已有 Release tag：{tag}")
+    print(f"Workspace version changed: {previous} -> {version}")
+    return True
 
 
 def set_workspace_version(repo_root: Path, version: str):
@@ -116,8 +147,12 @@ def main():
     parser.add_argument("--repo-root", type=Path, default=ROOT)
     parser.add_argument("--tag", default=os.environ.get("MDSPDF_RELEASE_TAG", ""))
     parser.add_argument("--from-artifacts", type=Path, help="复用 CI 时以三平台 build-info 的版本为准")
+    parser.add_argument("--check-release", action="store_true", help="检测 Cargo 版本变化，输出自动发布条件")
+    parser.add_argument("--before", default="", help="本次 push 之前的提交 SHA；需包含历史与 tag 的 checkout")
     args = parser.parse_args()
     tag = args.tag.strip()
+    if args.check_release and (tag or args.from_artifacts):
+        parser.error("--check-release 只允许使用 Cargo.toml 中的版本")
     if args.from_artifacts:
         version = read_artifact_version(args.from_artifacts)
         if tag:
@@ -126,9 +161,14 @@ def main():
         version = version_from_tag(tag) if tag else read_workspace_version(args.repo_root)
     set_workspace_version(args.repo_root, version)
     tag = tag or f"v{version}"
+    outputs = f"version={version}\ntag={tag}\n"
+    if args.check_release:
+        release = should_release(args.repo_root, args.before, version)
+        prerelease = "-" in version.partition("+")[0]
+        outputs += f"should_release={str(release).lower()}\nprerelease={str(prerelease).lower()}\n"
     if os.environ.get("GITHUB_OUTPUT"):
         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8", newline="\n") as stream:
-            stream.write(f"version={version}\ntag={tag}\n")
+            stream.write(outputs)
     print(f"Release version: {version} (tag: {tag})")
 
 
