@@ -1,7 +1,9 @@
 name: CI
-# 共享服务器运行时长有限，验收通过后暂用手动触发，避免每次推送重复跑三平台 CI。
-# on: [push, pull_request]
+# 推送 tag 时在三平台 CI 通过后发布正式 Release；也支持手动启动。
 on:
+  push:
+    tags:
+      - '**'
   workflow_dispatch:
     inputs:
       publish_release:
@@ -144,7 +146,12 @@ jobs:
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
   release:
     needs: [windows, linux, macos]
-    if: ${{ success() && (inputs.publish_release == true || inputs.publish_release == 'true') }}
+    if: >-
+      ${{ success() && (
+        (github.event_name == 'push' && github.ref_type == 'tag') ||
+        (github.event_name == 'workflow_dispatch' &&
+          (inputs.publish_release == true || inputs.publish_release == 'true'))
+      ) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -166,9 +173,9 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-          INPUT_DRAFT: ${{ inputs.draft }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          INPUT_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+          INPUT_PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
