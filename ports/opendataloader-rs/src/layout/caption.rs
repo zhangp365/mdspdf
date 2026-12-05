@@ -434,6 +434,23 @@ pub(crate) fn is_figure_caption_text(trimmed: &str) -> bool {
     false
 }
 
+pub(crate) fn is_table_caption_text(text: &str) -> bool {
+    let text = text.trim_start();
+    for prefix in ["table ", "tab. ", "tab "] {
+        if text
+            .get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            && chinese_or_ascii_caption_number_len(text[prefix.len()..].trim_start()) > 0
+        {
+            return true;
+        }
+    }
+    ["图表", "续表", "附表", "表格", "表"].iter().any(|prefix| {
+        text.strip_prefix(prefix)
+            .is_some_and(|rest| chinese_or_ascii_caption_number_len(rest.trim_start()) > 0)
+    })
+}
+
 pub(crate) fn is_caption_or_note_text(trimmed: &str) -> bool {
     let trimmed = trimmed.trim_start();
     if trimmed.is_empty() {

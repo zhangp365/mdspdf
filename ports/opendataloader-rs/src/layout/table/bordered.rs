@@ -1108,6 +1108,12 @@ fn coarse_sub_bands_are_records(
     if numeric_multi * 2 >= multi_col {
         return true;
     }
+    if bands
+        .windows(2)
+        .all(|w| w[0].baseline - w[1].baseline <= w[0].font_size.max(w[1].font_size) * 1.6)
+    {
+        return false;
+    }
     let non_empty_cols = col_counts.iter().filter(|&&n| n > 0).count();
     let aligned_cols = col_counts
         .iter()
@@ -1838,6 +1844,8 @@ fn expand_header_for_spans(table: &Table, mut header_end: usize, max_scan: usize
         && header_end < 2
         && max_scan >= 2
         && row_looks_like_subheader(table, 1)
+        && (row_is_predominantly_bold(table, 1)
+            || (2..table.row_count()).any(|r| row_has_numeric_cell(table, r)))
     {
         header_end = 2;
         header_end = close_spanning_header_boundary(table, header_end);

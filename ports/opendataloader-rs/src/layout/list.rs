@@ -385,7 +385,10 @@ fn get_text_label_list_intervals(
                 continue;
             };
             let value = line.text();
-            if value.is_empty() || line.is_hidden || is_hyphen_continuation_line(page, line, &value)
+            if value.is_empty()
+                || line.is_hidden
+                || super::caption::is_table_caption_text(&value)
+                || is_hyphen_continuation_line(page, line, &value)
             {
                 continue;
             }
@@ -1338,6 +1341,9 @@ pub fn process_lists_from_text_nodes(contents: Vec<LayoutNode>) -> Vec<LayoutNod
             continue;
         }
         if let Some(first) = para.first_non_space_line() {
+            if super::caption::is_table_caption_text(&first.text()) {
+                continue;
+            }
             let has_one = para.nth_non_space_line(1).is_none();
             item_infos.push(ListItemTextInfo::new(
                 local_idx,

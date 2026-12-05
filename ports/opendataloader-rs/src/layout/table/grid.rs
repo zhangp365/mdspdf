@@ -1,5 +1,5 @@
 use crate::model::{
-    BBox, CellId, LineOrientation, PageIndex, Table, TableCell, TableRow, VectorLine,
+    BBox, CellId, LineOrientation, PageIndex, StyledSpan, Table, TableCell, TableRow, VectorLine,
 };
 
 const MAX_LINE_WIDTH: f32 = 5.0;
@@ -176,6 +176,16 @@ pub fn detect_page_grids(
     lines: &[VectorLine],
     already_used: &[bool],
 ) -> PageGridResult {
+    detect_page_grids_with_spans(page, page_box, lines, already_used, &[])
+}
+
+pub fn detect_page_grids_with_spans(
+    page: PageIndex,
+    page_box: BBox,
+    lines: &[VectorLine],
+    already_used: &[bool],
+    spans: &[StyledSpan],
+) -> PageGridResult {
     let mut used_lines = vec![false; lines.len()];
     let (raw_h, raw_v) = collect_axis_segments(lines, already_used);
     if raw_h.len() + raw_v.len() > MAX_LINES_PER_PAGE || raw_h.is_empty() || raw_v.is_empty() {
@@ -192,7 +202,9 @@ pub fn detect_page_grids(
 
     let mut grids = Vec::new();
     for component in components {
-        if let Some(grid) = build_detected_grid(page, page_box, &component, &double_rules) {
+        if let Some(grid) = build_detected_grid(page, page_box, &component, &double_rules)
+            .or_else(|| recover_open_grid(page, page_box, &component, &double_rules, spans))
+        {
             for &idx in &grid.used_line_indices {
                 if let Some(flag) = used_lines.get_mut(idx) {
                     *flag = true;
@@ -203,6 +215,129 @@ pub fn detect_page_grids(
     }
     sort_detected_grids(&mut grids);
     PageGridResult { grids, used_lines }
+}
+
+fn recover_open_grid(
+    page: PageIndex,
+    page_box: BBox,
+    comp: &GridComponent,
+    double_rules: &[DoubleRuleHint],
+    spans: &[StyledSpan],
+) -> Option<DetectedGrid> {
+    if spans.is_empty() || comp.v_lines.len() < 2 {
+        return None;
+    }
+    let full_rules: Vec<_> = comp
+        .h_lines
+        .iter()
+        .filter(|h| h.len() >= comp.bbox.width().0 * 0.9)
+        .collect();
+    if full_rules.len() < 2 {
+        return None;
+    }
+    let top = full_rules
+        .iter()
+        .map(|h| h.axis)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = full_rules
+        .iter()
+        .map(|h| h.axis)
+        .fold(f32::INFINITY, f32::min);
+    let dividers: Vec<_> = comp
+        .v_lines
+        .iter()
+        .filter(|v| {
+            v.axis > comp.bbox.left.0 + 2.0
+                && v.axis < comp.bbox.right.0 - 2.0
+                && v.hi >= top - 3.0
+                && v.lo < bottom - 8.0
+        })
+        .collect();
+    if dividers.len() < 2 {
+        return None;
+    }
+    let text: Vec<_> = spans
+        .iter()
+        .filter(|s| {
+            !s.is_empty()
+                && !s.is_whitespace_only()
+                && s.bbox.left.0 >= comp.bbox.left.0 - 1.0
+                && s.bbox.right.0 <= comp.bbox.right.0 + 1.0
+                && s.bbox.center().1.0 >= comp.bbox.bottom.0
+                && s.bbox.top.0 <= top + s.font_size.0 * 2.5
+        })
+        .collect();
+    let above: Vec<_> = text.iter().filter(|s| s.bbox.bottom.0 > top).collect();
+    let below: Vec<_> = text.iter().filter(|s| s.bbox.top.0 < bottom).collect();
+    // Recover only a labelled header plus a populated open last row. The
+    // intersecting dividers provide independent evidence against prose columns.
+    let occupied = |items: &[&&StyledSpan]| {
+        let mut cols = vec![false; dividers.len() + 1];
+        for s in items {
+            let col = dividers
+                .iter()
+                .filter(|v| s.bbox.center().0.0 > v.axis)
+                .count();
+            cols[col] = true;
+        }
+        cols.into_iter().filter(|&b| b).count()
+    };
+    if occupied(&above) < 2 || occupied(&below) < 2 {
+        return None;
+    }
+    let top_y = above.iter().map(|s| s.bbox.top.0).fold(top, f32::max) + 2.0;
+    let bottom_y = below.iter().map(|s| s.bbox.bottom.0).fold(bottom, f32::min) - 2.0;
+    let left = comp.bbox.left.0;
+    let right = comp.bbox.right.0;
+    let mut recovered = GridComponent {
+        h_lines: comp.h_lines.clone(),
+        v_lines: dividers
+            .iter()
+            .map(|v| AxisSegment {
+                lo: bottom_y,
+                hi: top_y,
+                ..(*v).clone()
+            })
+            .collect(),
+        vertices: Vec::new(),
+        bbox: BBox::new(left, bottom_y, right, top_y),
+    };
+    for y in [top_y, bottom_y] {
+        recovered.h_lines.push(AxisSegment {
+            orientation: LineOrientation::Horizontal,
+            axis: y,
+            lo: left,
+            hi: right,
+            thickness: 0.1,
+            is_dashed: false,
+            source_indices: Vec::new(),
+        });
+    }
+    for x in [left, right] {
+        recovered.v_lines.push(AxisSegment {
+            orientation: LineOrientation::Vertical,
+            axis: x,
+            lo: bottom_y,
+            hi: top_y,
+            thickness: 0.1,
+            is_dashed: false,
+            source_indices: Vec::new(),
+        });
+    }
+    for s in recovered.h_lines.iter().chain(&recovered.v_lines) {
+        recovered.vertices.extend_from_slice(&s.endpoints());
+    }
+    let mut grid = build_detected_grid(page, page_box, &recovered, double_rules)?;
+    // The labels recovered above the first full rule form the schema row even
+    // when they use the same regular font as the descriptive body cells.
+    if !grid
+        .double_rule_ys
+        .iter()
+        .any(|&y| (y - top).abs() <= INTERSECTION_EPS)
+    {
+        grid.double_rule_ys.push(top);
+    }
+    Some(grid)
 }
 
 fn collect_axis_segments(
@@ -491,8 +626,52 @@ fn build_detected_grid(
     comp: &GridComponent,
     double_rules: &[DoubleRuleHint],
 ) -> Option<DetectedGrid> {
-    let (mut x_coords, mut x_widths) = cluster_x_coords(&comp.vertices);
-    let (mut y_coords, mut y_widths) = cluster_y_coords(&comp.vertices);
+    build_detected_grid_with_axes(page, page_box, comp, double_rules, false)
+        .or_else(|| build_detected_grid_with_axes(page, page_box, comp, double_rules, true))
+}
+
+fn build_detected_grid_with_axes(
+    page: PageIndex,
+    page_box: BBox,
+    comp: &GridComponent,
+    double_rules: &[DoubleRuleHint],
+    rule_axes_only: bool,
+) -> Option<DetectedGrid> {
+    let ((mut x_coords, mut x_widths), (mut y_coords, mut y_widths)) = if rule_axes_only {
+        // A border fragment may stop in the padding of a merged cell. Its free
+        // endpoint is not a row/column boundary: only a perpendicular rule provides
+        // that evidence. Including both coordinates of every endpoint creates
+        // phantom rows and non-rectangular merged cells in Word-generated tables.
+        let mut x_vertices: Vec<_> = comp
+            .v_lines
+            .iter()
+            .map(|s| GridVertex::new(s.axis, 0.0, s.half_thickness()))
+            .collect();
+        let mut y_vertices: Vec<_> = comp
+            .h_lines
+            .iter()
+            .map(|s| GridVertex::new(0.0, s.axis, s.half_thickness()))
+            .collect();
+        // Open sides are still defined by the outer endpoints of the other axis.
+        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.x.total_cmp(&b.x)) {
+            x_vertices.push(*first);
+        }
+        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.x.total_cmp(&b.x)) {
+            x_vertices.push(*last);
+        }
+        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
+            y_vertices.push(*first);
+        }
+        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.y.total_cmp(&b.y)) {
+            y_vertices.push(*last);
+        }
+        (cluster_x_coords(&x_vertices), cluster_y_coords(&y_vertices))
+    } else {
+        (
+            cluster_x_coords(&comp.vertices),
+            cluster_y_coords(&comp.vertices),
+        )
+    };
     let row_count = y_coords.len().checked_sub(1)?;
     let col_count = x_coords.len().checked_sub(1)?;
     if row_count == 0 || col_count == 0 {
@@ -673,8 +852,17 @@ fn apply_vertical_walls(
             continue;
         };
         let (Some(r0), Some(r1)) = (
-            find_coord_index(y_coords, y_widths, v.hi),
-            find_coord_index(y_coords, y_widths, v.lo),
+            find_coord_index(y_coords, y_widths, v.hi).or_else(|| {
+                y_coords
+                    .windows(2)
+                    .position(|ys| v.hi < ys[0] && v.hi > ys[1])
+            }),
+            find_coord_index(y_coords, y_widths, v.lo).or_else(|| {
+                y_coords
+                    .windows(2)
+                    .position(|ys| v.lo < ys[0] && v.lo > ys[1])
+                    .map(|r| r + 1)
+            }),
         ) else {
             continue;
         };

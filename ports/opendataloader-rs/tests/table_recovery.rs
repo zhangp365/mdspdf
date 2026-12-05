@@ -28,6 +28,436 @@ fn only_table(nodes: &[LayoutNode]) -> &Table {
     tables[0]
 }
 
+fn bold_raw(
+    text: &str,
+    x: f32,
+    y: f32,
+    width: f32,
+    size: f32,
+) -> opendataloader_rs::model::TextSpan {
+    let mut span = make_raw_span(text, x, y, x + width, y + size, size, y);
+    span.is_bold = true;
+    span.font_weight = Some(700);
+    span
+}
+
+#[test]
+fn ruled_text_table_recovers_compact_gutter_and_spanning_title() {
+    let mut spans = vec![bold_raw(
+        "Fish species on the Red List",
+        60.0,
+        710.0,
+        125.0,
+        10.0,
+    )];
+    for (i, (left, right)) in [
+        ("Potosi Pupfish", "Cyprinodon alvarezi"),
+        ("La Palma Pupfish", "Cyprinodon longidorsalis"),
+        ("Butterfly Splitfin", "Ameca splendens"),
+        ("Golden Skiffia", "Skiffia francesae"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 690.0 - i as f32 * 18.0;
+        spans.push(make_raw_span(left, 60.0, y, 124.0, y + 10.0, 10.0, y));
+        spans.push(make_raw_span(right, 132.0, y, 225.0, y + 10.0, 10.0, y));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = vec![
+        make_horizontal_line(55.0, 230.0, 724.0, 0.8),
+        make_horizontal_line(55.0, 230.0, 630.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (5, 2));
+    assert_eq!(table.cell_at(0, 0).unwrap().col_span, 2);
+    assert_eq!(
+        table.cell_at(2, 1).unwrap().text(),
+        "Cyprinodon longidorsalis"
+    );
+    assert!(!table.rows[1].is_header_row);
+}
+
+#[test]
+fn ruled_form_preserves_an_entirely_empty_answer_column() {
+    let mut spans = vec![
+        bold_raw("Added cation", 60.0, 700.0, 50.0, 10.0),
+        bold_raw("Relative settling rate", 118.0, 700.0, 135.0, 10.0),
+    ];
+    for (i, text) in ["K+", "Na+", "Ca2+", "Al3+", "Check"].iter().enumerate() {
+        let y = 680.0 - i as f32 * 18.0;
+        spans.push(make_raw_span(text, 60.0, y, 85.0, y + 10.0, 10.0, y));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = vec![
+        make_horizontal_line(55.0, 260.0, 714.0, 0.8),
+        make_horizontal_line(55.0, 260.0, 604.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (6, 2));
+    for row in 1..6 {
+        assert_eq!(table.cell_at(row, 1).unwrap().text(), "");
+    }
+}
+
+#[test]
+fn free_border_stub_does_not_create_a_phantom_row() {
+    let mut page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            bold_raw("Area", 60.0, 680.0, 40.0, 10.0),
+            bold_raw("Competence", 160.0, 680.0, 80.0, 10.0),
+            make_raw_span("Shared group", 60.0, 650.0, 130.0, 660.0, 10.0, 650.0),
+            make_raw_span("First item", 160.0, 650.0, 230.0, 660.0, 10.0, 650.0),
+            make_raw_span("Second item", 160.0, 620.0, 230.0, 630.0, 10.0, 620.0),
+            make_raw_span("Other group", 60.0, 590.0, 130.0, 600.0, 10.0, 590.0),
+            make_raw_span("Third item", 160.0, 590.0, 230.0, 600.0, 10.0, 590.0),
+        ],
+    );
+    page.lines = [700.0, 670.0, 610.0, 580.0]
+        .into_iter()
+        .map(|y| make_horizontal_line(50.0, 350.0, y, 0.5))
+        .collect();
+    page.lines.extend([
+        make_horizontal_line(150.0, 350.0, 640.0, 0.5),
+        make_vertical_line(50.0, 580.0, 700.0, 0.5),
+        make_vertical_line(350.0, 580.0, 700.0, 0.5),
+        make_vertical_line(150.0, 580.0, 670.0, 0.5),
+        make_vertical_line(150.0, 695.0, 700.0, 0.5),
+    ]);
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (4, 2));
+    assert_eq!(table.cell_at(0, 0).unwrap().col_span, 1);
+    assert_eq!(table.cell_at(1, 0).unwrap().row_span, 2);
+}
+
+#[test]
+fn open_grid_keeps_long_prose_cells_and_centered_row_labels() {
+    let mut spans = Vec::new();
+    for (label, x) in [("OCR", 170.0), ("Recommendation", 310.0), ("Search", 460.0)] {
+        spans.push(make_raw_span(label, x, 720.0, x + 70.0, 730.0, 10.0, 720.0));
+    }
+    for (row, name) in ["Pack", "Application", "Highlight"].iter().enumerate() {
+        let y = 690.0 - row as f32 * 60.0;
+        spans.push(make_raw_span(
+            name,
+            60.0,
+            y - 14.0,
+            125.0,
+            y - 4.0,
+            10.0,
+            y - 14.0,
+        ));
+        for x in [160.0, 300.0, 450.0] {
+            for (i, text) in [
+                "A description that wraps",
+                "across several text lines",
+                "inside one table cell",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let yy = y - i as f32 * 14.0;
+                spans.push(make_raw_span(text, x, yy, x + 120.0, yy + 10.0, 10.0, yy));
+            }
+        }
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = [710.0, 650.0, 590.0]
+        .into_iter()
+        .map(|y| make_horizontal_line(50.0, 585.0, y, 0.7))
+        .collect();
+    page.lines.extend(
+        [150.0, 290.0, 440.0]
+            .into_iter()
+            .map(|x| make_vertical_line(x, 515.0, 710.0, 0.7)),
+    );
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (4, 4));
+    assert_eq!(table.cell_at(2, 0).unwrap().text(), "Application");
+    assert!(table.rows[0].is_header_row);
+    assert!(!table.rows[1].is_header_row);
+    assert!(
+        table
+            .cell_at(3, 3)
+            .unwrap()
+            .text()
+            .contains("inside one table cell")
+    );
+}
+
+#[test]
+fn bold_row_labels_recover_text_grid_without_ruling() {
+    let mut spans = [
+        ("Stage", 60.0, 50.0),
+        ("Function", 160.0, 60.0),
+        ("Description", 260.0, 100.0),
+        ("Benefit", 420.0, 60.0),
+    ]
+    .into_iter()
+    .map(|(t, x, w)| bold_raw(t, x, 700.0, w, 10.0))
+    .collect::<Vec<_>>();
+    for row in 0..3 {
+        let y = 660.0 - row as f32 * 40.0;
+        spans.push(bold_raw("Function name", 160.0, y, 80.0, 9.0));
+        spans.push(make_raw_span("Stage name", 60.0, y, 120.0, y + 9.0, 9.0, y));
+        for x in [260.0, 420.0] {
+            spans.push(make_raw_span(
+                "Description first line",
+                x,
+                y,
+                x + 130.0,
+                y + 8.0,
+                8.0,
+                y,
+            ));
+            spans.push(make_raw_span(
+                "Description tail",
+                x,
+                y - 14.0,
+                x + 110.0,
+                y - 6.0,
+                8.0,
+                y - 14.0,
+            ));
+            if row == 0 {
+                spans.push(make_raw_span(
+                    "Last wrapped line",
+                    x,
+                    636.0,
+                    x + 100.0,
+                    644.0,
+                    8.0,
+                    636.0,
+                ));
+            }
+        }
+    }
+    let doc = analyze_document(
+        &make_raw_document(vec![make_raw_page(0, 612.0, 792.0, spans)]),
+        &LayoutConfig::default(),
+    );
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (4, 4));
+    assert!(
+        table
+            .cell_at(1, 2)
+            .unwrap()
+            .text()
+            .contains("Last wrapped line")
+    );
+    assert!(
+        !table
+            .cell_at(2, 2)
+            .unwrap()
+            .text()
+            .contains("Last wrapped line")
+    );
+}
+
+#[test]
+fn captioned_one_column_table_and_following_small_table_remain_independent() {
+    let mut spans = vec![make_raw_span(
+        "Filtered Task Name",
+        60.0,
+        680.0,
+        165.0,
+        690.0,
+        10.0,
+        680.0,
+    )];
+    for (i, t) in [
+        "task_arc_easy",
+        "task_arc_hard",
+        "hellaswag",
+        "gsm8k",
+        "winogrande",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 655.0 - i as f32 * 14.0;
+        spans.push(make_raw_span(t, 60.0, y, 175.0, y + 10.0, 10.0, y));
+    }
+    spans.push(make_raw_span(
+        "Table 8: Filtered tasks",
+        55.0,
+        565.0,
+        220.0,
+        575.0,
+        10.0,
+        565.0,
+    ));
+    for (row, texts) in [["ARC", "MMLU", "GSM8K"], ["0.06", "0.15", "0.70"]]
+        .iter()
+        .enumerate()
+    {
+        let y = 530.0 - row as f32 * 20.0;
+        for (t, x) in texts.iter().zip([60.0, 130.0, 200.0]) {
+            spans.push(make_raw_span(t, x, y, x + 40.0, y + 10.0, 10.0, y));
+        }
+    }
+    spans.push(make_raw_span(
+        "Table 9: Contamination results",
+        55.0,
+        480.0,
+        245.0,
+        490.0,
+        10.0,
+        480.0,
+    ));
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = [700.0, 675.0, 580.0]
+        .into_iter()
+        .map(|y| make_horizontal_line(50.0, 240.0, y, 0.8))
+        .collect();
+    page.lines.extend(
+        [545.0, 525.0, 500.0]
+            .into_iter()
+            .map(|y| make_horizontal_line(50.0, 250.0, y, 0.8)),
+    );
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let tables: Vec<_> = doc.pages[0]
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            if let LayoutNode::Table(t) = n {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(tables.len(), 2);
+    assert_eq!((tables[0].row_count(), tables[0].col_count()), (2, 1));
+    assert!(
+        tables[0]
+            .cell_at(1, 0)
+            .unwrap()
+            .text()
+            .contains("winogrande")
+    );
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::List(_)))
+    );
+}
+
+#[test]
+fn single_column_callout_without_table_caption_is_not_a_table() {
+    let mut spans = vec![bold_raw("Instructions", 60.0, 680.0, 100.0, 10.0)];
+    for i in 0..5 {
+        let y = 655.0 - i as f32 * 14.0;
+        spans.push(make_raw_span(
+            "A normal line in a callout",
+            60.0,
+            y,
+            220.0,
+            y + 10.0,
+            10.0,
+            y,
+        ));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = [700.0, 675.0, 580.0]
+        .into_iter()
+        .map(|y| make_horizontal_line(50.0, 240.0, y, 0.8))
+        .collect();
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::Table(_)))
+    );
+}
+
+#[test]
+fn bold_column_headings_over_prose_do_not_supply_row_labels() {
+    let mut spans = [60.0, 200.0, 340.0, 480.0]
+        .into_iter()
+        .map(|x| bold_raw("Heading", x, 700.0, 65.0, 10.0))
+        .collect::<Vec<_>>();
+    for i in 0..6 {
+        let y = 670.0 - i as f32 * 14.0;
+        for x in [60.0, 200.0, 340.0, 480.0] {
+            spans.push(make_raw_span(
+                "Continuous narrative text",
+                x,
+                y,
+                x + 110.0,
+                y + 9.0,
+                9.0,
+                y,
+            ));
+        }
+    }
+    let doc = analyze_document(
+        &make_raw_document(vec![make_raw_page(0, 650.0, 792.0, spans)]),
+        &LayoutConfig::default(),
+    );
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::Table(_)))
+    );
+}
+
+#[test]
+fn compact_two_row_table_splits_header_labels_using_record_anchors() {
+    let mut spans = vec![
+        bold_raw("Instrument", 60.0, 700.0, 50.0, 12.0),
+        bold_raw("DI Water", 118.0, 700.0, 55.0, 12.0),
+        bold_raw("Glucose solution", 180.0, 700.0, 72.0, 12.0),
+        bold_raw("Yeast suspension", 260.0, 700.0, 90.0, 12.0),
+    ];
+    for (text, x) in [
+        ("1", 60.0),
+        ("16 ml", 118.0),
+        ("12 ml", 180.0),
+        ("0 ml", 260.0),
+    ] {
+        spans.push(make_raw_span(text, x, 680.0, x + 26.0, 692.0, 12.0, 680.0));
+    }
+    let doc = analyze_document(
+        &make_raw_document(vec![make_raw_page(0, 612.0, 792.0, spans.clone())]),
+        &LayoutConfig::default(),
+    );
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!((table.row_count(), table.col_count()), (2, 4));
+    assert_eq!(table.cell_at(0, 0).unwrap().text(), "Instrument");
+    assert_eq!(table.cell_at(0, 2).unwrap().text(), "Glucose solution");
+    assert_eq!(table.cell_at(1, 3).unwrap().text(), "0 ml");
+
+    // The same two lines with incompatible label/value anchors are not enough
+    // to establish an unruled table.
+    for span in &mut spans[4..] {
+        span.bbox.left.0 += 20.0;
+        span.bbox.right.0 += 20.0;
+        span.loose_bbox = span.bbox;
+        span.origin.0.0 += 20.0;
+    }
+    let doc = analyze_document(
+        &make_raw_document(vec![make_raw_page(0, 612.0, 792.0, spans)]),
+        &LayoutConfig::default(),
+    );
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::Table(_)))
+    );
+}
+
 #[test]
 fn borderless_wrapped_header_is_one_logical_row() {
     let mut spans = vec![

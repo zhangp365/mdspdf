@@ -8,6 +8,26 @@ use crate::model::{
     TableCellKind, TableRow, VectorLine, is_pdf_whitespace,
 };
 
+mod compact;
+mod single_column;
+mod text_grid;
+
+pub fn detect_compact_schema_tables(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    compact::detect(page, spans, existing)
+}
+
+pub fn detect_text_grid_tables(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    text_grid::detect(page, spans, existing)
+}
+
 const MIN_RULE_WIDTH: f32 = 80.0;
 const MAX_RULE_THICKNESS: f32 = 5.0;
 const RULE_EDGE_TOL: f32 = 12.0;
@@ -157,6 +177,13 @@ pub fn detect_horizontal_rule_tables_with_rects(
                 &split_spans,
                 rects,
             ) && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
+            {
+                detected.push(table);
+            }
+        }
+        for rules in group.windows(3) {
+            if let Some(table) = single_column::build(page, rules, &split_spans)
+                && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
             {
                 detected.push(table);
             }
@@ -390,14 +417,19 @@ fn should_split_between_rules(
         return gap_y > 15.0;
     }
     let bands = build_row_bands(&between);
+    let refined = resegment_block_by_aligned_gutters(&bands);
+    let bands = refined.as_deref().unwrap_or(&bands);
     let rule_w = (right - left).max(1.0);
-    for band in &bands {
+    for band in bands {
         let text = band.text();
         let trimmed = text.trim();
         if caption::is_caption_or_note_text(trimmed) {
             return true;
         }
-        if band.runs.len() == 1 && band.runs[0].bbox.width().0 > rule_w * 0.72 {
+        if band.runs.len() == 1
+            && band.runs[0].bbox.width().0 > rule_w * 0.72
+            && !band.runs[0].is_bold
+        {
             return true;
         }
     }
@@ -409,7 +441,12 @@ fn should_split_between_rules(
     }
     if bands.len() >= 3 {
         let multi_run = bands.iter().filter(|b| b.runs.len() >= 2).count();
-        if multi_run * 3 < bands.len() {
+        let blank_form = bands[0].runs.len() >= 2
+            && bands[0].runs.iter().all(|r| r.is_bold)
+            && bands[1..]
+                .iter()
+                .all(|b| b.runs.len() == 1 && b.runs[0].bbox.width().0 < rule_w * 0.4);
+        if multi_run * 3 < bands.len() && !blank_form {
             return true;
         }
     }
@@ -419,7 +456,7 @@ fn should_split_between_rules(
             return true;
         }
     }
-    has_excessive_vertical_gap(&bands, MAX_BODY_ROW_GAP_RATIO, MAX_BODY_ROW_GAP_PT)
+    has_excessive_vertical_gap(bands, MAX_BODY_ROW_GAP_RATIO, MAX_BODY_ROW_GAP_PT)
 }
 
 fn is_left_aligned_non_banner(run: &TokenRun, rule_left: f32, rule_right: f32) -> bool {
@@ -478,12 +515,39 @@ fn build_ruled_table_from_segment(
         effective_segment,
     } = collect_segment_initial_bands(segment, spans)?;
     let raw_header_rows = count_header_bands(&bands, header_divider_y);
+    let body_start = raw_header_rows.min(bands.len() - 1);
+    let initial_cols = extract_column_intervals(&bands[body_start..], &bands);
+    let bridged_record = bands[body_start..].iter().any(|b| {
+        b.runs.len() == 1
+            && initial_cols
+                .iter()
+                .filter(|c| {
+                    c.center() > b.runs[0].bbox.left.0 && c.center() < b.runs[0].bbox.right.0
+                })
+                .count()
+                >= 2
+    });
+    let refined = if initial_cols.len() < 2 {
+        resegment_block_by_aligned_gutters(&bands)
+    } else if bridged_record {
+        resegment_block_by_aligned_gutters(&bands[body_start..]).map(|body| {
+            let mut result = bands[..body_start].to_vec();
+            result.extend(body);
+            result
+        })
+    } else {
+        None
+    };
+    let bands = refined.unwrap_or(bands);
     let (raw_header, raw_body) = if raw_header_rows > 0 && raw_header_rows < bands.len() {
         (&bands[..raw_header_rows], &bands[raw_header_rows..])
     } else {
         (&bands[..0], &bands[..])
     };
     let mut cols = extract_column_intervals(raw_body, &bands);
+    if cols.len() < 2 {
+        insert_missing_header_cols(&mut cols, raw_header);
+    }
     if cols.len() < 2 {
         return None;
     }
@@ -513,6 +577,16 @@ fn build_ruled_table_from_segment(
         &group_spans,
         true,
     )?;
+    // Multiple physical header lines may have been grouped into one logical
+    // row. Preserve the divider hint at that row's actual boundary.
+    let header_divider_y = header_divider_y.map(|y| {
+        table
+            .y_coords
+            .get(header_rows)
+            .copied()
+            .filter(|&bottom| bottom <= y && y <= table.bbox.top.0)
+            .unwrap_or(y)
+    });
     let (double_rule_ys, used_line_indices) =
         collect_segment_metadata(segment, sub_rules, header_divider_y);
     Some(DetectedClusterTable {
@@ -1675,7 +1749,16 @@ fn has_prose_wall_column(bands: &[RowBand], cols: &[ColInterval]) -> bool {
 }
 
 fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {
-    let mut intervals: Vec<(f32, f32)> = block
+    // A spanning title must not close every gutter in the records below it.
+    let mut spanning_header = block.first().is_some_and(|b| {
+        b.runs.len() == 1
+            && b.runs[0].is_bold
+            && block
+                .iter()
+                .skip(1)
+                .any(|b| b.runs.iter().any(|r| !r.is_bold))
+    });
+    let mut intervals: Vec<(f32, f32)> = block[usize::from(spanning_header)..]
         .iter()
         .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
         .collect();
@@ -1693,6 +1776,17 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
             merged.push((left, right));
         }
     }
+    if spanning_header && merged.len() < 2 {
+        // A form may have labels in one column and a completely empty answer
+        // column. In that case the header itself defines the missing gutter.
+        spanning_header = false;
+        merged = block
+            .iter()
+            .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
+            .collect();
+        let cols = merge_x_intervals(merged);
+        merged = cols.iter().map(|c| (c.left, c.right)).collect();
+    }
     let mut gutters: Vec<f32> = Vec::new();
     let mut has_compact_gutter = false;
     for pair in merged.windows(2) {
@@ -1706,13 +1800,27 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
             has_compact_gutter = true;
         }
     }
-    if !has_compact_gutter {
+    let splits_merged_run = block.iter().any(|b| {
+        b.runs.iter().any(|r| {
+            gutters
+                .iter()
+                .any(|&x| r.bbox.left.0 < x && r.bbox.right.0 > x)
+        })
+    });
+    if !has_compact_gutter && !splits_merged_run {
         return None;
     }
     Some(
         block
             .iter()
-            .map(|b| rebuild_band_runs_with_gutters(b, &gutters))
+            .enumerate()
+            .map(|(i, b)| {
+                if i == 0 && spanning_header {
+                    b.clone()
+                } else {
+                    rebuild_band_runs_with_gutters(b, &gutters)
+                }
+            })
             .collect(),
     )
 }
@@ -2135,7 +2243,16 @@ fn passes_table_guardrails(
         .filter(|b| count_occupied_cols(b, cols) >= 2)
         .count();
     let required_pct = if has_horizontal_rules { 50 } else { 70 };
-    if multi_col_rows * 100 < bands.len() * required_pct {
+    let blank_form = has_horizontal_rules
+        && bands.len() >= 3
+        && bands[0].runs.len() == cols.len()
+        && bands[0].runs.iter().all(|r| r.is_bold)
+        && bands[1..].iter().all(|b| {
+            b.runs.len() == 1
+                && band_occupies_col(b, cols[0])
+                && b.runs[0].bbox.width().0 < cols[0].width() + 2.0
+        });
+    if multi_col_rows * 100 < bands.len() * required_pct && !blank_form {
         return false;
     }
     if !check_rows_monotonic(bands) {
@@ -2458,7 +2575,7 @@ fn looks_like_two_col_prose(
     if both_wide && avg_chars_0 >= 14.0 && avg_chars_1 >= 14.0 {
         return true;
     }
-    if prose_0 && prose_1 && avg_chars_0 >= 12.0 && avg_chars_1 >= 12.0 {
+    if !has_horizontal_rules && prose_0 && prose_1 && avg_chars_0 >= 12.0 && avg_chars_1 >= 12.0 {
         return true;
     }
     if !has_horizontal_rules && bands.len() <= 3 && !has_tabular_two_col_signal(bands, cols) {
@@ -2612,7 +2729,7 @@ fn build_table_from_bands(
     }
     let mut cells: Vec<TableCell> = Vec::with_capacity(row_count * col_count);
     let mut grid: Vec<Vec<Option<CellId>>> = vec![vec![None; col_count]; row_count];
-    if header_rows >= 2 {
+    if header_rows >= 2 || (header_rows == 1 && cols.len() == 2 && bands[0].runs.len() == 1) {
         populate_spanning_header_cells(
             page,
             &bands[..header_rows],

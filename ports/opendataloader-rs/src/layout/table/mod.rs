@@ -352,11 +352,12 @@ fn build_table_collection(
     used_lines: &[bool],
     config: &LayoutConfig,
 ) -> TableBordersCollection {
-    let grid_result = grid::detect_page_grids(
+    let grid_result = grid::detect_page_grids_with_spans(
         filtered.page,
         filtered.page_box,
         &filtered.lines,
         used_lines,
+        &filtered.spans,
     );
     let filtered_grids = grid_result
         .grids
@@ -394,6 +395,11 @@ fn build_table_collection(
         precision,
     );
     push_cluster_tables(&mut collection, clustered);
+    let compact =
+        cluster::detect_compact_schema_tables(filtered.page, &filtered.spans, &collection);
+    push_cluster_tables(&mut collection, compact);
+    let text_grids = cluster::detect_text_grid_tables(filtered.page, &filtered.spans, &collection);
+    push_cluster_tables(&mut collection, text_grids);
     collection
 }
 
