@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</title>
+  <meta name="description" content="Benchmarked mdspdf across 5 public suites (675 real-world PDFs): 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB peak RAM, and 100% blind-test pass across 3 AI coding agents.">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try">
+  <meta property="og:description" content="Pure-Rust PDF-to-Markdown &amp; CLI toolkit: 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB RAM, zero Python/JVM, built for AI Agents.">
+  <meta property="og:url" content="https://zhangp365.github.io/mdspdf/">
+  <meta property="og:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="11.7 MB Single-Binary Rust PDF Toolkit Benchmarked on 675 Real-World PDFs">
+  <meta name="twitter:description" content="0.879 overall on opendataloader-bench, 0.63s on a 58-page EIA report, 8.25 MiB RAM, and 100% AI Agent blind pass.">
+  <meta name="twitter:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="progress-bar" id="progress-bar" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#">
+        <img src="favicon.svg" alt="mdspdf logo" width="28" height="28">
+        <span>mdspdf</span>
+        <span class="brand-tag">11.7 MB Rust CLI</span>
+      </a>
+      <nav class="nav-links" aria-label="Article sections">
+        <a href="#quality">Quality</a>
+        <a href="#speed">Speed</a>
+        <a href="#samples">Samples</a>
+        <a href="#agents">AI Agents</a>
+        <a href="#pros-cons">Pros &amp; Cons</a>
+        <a href="#try-it">Try It</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="https://github.com/zhangp365/mdspdf" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/zhangp365/mdspdf/releases" target="_blank" rel="noopener">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-inner">
+      <div class="hero-meta">
+        <span class="pill">Benchmark Report</span>
+        <span>675 Real-World PDFs · 5 Public Suites</span>
+        <span>·</span>
+        <time datetime="2026-12-05">December 5, 2026</time>
+      </div>
+      <h1>I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</h1>
+      <p class="hero-lead">
+        Google's PDFium, battle-tested <code>qpdf</code>, and a pure-Rust layout engine packed into one standalone binary—zero Python, zero Java, zero model downloads.
+      </p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="https://github.com/zhangp365/mdspdf/releases" target="_blank" rel="noopener">Get Prebuilt Binary (Win / Linux / macOS)</a>
+        <a class="btn btn-ghost" href="https://github.com/zhangp365/mdspdf" target="_blank" rel="noopener">View Source on GitHub</a>
+      </div>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-value accent">0.879</div>
+          <div class="metric-label">Overall on 200-PDF opendataloader-bench</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value blue">0.63 s</div>
+          <div class="metric-label">Full 58-page EIA report (92 pages/sec)</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value green">8.25 MiB</div>
+          <div class="metric-label">Peak RAM (-98.8% vs Java upstream)</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">100%</div>
+          <div class="metric-label">Blind-test pass across 3 AI coding agents</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="article-wrap">
+    <div class="prose">
+      <p>If you feed PDFs into an LLM or let an AI Agent organize documents, you have probably hit both of these walls:</p>
+      <ul>
+        <li><strong>Heavy deep-learning suites</strong>: The Python stack and model weights alone eat 2–3 GB. Parsing a 50-page report spins up your fans and takes minutes.</li>
+        <li><strong>Quick lightweight scripts</strong>: You get output in seconds, only to find scrambled two-column text, shredded tables, and silent blank files on scanned pages.</li>
+      </ul>
+      <p>
+        <strong><a href="https://github.com/zhangp365/mdspdf" target="_blank" rel="noopener">mdspdf</a></strong> takes a third path:
+        <strong>it packs Google's PDFium, the battle-tested <code>qpdf</code> library, and a custom pure-Rust layout engine (<code>opendataloader-rs</code>) into one 11.7 MB standalone executable.</strong>
+      </p>
+      <p>Drop it into your <code>PATH</code> and go—zero Python, zero Java, zero model downloads.</p>
+      <p>
+        To see what the latest build can actually do, I benchmarked it across <strong>5 public suites totaling 675 real-world PDFs</strong>.
+        The results caught me off guard: it sits at the top of pure rule-based open-source engines and even edges past several multi-gigabyte deep-learning tools in overall quality.
+        Here is the full breakdown—key strengths, side-by-side numbers, and honest limits.
+      </p>
+
+      <h2 class="first-section" id="standout">Three Things That Make mdspdf Stand Out</h2>
+      <div class="callout">
+        <div class="callout-title">Why it feels different from typical PDF tools</div>
+        <ol>
+          <li><strong>Reads like plain text, ships as one binary</strong>: 11.7 MB on Windows and 14.1 MB on Linux, statically linked with zero external dependencies. A full 58-page energy report converts in <strong>0.63 seconds</strong> at <strong>8.25 MiB</strong> peak RAM.</li>
+          <li><strong>Top-tier open-source rule-based quality</strong>: Scores <strong>0.879</strong> overall on the 200-PDF <code>opendataloader-bench</code>, ranks <strong>#3</strong> in multi-column reading order, and delivers a big jump in complex merged-table fidelity.</li>
+          <li><strong>Built from day one as an AI Agent Swiss Army knife</strong>: Works with zero MCP setup and zero bloated SKILL prompts, hitting a <strong>100% delivery rate</strong> across three coding agents in blind tests. Beyond Markdown, it handles merging, splitting, page selection, rotation, AES-256 encryption, image extraction, and Word export.</li>
+        </ol>
+      </div>
+
+      <h2 id="quality">Comparison 1: How Good Is the Output? 200 Real-World PDFs</h2>
+      <p>Speed means little if the Markdown looks messy or breaks RAG retrieval.</p>
+      <p>
+        I ran the official <strong><code>opendataloader-bench</code></strong> (200 real-world PDFs with human-annotated ground truth) using the official <code>evaluator.py</code> script against 11 mainstream parsers:
+      </p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="opendataloader-bench (200 Real-World PDFs) Leaderboard — click anywhere outside or press Esc to close">
+        <img src="assets/01-odl-bench-ranking.png" alt="opendataloader-bench 200-PDF leaderboard comparing mdspdf against 10 other PDF parsers" width="1600" height="980" loading="eager">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 1. Official <code>opendataloader-bench</code> leaderboard (200 real-world PDFs scored with <code>evaluator.py</code>).</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <p>The takeaways jump right off the chart:</p>
+      <ul>
+        <li><strong>#1 pure rule-based open-source engine, neck-and-neck with deep learning</strong>: The latest <code>mdspdf</code> hits <strong>0.879</strong> overall—well ahead of upstream Java <code>opendataloader</code> (0.831), <code>PyMuPDF4LLM</code> (0.732), and <code>MarkItDown</code> (0.589), while edging past <code>MinerU</code> (0.831), <code>Unstructured hi_res</code> (0.841), and <code>Marker</code> (0.861). It sits just <strong>0.003 points</strong> behind 1.8 GB <code>Docling</code> (0.882).</li>
+        <li><strong>Top-3 reading order across the board</strong>: <code>NID = 0.922</code>, trailing only a hybrid DL model and a commercial engine, while beating Docling (0.898), Marker (0.890), and MinerU (0.857). Multi-column flows and cross-page paragraphs stay smooth.</li>
+        <li><strong>Big leap in table parsing</strong>: After targeted fixes for borderless grids, dot-leader wide tables, and detached headers, table score <code>TEDS</code> climbed from 0.568 to <strong>0.795</strong> (structure-only <code>TEDS-S</code> at <strong>0.813</strong>), passing commercial <code>Nutrient</code> (0.708) and <code>EdgeParse</code> (0.717). Completely missed tables dropped from 14 to 5.</li>
+      </ul>
+
+      <h2 id="speed">Comparison 2: Speed, Size &amp; Memory — The Native Rust Advantage</h2>
+      <p>Once quality is in the same tier, the gap in speed, footprint, and RAM gets dramatic.</p>
+      <p>
+        Here are two real-world runs: long-document runtime and install size from the <strong>Parsebridge 2026 benchmark</strong>, plus a same-machine Windows showdown on 45 public PDFs against upstream Java <code>opendataloader-pdf 2.5.24</code>.
+      </p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="Speed, install footprint, and same-machine 45-PDF memory comparison">
+        <img src="assets/02-speed-memory-size.png" alt="Speed, install size, and memory comparison between mdspdf, Python tools, deep learning parsers, and Java opendataloader" width="1600" height="860" loading="lazy" decoding="async">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 2. 58-page report runtime, total dependency size, and same-machine 45-PDF showdown vs Java upstream.</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <p>What those numbers feel like in practice:</p>
+      <ul>
+        <li><strong>Long reports finish in a blink</strong>: A full 58-page U.S. Energy Information Administration (EIA) report packed with data tables took <code>mdspdf</code> <strong>0.63 seconds</strong> (92 pages/sec). On the same benchmark, MarkItDown took 4.5 s, PyMuPDF4LLM took 13.1 s, MinerU took ~1 minute, and Docling took nearly 4 minutes.</li>
+        <li><strong>Tiny disk and RAM footprint</strong>: One <strong>11.7 MB</strong> binary versus 1.8–2.7 GB model bundles. Across 45 PDFs on the same machine, the Java edition boots a JVM every run (1.44 s median cold start, 675 MiB peak RAM). <code>mdspdf</code> finishes cold start in <strong>69 ms</strong> (<strong>20.9× faster</strong>) with <strong>8.25 MiB</strong> peak process-tree RAM (<strong>98.8% less memory</strong>).</li>
+        <li><strong>Rock-solid under concurrency</strong>: Running 3 rounds of 16 parallel mixed tasks (48 jobs total) finishes in 0.44 s on Linux and 3.59 s on Windows, cleaning up temp files and child processes even after a hard kill.</li>
+      </ul>
+      <p>If you batch-convert thousands of local files for a knowledge base or run scripts offline on a laptop or modest VPS, that level of snappiness is hard to give up.</p>
+
+      <h2 id="samples">Comparison 3: Real Samples — Dense Financial Tables &amp; Two-Column Papers</h2>
+      <p>Scores only tell half the story. Let's look at two real PDFs notorious for breaking parsers.</p>
+
+      <h3>1. 15-Column × 22-Row Dense Energy Table (EIA STEO Table 1)</h3>
+      <p>
+        This table is a classic nightmare for rule engines: zero internal horizontal lines, long dot leaders (<code>......</code>) bridging labels and numbers, and a two-level <code>Year → Quarter / Annual</code> merged header. Earlier builds of <code>mdspdf</code> and MinerU standard both collapsed this page into two giant cells.
+      </p>
+      <p>
+        Latest build result: <strong>0.08 seconds total, all 22 data rows × 16 columns plus grouped headers aligned cell by cell, and <code>S&amp;P Global</code> in the footnotes comes out clean with zero <code>&amp;amp;</code> escaping glitches.</strong>
+      </p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="EIA STEO Table 1: Original PDF vs mdspdf live rendered HTML table (0.08 s)">
+        <img src="assets/03-case-eia-dense-table.png" alt="Side-by-side comparison of EIA STEO 15-column dense energy table original PDF and mdspdf rendered output" width="1720" height="960" loading="lazy" decoding="async">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 3. EIA STEO Table 1 side-by-side — click to zoom in and inspect all 29 aligned rows.</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <h3>2. 10-Page Two-Column Research Paper (PubTables-1M)</h3>
+      <p>Two-column academic papers test three things at once: heading hierarchy, left-to-right column order, and multi-row merged cells.</p>
+      <p>
+        Latest build result: <strong>all 10 pages in 0.24 seconds</strong>. Every one of the 16 headings lands at the right level, the final two-column page reads cleanly as <code>9.1 → 9.2 → 9.3</code>, and all 4 academic tables come through intact—including Table 4 below with nested <code>rowspan="9"</code> cells. <code>mdspdf</code> uses a smart hybrid format too: simple grids emit clean Markdown pipe tables, while complex spanning tables automatically switch to compact HTML <code>&lt;table&gt;</code> blocks that render cleanly in Obsidian and modern Markdown viewers.
+      </p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="PubTables-1M 10-page two-column paper: Original page 8 vs mdspdf rendered output with rowspan=9">
+        <img src="assets/04-case-pubtables-paper.png" alt="Side-by-side comparison of PubTables-1M two-column research paper page 8 and mdspdf rendered output preserving rowspan=9" width="1720" height="960" loading="lazy" decoding="async">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 4. PubTables-1M Table 4 with nested <code>rowspan="3"</code> / <code>rowspan="9"</code> preserved cleanly in 0.24 s.</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <h3>3. Quick Check on Chinese Documents (60 Unseen OmniDocBench PDFs)</h3>
+      <p>Alongside English docs, I tested 60 completely unseen PDFs from CVPR 2025's <code>OmniDocBench</code> (38 Chinese/bilingual + 22 English).</p>
+      <ul>
+        <li><strong>Strong on standard Chinese layouts</strong>: Table <code>TEDS</code> hits <strong>0.953</strong> on Chinese books, <strong>0.959</strong> on exam papers, and <strong>0.953</strong> on newspapers.</li>
+        <li><strong>Cleaner CJK typography</strong>: Built-in spacing cleanup removes stray gaps between adjacent Chinese characters, cutting abnormal CJK spaces by <strong>85%</strong> compared to the Java upstream so the output is ready to paste directly.</li>
+      </ul>
+
+      <h2 id="agents">Comparison 4: More Than Markdown — A PDF Swiss Army Knife for AI Agents</h2>
+      <p>Most people install <code>mdspdf</code> for PDF-to-Markdown, then realize it covers virtually every everyday PDF chore in one binary:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Task</th>
+              <th>One-Line Command</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Check page count, signatures &amp; scans</td>
+              <td><code>mdspdf report.pdf</code> / <code>mdspdf info report.pdf --json</code></td>
+            </tr>
+            <tr>
+              <td>Convert PDF to Markdown / Word</td>
+              <td><code>mdspdf report.pdf -o report.md</code> / <code>mdspdf report.pdf -o report.docx</code></td>
+            </tr>
+            <tr>
+              <td>Merge &amp; split on demand</td>
+              <td><code>mdspdf merge a.pdf b.pdf -o all.pdf</code> / <code>mdspdf split a.pdf --every 5 -o parts/</code></td>
+            </tr>
+            <tr>
+              <td>Extract &amp; reorder pages (duplicates ok)</td>
+              <td><code>mdspdf select report.pdf --pages 5,1-3,1 -o excerpt.pdf</code></td>
+            </tr>
+            <tr>
+              <td>Rotate pages &amp; optimize size</td>
+              <td><code>mdspdf rotate a.pdf --angle 90 --pages 2-4 -o r.pdf</code> / <code>mdspdf optimize a.pdf -o slim.pdf</code></td>
+            </tr>
+            <tr>
+              <td>AES-256 encrypt / decrypt</td>
+              <td><code>mdspdf encrypt a.pdf --user-password-file u.txt --owner-password-file o.txt -o lock.pdf</code></td>
+            </tr>
+            <tr>
+              <td>Lossless image extraction</td>
+              <td><code>mdspdf extract-images report.pdf -o images/</code> (auto-composites alpha masks into PNGs)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>Better yet, it was designed around <strong>how AI Agents actually invoke CLI tools</strong>.</p>
+      <p>
+        Wiring PDF tools into Claude Code, Codex, or OpenCode usually means configuring an MCP server or stuffing thousands of tokens of tool manuals into the prompt. With <code>mdspdf</code>, just drop the binary on your <code>PATH</code> and tell the agent to use <code>mdspdf</code> on your file.
+      </p>
+      <p>
+        The team ran a strict blind test (<strong>zero docs, zero source code, zero SKILL prompts</strong>) across OpenCode, Claude Code, and Codex on all 21 commands (63 independent sessions):
+      </p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="3-Agent full-command blind test (63 sessions) and built-in safety guardrails">
+        <img src="assets/05-agent-blind-test.png" alt="AI Agent blind test pass rates across OpenCode, Claude Code, and Codex CLI with terminal guardrail examples" width="1600" height="820" loading="lazy" decoding="async">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 5. Blind test across OpenCode, Claude Code, and Codex CLI (zero docs, zero MCP, zero SKILL prompts).</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <p>Three details that solve real workflow headaches:</p>
+      <ul>
+        <li><strong>100% (63/63) delivery within one <code>--help</code> call</strong>: OpenCode nailed <strong>90.5%</strong> on the very first try, and all three averaged <strong>76.2%</strong> first-try hits. Intuitive aliases like <code>select</code> / <code>extract-pages</code>, <code>check</code> / <code>validate</code>, and <code>--angle</code> / <code>--degrees</code> work out of the box, saving wasted retry tokens.</li>
+        <li><strong>Errors tell the agent how to fix them</strong>: <code>--json</code> returns a stable schema; if an agent guesses the wrong subcommand (like <code>inspect</code> instead of <code>info</code>), <code>mdspdf</code> replies with a validated <code>suggestions</code> command that succeeds on the very next run.</li>
+        <li><strong>Safety guardrails on by default</strong>: Existing files stay protected from accidental overwrites; passwords are read from files so secrets stay out of shell history and logs; and when I extracted page 1 of a real <code>IRS Form W-4</code>, <code>mdspdf</code> detected the digital signature, halted the write, and asked for explicit confirmation via <code>--ignore-signatures</code>.</li>
+      </ul>
+
+      <h2 id="pros-cons">Pros &amp; Cons Laid Bare: When to Use It, When to Pick Something Else</h2>
+      <p>Now for the <strong>real weak spots</strong> exposed across those 675 PDFs. Knowing a tool's boundaries upfront makes it far more pleasant to rely on.</p>
+    </div>
+
+    <figure class="figure-breakout">
+      <div class="figure-frame" data-caption="Honest boundaries: real math-formula failure output plus olmOCR-Bench &amp; OmniDocBench breakdown">
+        <img src="assets/06-honest-boundaries.png" alt="mdspdf math formula limitations on PDF Parse Bench alongside olmOCR-Bench and OmniDocBench scores" width="1600" height="820" loading="lazy" decoding="async">
+        <span class="zoom-hint">Click to zoom</span>
+      </div>
+      <figcaption>
+        <span>Fig 6. Honest failure showcase (0% LaTeX math conversion) plus scan detection and hard-layout scores.</span>
+        <span>Click image for full resolution</span>
+      </figcaption>
+    </figure>
+
+    <div class="prose">
+      <div class="pros-cons">
+        <div class="panel-card pros">
+          <h3>Where It Shines</h3>
+          <ol>
+            <li><strong>Blazing fast and drop-in lightweight</strong>: Single 11.7 MB binary, runs fully offline, millisecond startup, tiny memory footprint.</li>
+            <li><strong>Top-tier digital PDF quality</strong>: Handles multi-column layouts, heading trees, standard and complex spanning tables, and clean CJK text reliably.</li>
+            <li><strong>Safe and agent-friendly</strong>: Flags scans and outlined-text pages explicitly instead of failing silently, while covering extraction, editing, encryption, image export, and conversion in one CLI.</li>
+          </ol>
+        </div>
+
+        <div class="panel-card cons">
+          <h3>Where It Falls Short</h3>
+          <ol>
+            <li><strong>Zero math-to-LaTeX conversion</strong>: Scored <strong>0% LaTeX output</strong> on both <code>PDF Parse Bench</code> (100 formula PDFs / 2,070 equations) and <code>olmOCR-Bench</code> <code>arxiv_math</code>. Surrounding prose hits 95.97% recall, yet TeX symbols like <code>\sum</code> turn into <code>X</code> and inline exponents like 3<sup>74592</sup> flatten into <code>374592</code>.</li>
+            <li><strong>Flags scans, leaves OCR to dedicated tools</strong>: Achieves <strong>100% detection</strong> on pure scans (30/30 exit code 4 + <code>needs_ocr</code>), catches <strong>100% (12/12)</strong> of legacy scans with poor hidden OCR layers, and spots Illustrator vector-outlined text. Pair <code>--allow-partial</code> to export digital pages and route flagged pages to OCR.</li>
+            <li><strong>Extreme borderless shaded tables &amp; single-page headers/footers trail heavy VLMs</strong>: Faint-shaded Chinese brokerage tables (<code>TEDS = 0.513</code>), hard <code>olmOCR-Bench</code> table tests (49.1%), and single-page header/footer filtering (64.2%) still trail multi-gigabyte DL/VLM parsers.</li>
+            <li><strong>Word / HTML export needs Pandoc 3.10+</strong>: Core PDF reading, Markdown conversion, merge, split, select, rotate, encrypt, and image export need zero dependencies; Pandoc is called only for <code>.docx</code> / <code>.html</code>.</li>
+          </ol>
+        </div>
+      </div>
+
+      <h3>3-Second Picker Guide</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Your Use Case</th>
+              <th>Best Choice</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Everyday digital PDFs (tech docs, manuals, contracts, papers, reports) to Markdown / Word</td>
+              <td><strong>Start with <code>mdspdf</code></strong> (fast, tiny, clean)</td>
+            </tr>
+            <tr>
+              <td>Giving Claude Code / Codex / OpenCode a drop-in local PDF toolkit</td>
+              <td><strong>Start with <code>mdspdf</code></strong> (zero MCP, saves tokens, built-in guardrails)</td>
+            </tr>
+            <tr>
+              <td>Pure scans, photographed archives, handwriting, math-heavy papers</td>
+              <td><strong>Use MinerU / Marker / olmOCR / Docling</strong></td>
+            </tr>
+            <tr>
+              <td>Large mixed document archives (90% digital + 10% scans or math)</td>
+              <td><strong>Best combo</strong>: batch-process with <code>mdspdf --json</code> in seconds, route only <code>needs_ocr</code> pages to a VLM</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="try-it">Try It in 30 Seconds</h2>
+      <p>
+        <code>mdspdf</code> is open-source under <code>GPL-3.0-or-later</code>, with prebuilt single binaries for <strong>Windows x64 / Linux x86_64 / macOS arm64</strong>.
+      </p>
+      <ol>
+        <li>Grab the archive for your OS from <strong><a href="https://github.com/zhangp365/mdspdf/releases" target="_blank" rel="noopener">GitHub Releases</a></strong> and extract the single <code>mdspdf</code> binary.</li>
+        <li>Place it on your <code>PATH</code> (on macOS, if downloaded via a browser, verify the checksum and clear quarantine once with <code>xattr -d com.apple.quarantine ./mdspdf</code>).</li>
+        <li>Throw your gnarliest multi-column PDF or long report at it:</li>
+      </ol>
+
+      <div class="code-block">
+        <div class="code-head">
+          <span>bash</span>
+          <button class="copy-btn" type="button">Copy</button>
+        </div>
+        <pre><code><span class="code-comment"># Quick document checkup (page count, signatures, scan detection)</span>
+mdspdf report.pdf
+
+<span class="code-comment"># Fast, clean Markdown conversion</span>
+mdspdf report.pdf -o report.md
+
+<span class="code-comment"># Editable Word export (preserves merged cells &amp; clean Chinese/English templates)</span>
+mdspdf report.pdf -o report.docx
+
+<span class="code-comment"># Merge, extract pages, and export lossless embedded images</span>
+mdspdf merge a.pdf b.pdf -o merged.pdf
+mdspdf select report.pdf --pages 1,3-5 -o excerpt.pdf
+mdspdf extract-images report.pdf -o images/</code></pre>
+      </div>
+
+      <p>
+        If you live inside <strong>Claude Code, Codex CLI, OpenCode, or Cursor</strong>, putting <code>mdspdf</code> on your <code>PATH</code> means you barely need to remember a single flag—just drop a PDF path into chat and say:
+      </p>
+
+      <blockquote class="prompt-quote">
+        "Use <code>mdspdf</code> to convert this report to Markdown and extract its embedded images."
+      </blockquote>
+
+      <p>Once you feel millisecond PDF parsing with zero environment setup, it is hard to go back.</p>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span><strong>mdspdf</strong> · Open-source under GPL-3.0-or-later</span>
+      <div>
+        <a href="https://github.com/zhangp365/mdspdf" target="_blank" rel="noopener">GitHub Repository</a>
+        &nbsp;·&nbsp;
+        <a href="https://github.com/zhangp365/mdspdf/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-hidden="true">
+    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="Close zoomed image">&times;</button>
+    <img id="lightbox-img" src="" alt="">
+    <div class="lightbox-caption" id="lightbox-caption"></div>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>
