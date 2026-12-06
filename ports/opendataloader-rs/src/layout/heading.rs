@@ -258,26 +258,66 @@ fn span_non_whitespace_chars(span: &StyledSpan) -> u64 {
 
 pub fn collect_page_statistics(contents: &[LayoutNode]) -> TextNodeStatistics {
     let mut stats = TextNodeStatistics::default();
-    collect_node_statistics(contents, &mut stats);
+    let mut non_table_chars = 0u64;
+    collect_node_statistics(contents, &mut stats, &mut non_table_chars);
+    if non_table_chars < 160 {
+        collect_table_statistics(contents, &mut stats);
+    }
     stats
 }
 
-fn collect_node_statistics(nodes: &[LayoutNode], stats: &mut TextNodeStatistics) {
+fn collect_node_statistics(
+    nodes: &[LayoutNode],
+    stats: &mut TextNodeStatistics,
+    non_table_chars: &mut u64,
+) {
     for node in nodes {
         match node {
-            LayoutNode::TextLine(line) => stats.add_lines(std::slice::from_ref(line)),
-            LayoutNode::Paragraph(para) => stats.add_lines(&para.lines),
-            LayoutNode::Heading(heading) => stats.add_lines(&heading.paragraph.lines),
-            LayoutNode::Caption(caption) => stats.add_lines(&caption.paragraph.lines),
+            LayoutNode::TextLine(line) => {
+                *non_table_chars += lines_non_ws_chars(std::slice::from_ref(line));
+                stats.add_lines(std::slice::from_ref(line));
+            }
+            LayoutNode::Paragraph(para) => {
+                *non_table_chars += lines_non_ws_chars(&para.lines);
+                stats.add_lines(&para.lines);
+            }
+            LayoutNode::Heading(heading) => {
+                *non_table_chars += lines_non_ws_chars(&heading.paragraph.lines);
+                stats.add_lines(&heading.paragraph.lines);
+            }
+            LayoutNode::Caption(caption) => {
+                *non_table_chars += lines_non_ws_chars(&caption.paragraph.lines);
+                stats.add_lines(&caption.paragraph.lines);
+            }
             LayoutNode::List(list) => {
                 for item in &list.items {
+                    *non_table_chars += lines_non_ws_chars(&item.lines);
                     stats.add_lines(&item.lines);
-                    collect_node_statistics(&item.contents, stats);
+                    collect_node_statistics(&item.contents, stats, non_table_chars);
                 }
             }
             _ => {}
         }
     }
+}
+
+fn collect_table_statistics(nodes: &[LayoutNode], stats: &mut TextNodeStatistics) {
+    let mut dummy = 0u64;
+    for node in nodes {
+        if let LayoutNode::Table(table) = node {
+            for cell in &table.cells {
+                collect_node_statistics(&cell.contents, stats, &mut dummy);
+            }
+        }
+    }
+}
+
+fn lines_non_ws_chars(lines: &[TextLine]) -> u64 {
+    lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .map(span_non_whitespace_chars)
+        .sum()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

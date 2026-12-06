@@ -9,9 +9,10 @@ use crate::{
         is_pdf_whitespace,
     },
 };
-use std::fmt::Write as _;
+use std::{collections::HashSet, fmt::Write as _};
 
 const LIST_SEPARATOR_MD: &str = "<!-- -->";
+const FILTERED_EMPTY_MIN_VISIBLE_CHARS: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TableRenderMode {
@@ -50,6 +51,7 @@ pub struct PageOutput {
     pub has_encoding_issues: bool,
     pub has_ocr_text_layer: bool,
     pub has_vector_outlined_text: bool,
+    pub has_filtered_empty_output: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,13 +98,13 @@ impl DocumentOutput {
 }
 
 pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> DocumentOutput {
+    let covered_by_tables = collect_merged_table_pages(doc);
     let mut pages = Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
         let markdown = render_page(page, config);
-        // Empty output can be a blank divider, removed running furniture, or
-        // a continuation table moved to the preceding page. OCR is decided
-        // from source text/image/vector evidence, never Markdown emptiness.
         let needs_ocr = page.stats.needs_ocr;
+        let has_filtered_empty_output =
+            detect_filtered_empty_output(page, &markdown, &covered_by_tables);
         pages.push(PageOutput {
             page: page.index,
             markdown,
@@ -110,6 +112,7 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             has_encoding_issues: page.stats.has_encoding_issues,
             has_ocr_text_layer: page.stats.has_ocr_text_layer,
             has_vector_outlined_text: page.stats.has_vector_outlined_text,
+            has_filtered_empty_output,
         });
     }
     DocumentOutput {
@@ -117,6 +120,78 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
         pages,
         has_encoding_issues: doc.has_encoding_issues,
     }
+}
+
+fn detect_filtered_empty_output(
+    page: &LayoutPage,
+    markdown: &str,
+    covered_by_tables: &HashSet<PageIndex>,
+) -> bool {
+    let visible = page.stats.visible_non_whitespace_chars;
+    if page.stats.needs_ocr
+        || visible < FILTERED_EMPTY_MIN_VISIBLE_CHARS
+        || !markdown.trim().is_empty()
+        || covered_by_tables.contains(&page.index)
+    {
+        return false;
+    }
+    let stripped_hf: usize = page
+        .headers_footers
+        .iter()
+        .map(|hf| count_non_whitespace_in_nodes(&hf.contents))
+        .sum();
+    stripped_hf * 2 < visible
+}
+
+fn collect_merged_table_pages(doc: &LayoutDocument) -> HashSet<PageIndex> {
+    let mut pages = HashSet::new();
+    for page in &doc.pages {
+        collect_table_pages_in_nodes(&page.nodes, &mut pages);
+    }
+    pages
+}
+
+fn collect_table_pages_in_nodes(nodes: &[LayoutNode], pages: &mut HashSet<PageIndex>) {
+    for node in nodes {
+        match node {
+            LayoutNode::Table(table) => {
+                for seg in &table.page_segments {
+                    pages.insert(seg.page);
+                }
+                for p in table.page.zero_based()..=table.end_page.zero_based() {
+                    pages.insert(PageIndex::from_zero_based(p));
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &list.items {
+                    collect_table_pages_in_nodes(&item.contents, pages);
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => collect_table_pages_in_nodes(&hf.contents, pages),
+            _ => {}
+        }
+    }
+}
+
+fn count_non_whitespace_in_nodes(nodes: &[LayoutNode]) -> usize {
+    let mut total = 0usize;
+    for node in nodes {
+        match node {
+            LayoutNode::TextLine(line) => total += count_non_ws(&line.text()),
+            LayoutNode::Paragraph(para) => total += count_non_ws(&para.text()),
+            LayoutNode::Heading(heading) => total += count_non_ws(&heading.paragraph.text()),
+            LayoutNode::Caption(caption) => total += count_non_ws(&caption.paragraph.text()),
+            LayoutNode::List(list) => total += count_non_ws(&list.text()),
+            LayoutNode::Table(table) => total += count_non_ws(&table.text()),
+            LayoutNode::HeaderFooter(hf) => total += count_non_whitespace_in_nodes(&hf.contents),
+            _ => {}
+        }
+    }
+    total
+}
+
+fn count_non_ws(text: &str) -> usize {
+    text.chars().filter(|&ch| !is_pdf_whitespace(ch)).count()
 }
 
 pub fn render_page(page: &LayoutPage, config: &MarkdownConfig) -> String {

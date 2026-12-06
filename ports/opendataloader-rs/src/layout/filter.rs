@@ -118,7 +118,16 @@ fn build_initial_spans(raw: &RawPage) -> Vec<StyledSpan> {
 }
 
 fn is_ocr_layered_scan(stats: &PageStats) -> bool {
-    stats.visible_non_whitespace_chars < 10 && stats.invisible_non_whitespace_chars >= 20
+    let dominant_image = crate::scan::has_dominant_scan_image(
+        stats.image_coverage_ratio,
+        stats.max_image_coverage_ratio,
+    );
+    stats.has_ocr_text_layer
+        || crate::scan::is_ocr_layered_text(
+            stats.visible_non_whitespace_chars,
+            stats.invisible_non_whitespace_chars,
+            dominant_image,
+        )
 }
 
 fn is_intrinsically_invisible(

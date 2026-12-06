@@ -9,8 +9,17 @@ pub(super) fn detect(
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
     let candidates = build_row_bands(spans);
+    detect_from_bands(page, &candidates, spans, existing)
+}
+
+pub(super) fn detect_from_bands(
+    page: PageIndex,
+    candidates: &[RowBand],
+    spans: &[StyledSpan],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
     let mut found = Vec::new();
-    for header in &candidates {
+    for header in candidates {
         if !(3..=8).contains(&header.runs.len())
             || !header.runs.iter().all(|r| r.is_bold)
             || overlaps_collection(

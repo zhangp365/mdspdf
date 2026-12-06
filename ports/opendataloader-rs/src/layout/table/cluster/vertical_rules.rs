@@ -11,9 +11,6 @@ pub(super) fn detect(
     used: &[bool],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
-    // A table's header divider can be mistaken for text underlining. Persistent
-    // vertical separators provide independent evidence to reclaim that rule.
-    let horizontal = collect_candidate_horizontal_rules(lines, &[], existing);
     let vertical: Vec<_> = lines
         .iter()
         .enumerate()
@@ -23,6 +20,13 @@ pub(super) fn detect(
                 && l.thickness.0 <= MAX_RULE_THICKNESS
         })
         .collect();
+    if vertical.len() < 3 || spans.len() < 6 {
+        return Vec::new();
+    }
+    let horizontal = collect_candidate_horizontal_rules(lines, &[], existing);
+    if horizontal.len() < 2 {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     for group in group_aligned_full_rules(&horizontal) {
         if group.len() > 64 {

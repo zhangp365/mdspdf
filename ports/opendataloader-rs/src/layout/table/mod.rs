@@ -347,11 +347,10 @@ pub fn extract_page_tables(
     output.emitted_nodes
 }
 
-fn build_table_collection(
+fn detect_filtered_page_grids(
     filtered: &FilteredPage,
     used_lines: &[bool],
-    config: &LayoutConfig,
-) -> TableBordersCollection {
+) -> Vec<grid::DetectedGrid> {
     let grid_result = grid::detect_page_grids_with_spans(
         filtered.page,
         filtered.page_box,
@@ -359,7 +358,7 @@ fn build_table_collection(
         used_lines,
         &filtered.spans,
     );
-    let filtered_grids: Vec<_> = grid_result
+    grid_result
         .grids
         .into_iter()
         .filter(|g| {
@@ -370,7 +369,23 @@ fn build_table_collection(
                 &filtered.line_arts,
             )
         })
-        .collect();
+        .collect()
+}
+
+fn push_detected_grid(collection: &mut TableBordersCollection, grid: grid::DetectedGrid) {
+    collection.push_non_overlapping_entry(TableBorderEntry {
+        table: grid.table,
+        double_rule_ys: grid.double_rule_ys,
+        used_line_indices: grid.used_line_indices,
+    });
+}
+
+fn build_table_collection(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    config: &LayoutConfig,
+) -> TableBordersCollection {
+    let filtered_grids = detect_filtered_page_grids(filtered, used_lines);
     let mut collection = TableBordersCollection::new();
     let mut vertical = cluster::detect_vertical_rule_tables(
         filtered.page,
@@ -380,9 +395,6 @@ fn build_table_collection(
         used_lines,
         &collection,
     );
-    // Do not replace a larger measured grid with a cropped body fragment.
-    // The sparse-rule recovery is allowed to refine the same envelope, or
-    // recover a full table around a small isolated header grid.
     vertical.retain(|candidate| {
         !filtered_grids.iter().any(|grid| {
             candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
@@ -390,12 +402,13 @@ fn build_table_collection(
         })
     });
     push_cluster_tables(&mut collection, vertical);
+    let mut one_cell_grids = Vec::new();
     for grid in filtered_grids {
-        collection.push_non_overlapping_entry(TableBorderEntry {
-            table: grid.table,
-            double_rule_ys: grid.double_rule_ys,
-            used_line_indices: grid.used_line_indices,
-        });
+        if grid.table.is_one_cell_table() {
+            one_cell_grids.push(grid);
+        } else {
+            push_detected_grid(&mut collection, grid);
+        }
     }
     let ruled = cluster::detect_horizontal_rule_tables_with_rects(
         filtered.page,
@@ -407,25 +420,53 @@ fn build_table_collection(
         &collection,
     );
     push_cluster_tables(&mut collection, ruled);
+    let shaded_headers = cluster::detect_shaded_header_tables(
+        filtered.page,
+        &filtered.spans,
+        &filtered.lines,
+        &filtered.rects,
+        used_lines,
+        &collection,
+    );
+    push_cluster_tables(&mut collection, shaded_headers);
+    collect_borderless_tables(filtered, config, &mut collection);
+    for grid in one_cell_grids {
+        push_detected_grid(&mut collection, grid);
+    }
+    collection
+}
+
+fn collect_borderless_tables(
+    filtered: &FilteredPage,
+    config: &LayoutConfig,
+    collection: &mut TableBordersCollection,
+) {
     let precision = match config.table_method {
         TableMethod::Cluster => cluster::BorderlessPrecision::Broad,
         TableMethod::Default => cluster::BorderlessPrecision::HighPrecision,
     };
-    let clustered = cluster::detect_cluster_tables_with_precision(
+    let Some(scratch) = cluster::prepare_borderless_scratch(&filtered.spans, collection) else {
+        return;
+    };
+    let clustered = cluster::detect_cluster_tables_from_scratch(
         filtered.page,
         filtered.page_box,
-        &filtered.spans,
+        &scratch,
         &filtered.rects,
-        &collection,
+        collection,
         precision,
     );
-    push_cluster_tables(&mut collection, clustered);
+    push_cluster_tables(collection, clustered);
     let compact =
-        cluster::detect_compact_schema_tables(filtered.page, &filtered.spans, &collection);
-    push_cluster_tables(&mut collection, compact);
-    let text_grids = cluster::detect_text_grid_tables(filtered.page, &filtered.spans, &collection);
-    push_cluster_tables(&mut collection, text_grids);
-    collection
+        cluster::detect_compact_schema_tables_from_scratch(filtered.page, &scratch, collection);
+    push_cluster_tables(collection, compact);
+    let text_grids = cluster::detect_text_grid_tables_from_scratch(
+        filtered.page,
+        &filtered.spans,
+        &scratch,
+        collection,
+    );
+    push_cluster_tables(collection, text_grids);
 }
 
 fn push_cluster_tables(

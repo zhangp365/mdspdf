@@ -365,7 +365,10 @@ fn match_english_caption(trimmed: &str, is_table: bool) -> f32 {
         return 0.0;
     }
     let rest = trimmed[word_end..].trim_start();
-    let num_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let num_len = english_caption_label_len(rest);
+    if !rest.is_empty() && num_len == 0 && !rest.starts_with([':', '.']) {
+        return 0.0;
+    }
     let after_num = rest[num_len..].trim_start();
     let (has_delim, after_delim) = match after_num.strip_prefix(['.', ':']) {
         Some(tail) => (true, tail.trim_start()),
@@ -379,6 +382,34 @@ fn match_english_caption(trimmed: &str, is_table: bool) -> f32 {
         prob += CAPTION_PARAMS[5];
     }
     prob
+}
+
+fn english_caption_label_len(rest: &str) -> usize {
+    let bytes = rest.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_digit) {
+        return bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    }
+    let token_end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '.' | ':' | '-' | '–'))
+        .unwrap_or(rest.len());
+    let token = &rest[..token_end];
+    if token.is_empty() {
+        return 0;
+    }
+    let is_roman = token.len() <= 6
+        && token
+            .chars()
+            .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
+    let is_appendix_num = token.len() <= 4
+        && token.as_bytes()[0].is_ascii_uppercase()
+        && token.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+        && (token.len() >= 2
+            || rest[token_end..].starts_with(['.', ':']));
+    if is_roman || is_appendix_num {
+        token_end
+    } else {
+        0
+    }
 }
 
 fn match_chinese_caption(trimmed: &str, is_table: bool) -> Option<f32> {
@@ -451,12 +482,32 @@ pub(crate) fn is_table_caption_text(text: &str) -> bool {
     })
 }
 
+pub(crate) fn is_table_footnote_marker_text(trimmed: &str) -> bool {
+    let trimmed = trimmed.trim_start();
+    let Some(first) = trimmed.chars().next() else {
+        return false;
+    };
+    if matches!(first, '∗' | '†' | '‡' | '§' | '¶') {
+        let rest = trimmed[first.len_utf8()..].trim_start();
+        return rest.chars().count() >= 12
+            && rest.chars().any(char::is_alphabetic)
+            && rest.split_whitespace().count() >= 3;
+    }
+    if first == '*' {
+        let rest = trimmed[1..].trim_start();
+        return rest.chars().count() >= 16
+            && rest.chars().next().is_some_and(char::is_alphabetic)
+            && rest.split_whitespace().count() >= 4;
+    }
+    false
+}
+
 pub(crate) fn is_caption_or_note_text(trimmed: &str) -> bool {
     let trimmed = trimmed.trim_start();
     if trimmed.is_empty() {
         return false;
     }
-    if is_figure_caption_text(trimmed) {
+    if is_figure_caption_text(trimmed) || is_table_footnote_marker_text(trimmed) {
         return true;
     }
     if trimmed.starts_with("图表") || trimmed.starts_with("续表") || trimmed.starts_with("附表")

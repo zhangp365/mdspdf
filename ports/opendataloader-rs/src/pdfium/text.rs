@@ -374,14 +374,20 @@ fn query_char_style(
     font_buf: &mut Vec<u8>,
 ) -> CachedObjStyle {
     let (font_name, font_flags) = read_font_info(handle, index, font_buf);
-    let (raw_font_size, font_size) = read_effective_font_size(handle, index);
+    let (raw_font_size, font_size, is_negative_font_size) = read_effective_font_size(handle, index);
     // SAFETY: handle 在会话锁内有效。
     let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
-    let rotation = if angle_rad.is_finite() && angle_rad >= 0.0 {
-        geometry.map_angle_deg(-angle_rad.to_degrees())
+    let base_deg = if angle_rad.is_finite() && angle_rad >= 0.0 {
+        -angle_rad.to_degrees()
     } else {
-        geometry.map_angle_deg(0.0)
+        0.0
     };
+    let adjusted_deg = if is_negative_font_size {
+        base_deg + 180.0
+    } else {
+        base_deg
+    };
+    let rotation = geometry.map_angle_deg(adjusted_deg);
     // SAFETY: handle 在会话锁内有效。
     let raw_weight = unsafe { ffi::FPDFText_GetFontWeight(handle, index) };
     let font_weight = (raw_weight > 0).then_some(raw_weight);
@@ -423,14 +429,20 @@ fn query_char_style(
     }
 }
 
-fn read_effective_font_size(handle: *mut c_void, index: c_int) -> (FontSize, FontSize) {
-    // SAFETY: handle 在会话锁内有效。
-    let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
-    let raw = if size.is_finite() && size > 0.0 {
-        size
+fn normalize_font_size(size: f32) -> f32 {
+    if size.is_finite() {
+        let abs = size.abs();
+        if abs > 0.0 { abs } else { 0.0 }
     } else {
         0.0
-    };
+    }
+}
+
+fn read_effective_font_size(handle: *mut c_void, index: c_int) -> (FontSize, FontSize, bool) {
+    // SAFETY: handle 在会话锁内有效。
+    let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
+    let is_negative = size.is_finite() && size < 0.0;
+    let raw = normalize_font_size(size);
     let mut matrix = ffi::FsMatrix::default();
     let has_matrix = unsafe { ffi::FPDFText_GetMatrix(handle, index, &mut matrix) } != 0;
     let effective = if has_matrix && raw > 0.0 {
@@ -452,7 +464,7 @@ fn read_effective_font_size(handle: *mut c_void, index: c_int) -> (FontSize, Fon
     } else {
         raw
     };
-    (FontSize::new(raw), FontSize::new(effective))
+    (FontSize::new(raw), FontSize::new(effective), is_negative)
 }
 
 fn read_font_info(handle: *mut c_void, index: c_int, buf: &mut Vec<u8>) -> (String, FontFlags) {

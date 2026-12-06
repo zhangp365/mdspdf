@@ -14,6 +14,8 @@ pub struct ExtractedPage {
     pub has_ocr_text_layer: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_vector_outlined_text: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_filtered_empty_output: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

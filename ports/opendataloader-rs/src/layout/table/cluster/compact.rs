@@ -9,6 +9,14 @@ pub(super) fn detect(
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
     let bands = build_row_bands(spans);
+    detect_from_bands(page, &bands, existing)
+}
+
+pub(super) fn detect_from_bands(
+    page: PageIndex,
+    bands: &[RowBand],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
     let mut found = Vec::new();
     for (index, pair) in bands.windows(2).enumerate() {
         if bands_bounding_box(std::slice::from_ref(&pair[0]))

@@ -77,6 +77,18 @@ fn emit_page_quality_warnings(pages: &[mdspdf_core::ExtractedPage], warnings: &m
             "message": "页面含大量矢量转曲字形路径且缺少可提取文字层，建议 OCR 处理"
         }));
     }
+    let filtered_empty_pages: Vec<u32> = pages
+        .iter()
+        .filter(|p| p.has_filtered_empty_output && !p.needs_ocr)
+        .map(|p| p.page)
+        .collect();
+    if !filtered_empty_pages.is_empty() {
+        warnings.push(json!({
+            "code": "filtered_empty_output",
+            "pages": filtered_empty_pages,
+            "message": "页面原始文本层含可见字符，但过滤排版后输出为空，请核对原页或改用 OCR"
+        }));
+    }
 }
 
 pub(super) fn run_convert(

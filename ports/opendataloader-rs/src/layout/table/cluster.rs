@@ -9,9 +9,21 @@ use crate::model::{
 };
 
 mod compact;
+mod shaded_header;
 mod single_column;
 mod text_grid;
 mod vertical_rules;
+
+pub fn detect_shaded_header_tables(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    used_lines: &[bool],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    shaded_header::detect(page, spans, lines, rects, used_lines, existing)
+}
 
 pub fn detect_vertical_rule_tables(
     page: PageIndex,
@@ -255,32 +267,83 @@ pub fn detect_cluster_tables_with_rects(
     )
 }
 
-pub fn detect_cluster_tables_with_precision(
+pub(crate) struct BorderlessPageScratch {
+    split_spans: Vec<StyledSpan>,
+    bands: Vec<RowBand>,
+    has_multi_run_rows: bool,
+    has_compact_candidate: bool,
+    has_bold_header_candidate: bool,
+}
+
+pub(crate) fn prepare_borderless_scratch(
+    spans: &[StyledSpan],
+    existing: &TableBordersCollection,
+) -> Option<BorderlessPageScratch> {
+    if spans.len() < 4 {
+        return None;
+    }
+    let split_spans = expand_spans_by_wide_gaps(spans, existing);
+    if split_spans.len() < 4 {
+        return None;
+    }
+    let bands = build_row_bands(&split_spans);
+    if bands.len() < 2 {
+        return None;
+    }
+    let mut multi_run_rows = 0usize;
+    let mut has_compact_candidate = false;
+    let mut has_bold_header_candidate = false;
+    for (idx, band) in bands.iter().enumerate() {
+        if band.runs.len() >= 2 {
+            multi_run_rows += 1;
+        }
+        if !has_compact_candidate
+            && (3..=10).contains(&band.runs.len())
+            && idx > 0
+            && !bands[idx - 1].raw_tokens.is_empty()
+            && bands[idx - 1].raw_tokens.iter().all(|t| t.is_bold)
+        {
+            has_compact_candidate = true;
+        }
+        if !has_bold_header_candidate
+            && (3..=8).contains(&band.runs.len())
+            && band.runs.iter().all(|r| r.is_bold)
+        {
+            has_bold_header_candidate = true;
+        }
+    }
+    Some(BorderlessPageScratch {
+        split_spans,
+        bands,
+        has_multi_run_rows: multi_run_rows >= 2,
+        has_compact_candidate,
+        has_bold_header_candidate,
+    })
+}
+
+pub(crate) fn detect_cluster_tables_from_scratch(
     page: PageIndex,
     page_box: BBox,
-    spans: &[StyledSpan],
+    scratch: &BorderlessPageScratch,
     rects: &[FilledRect],
     existing: &TableBordersCollection,
     precision: BorderlessPrecision,
 ) -> Vec<DetectedClusterTable> {
-    let split_spans = expand_spans_by_wide_gaps(spans, existing);
-    if split_spans.len() < 4 {
+    if !scratch.has_multi_run_rows {
         return Vec::new();
     }
-    let bands = build_row_bands(&split_spans);
-    if bands.len() < 2 {
+    let blocks = segment_borderless_blocks(&scratch.bands);
+    if blocks.is_empty() {
         return Vec::new();
     }
-    let blocks = segment_borderless_blocks(&bands);
     let page_width = page_box.width().0.max(595.0);
     let mut detected = Vec::new();
-
     for block in blocks {
         if let Some(table) = build_borderless_table_from_block(
             page,
             page_width,
             &block,
-            &split_spans,
+            &scratch.split_spans,
             rects,
             precision,
         ) && !overlaps_existing_or_detected(table.bbox, existing, &detected)
@@ -293,6 +356,43 @@ pub fn detect_cluster_tables_with_precision(
         }
     }
     detected
+}
+
+pub(crate) fn detect_compact_schema_tables_from_scratch(
+    page: PageIndex,
+    scratch: &BorderlessPageScratch,
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    if !scratch.has_compact_candidate {
+        return Vec::new();
+    }
+    compact::detect_from_bands(page, &scratch.bands, existing)
+}
+
+pub(crate) fn detect_text_grid_tables_from_scratch(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    scratch: &BorderlessPageScratch,
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    if !scratch.has_bold_header_candidate {
+        return Vec::new();
+    }
+    text_grid::detect_from_bands(page, &scratch.bands, spans, existing)
+}
+
+pub fn detect_cluster_tables_with_precision(
+    page: PageIndex,
+    page_box: BBox,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    existing: &TableBordersCollection,
+    precision: BorderlessPrecision,
+) -> Vec<DetectedClusterTable> {
+    let Some(scratch) = prepare_borderless_scratch(spans, existing) else {
+        return Vec::new();
+    };
+    detect_cluster_tables_from_scratch(page, page_box, &scratch, rects, existing, precision)
 }
 
 fn collect_candidate_horizontal_rules(
@@ -823,6 +923,22 @@ fn find_header_band_above_rule(
     Some(candidate)
 }
 
+fn is_smaller_footnote_band(band: &RowBand, above_bands: &[RowBand]) -> bool {
+    if band.font_size <= 0.0 {
+        return false;
+    }
+    let mut above_sizes: Vec<f32> = above_bands
+        .iter()
+        .map(|b| b.font_size)
+        .filter(|&f| f > 0.0)
+        .collect();
+    if above_sizes.is_empty() {
+        return false;
+    }
+    above_sizes.sort_by(f32::total_cmp);
+    band.font_size < above_sizes[above_sizes.len() / 2] * 0.82
+}
+
 fn find_trailing_row_below_rule(
     spans: &[StyledSpan],
     left: f32,
@@ -847,7 +963,9 @@ fn find_trailing_row_below_rule(
         .collect();
     let bands = build_row_bands(&below);
     let first = bands.first()?;
-    if caption::is_caption_or_note_text(first.text().trim()) {
+    if caption::is_caption_or_note_text(first.text().trim())
+        || is_smaller_footnote_band(first, above_bands)
+    {
         return None;
     }
     let gap_from_rule = (rule_y - first.top_y).max(0.0);
@@ -1954,14 +2072,19 @@ fn gutter_has_numeric_anchor(block: &[RowBand], left: f32, right: f32) -> bool {
 fn gutter_has_strong_column_anchor(block: &[RowBand], gap_l: f32, gap_r: f32) -> bool {
     let mid = 0.5 * (gap_l + gap_r);
     let mut right_lefts: Vec<f32> = Vec::new();
+    let mut right_rights: Vec<f32> = Vec::new();
     let mut left_rights: Vec<f32> = Vec::new();
     for band in block {
         let mut tokens: Vec<&TokenRun> = band.raw_tokens.iter().collect();
         tokens.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-        if let Some(r_tok) = tokens.iter().find(|t| t.bbox.left.0 >= mid)
-            && r_tok.bbox.left.0 <= gap_r + 3.5
-        {
-            right_lefts.push(r_tok.bbox.left.0);
+        if let Some(r_tok) = tokens.iter().find(|t| t.bbox.left.0 >= mid) {
+            if r_tok.bbox.left.0 <= gap_r + 3.5 {
+                right_lefts.push(r_tok.bbox.left.0);
+            }
+            if r_tok.bbox.left.0 <= gap_r + 24.0 && looks_numeric_or_quantity_cell(r_tok.text.trim())
+            {
+                right_rights.push(r_tok.bbox.right.0);
+            }
         }
         if let Some(l_tok) = tokens.iter().rev().find(|t| t.bbox.right.0 <= mid)
             && l_tok.bbox.right.0 >= gap_l - 3.5
@@ -1970,11 +2093,13 @@ fn gutter_has_strong_column_anchor(block: &[RowBand], gap_l: f32, gap_r: f32) ->
         }
     }
     let min_rows = 3.max(block.len().div_ceil(2));
-    let right_aligned =
+    let right_left_aligned =
         right_lefts.len() >= min_rows && best_alignment_ratio(&right_lefts, 2.2) >= 0.75;
+    let right_edge_aligned =
+        right_rights.len() >= min_rows && best_alignment_ratio(&right_rights, 2.5) >= 0.75;
     let left_aligned =
         left_rights.len() >= min_rows && best_alignment_ratio(&left_rights, 2.2) >= 0.75;
-    right_aligned || left_aligned
+    right_left_aligned || right_edge_aligned || left_aligned
 }
 
 fn rebuild_band_runs_with_gutters(band: &RowBand, gutters: &[f32]) -> RowBand {
@@ -2105,17 +2230,28 @@ fn build_row_bands(spans: &[StyledSpan]) -> Vec<RowBand> {
             .total_cmp(&a.baseline.0)
             .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
     });
-    let mut grouped: Vec<Vec<&StyledSpan>> = Vec::new();
+    let mut grouped: Vec<(f32, f32, Vec<&StyledSpan>)> = Vec::new();
     for span in ordered {
-        let target = grouped.iter().position(|row| spans_share_row(row[0], span));
+        let mut target = None;
+        for idx in (0..grouped.len()).rev() {
+            let (base, max_h, ref row) = grouped[idx];
+            if spans_share_row(row[0], span) {
+                target = Some(idx);
+                break;
+            }
+            if base - span.baseline.0 > max_h.max(span.bbox.height().0) * 1.6 + 8.0 {
+                break;
+            }
+        }
         if let Some(idx) = target {
-            grouped[idx].push(span);
+            grouped[idx].1 = grouped[idx].1.max(span.bbox.height().0);
+            grouped[idx].2.push(span);
         } else {
-            grouped.push(vec![span]);
+            grouped.push((span.baseline.0, span.bbox.height().0, vec![span]));
         }
     }
     let mut bands = Vec::with_capacity(grouped.len());
-    for mut row in grouped {
+    for (_, _, mut row) in grouped {
         row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
         bands.push(coalesce_row_runs(&row));
     }

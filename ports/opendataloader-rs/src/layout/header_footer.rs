@@ -407,10 +407,25 @@ fn normalize_page_template(text: &str) -> (String, Vec<i32>) {
 
 const SINGLE_PAGE_MIN_TEXT_NODES: usize = 6;
 const SINGLE_PAGE_MIN_PAGE_CHARS: usize = 320;
+const SINGLE_PAGE_STRONG_MIN_NODES: usize = 3;
+const SINGLE_PAGE_STRONG_MIN_CHARS: usize = 60;
 const SINGLE_PAGE_MARGIN_RATIO: f32 = 0.11;
-const SINGLE_PAGE_STRICT_MARGIN_RATIO: f32 = 0.085;
+const SINGLE_PAGE_STRICT_MARGIN_RATIO: f32 = 0.092;
 const SINGLE_PAGE_EXTREME_MARGIN_RATIO: f32 = 0.065;
-const SINGLE_PAGE_MAX_BAND_NODES: usize = 4;
+const SINGLE_PAGE_MAX_BAND_NODES: usize = 5;
+
+struct SinglePageStats {
+    total_chars: usize,
+    text_node_count: usize,
+    median_fs: f32,
+}
+
+impl SinglePageStats {
+    fn allow_heuristic(&self) -> bool {
+        self.text_node_count >= SINGLE_PAGE_MIN_TEXT_NODES
+            && self.total_chars >= SINGLE_PAGE_MIN_PAGE_CHARS
+    }
+}
 
 fn process_single_page_header_footer(
     page: &mut Vec<LayoutNode>,
@@ -425,46 +440,12 @@ fn process_single_page_header_footer(
         return;
     }
     let sorted = sorted_candidate_indices(page);
-    let mut total_page_chars = 0usize;
-    let text_nodes: Vec<(usize, f32)> = sorted
-        .iter()
-        .copied()
-        .filter_map(|idx| match &page[idx] {
-            LayoutNode::TextLine(line) if !line.is_whitespace_only() => {
-                total_page_chars += line.text().trim().chars().count();
-                Some((idx, line.font_size.0))
-            }
-            LayoutNode::Paragraph(p) if !p.text().trim().is_empty() => {
-                total_page_chars += p.text().trim().chars().count();
-                Some((idx, p.font_size().0))
-            }
-            LayoutNode::Heading(h) => {
-                total_page_chars += h.paragraph.text().trim().chars().count();
-                None
-            }
-            LayoutNode::List(l) => {
-                total_page_chars += l.text().trim().chars().count();
-                None
-            }
-            LayoutNode::Table(t) => {
-                total_page_chars += t.text().trim().chars().count();
-                None
-            }
-            _ => None,
-        })
-        .collect();
-    if text_nodes.len() < SINGLE_PAGE_MIN_TEXT_NODES
-        || total_page_chars < SINGLE_PAGE_MIN_PAGE_CHARS
-    {
+    let Some(stats) = collect_single_page_stats(page, &sorted) else {
         return;
-    }
-    let median_fs = median_font_size(&text_nodes);
-    if median_fs <= 0.0 {
-        return;
-    }
+    };
 
-    let header_indices = detect_single_page_edge(page, &sorted, bounds, page_h, median_fs, true);
-    let footer_indices = detect_single_page_edge(page, &sorted, bounds, page_h, median_fs, false);
+    let header_indices = detect_single_page_edge(page, &sorted, bounds, page_h, &stats, true);
+    let footer_indices = detect_single_page_edge(page, &sorted, bounds, page_h, &stats, false);
     if header_indices.is_empty() && footer_indices.is_empty() {
         return;
     }
@@ -485,7 +466,13 @@ fn process_single_page_header_footer(
         .filter_map(|&idx| single_page_node_info(&page[idx]))
         .map(|(_, text, _)| text.trim().chars().count())
         .sum();
-    if stripped_chars * 4 > total_page_chars {
+    let has_micro_legal = taken.iter().any(|&idx| {
+        single_page_node_info(&page[idx]).is_some_and(|(fs, text, _)| {
+            fs <= stats.median_fs * 0.65 && is_running_metadata_text(text.trim())
+        })
+    });
+    let max_strip_divisor = if has_micro_legal { 2 } else { 4 };
+    if stripped_chars * max_strip_divisor > stats.total_chars {
         return;
     }
     let page_num = slot_map
@@ -501,6 +488,47 @@ fn process_single_page_header_footer(
     );
 }
 
+fn collect_single_page_stats(page: &[LayoutNode], sorted: &[usize]) -> Option<SinglePageStats> {
+    let mut total_chars = 0usize;
+    let mut text_nodes = Vec::new();
+    for &idx in sorted {
+        match &page[idx] {
+            LayoutNode::TextLine(line) if !line.is_whitespace_only() => {
+                total_chars += line.text().trim().chars().count();
+                text_nodes.push((idx, line.font_size.0));
+            }
+            LayoutNode::Paragraph(p) if !p.text().trim().is_empty() => {
+                total_chars += p.text().trim().chars().count();
+                text_nodes.push((idx, p.font_size().0));
+            }
+            LayoutNode::Heading(h) => {
+                total_chars += h.paragraph.text().trim().chars().count();
+            }
+            LayoutNode::List(l) => {
+                total_chars += l.text().trim().chars().count();
+            }
+            LayoutNode::Table(t) => {
+                total_chars += t.text().trim().chars().count();
+            }
+            _ => {}
+        }
+    }
+    if text_nodes.len() < SINGLE_PAGE_STRONG_MIN_NODES
+        || total_chars < SINGLE_PAGE_STRONG_MIN_CHARS
+    {
+        return None;
+    }
+    let median_fs = median_font_size(&text_nodes);
+    if median_fs <= 0.0 {
+        return None;
+    }
+    Some(SinglePageStats {
+        total_chars,
+        text_node_count: text_nodes.len(),
+        median_fs,
+    })
+}
+
 fn median_font_size(nodes: &[(usize, f32)]) -> f32 {
     let mut sizes: Vec<f32> = nodes
         .iter()
@@ -514,29 +542,45 @@ fn median_font_size(nodes: &[(usize, f32)]) -> f32 {
     sizes[sizes.len() / 2]
 }
 
-fn detect_single_page_edge(
+fn is_skippable_edge_image(node: &LayoutNode, bounds: BBox, margin_limit: f32, is_header: bool) -> bool {
+    let LayoutNode::Image(img) = node else {
+        return false;
+    };
+    let b = img.image.bbox;
+    let full_page_bg =
+        b.width().0 >= bounds.width().0 * 0.72 && b.height().0 >= bounds.height().0 * 0.72;
+    if full_page_bg {
+        return true;
+    }
+    let dist_from_edge = if is_header {
+        (bounds.top.0 - b.bottom.0).max(0.0)
+    } else {
+        (b.top.0 - bounds.bottom.0).max(0.0)
+    };
+    dist_from_edge <= margin_limit
+}
+
+fn collect_single_page_edge_candidates(
     page: &[LayoutNode],
     sorted: &[usize],
     bounds: BBox,
-    page_h: f32,
-    median_fs: f32,
+    margin_limit: f32,
     is_header: bool,
-) -> Vec<usize> {
-    let margin_limit = page_h * SINGLE_PAGE_MARGIN_RATIO;
-    let strict_limit = page_h * SINGLE_PAGE_STRICT_MARGIN_RATIO;
-    let extreme_limit = page_h * SINGLE_PAGE_EXTREME_MARGIN_RATIO;
-
+) -> (Vec<(usize, f32)>, Option<f32>, Option<f32>) {
     let mut edge_candidates = Vec::new();
     let mut body_boundary_y: Option<f32> = None;
+    let mut text_body_boundary_y: Option<f32> = None;
 
-    let iter: Box<dyn Iterator<Item = usize> + '_> = if is_header {
-        Box::new(sorted.iter().copied())
-    } else {
-        Box::new(sorted.iter().rev().copied())
-    };
+    let mut ordered = sorted.to_vec();
+    if !is_header {
+        ordered.reverse();
+    }
 
-    for idx in iter {
+    for idx in ordered {
         let node = &page[idx];
+        if is_skippable_edge_image(node, bounds, margin_limit, is_header) {
+            continue;
+        }
         let b = node.bbox();
         let dist_from_edge = if is_header {
             (bounds.top.0 - b.bottom.0).max(0.0)
@@ -544,115 +588,371 @@ fn detect_single_page_edge(
             (b.top.0 - bounds.bottom.0).max(0.0)
         };
         if dist_from_edge <= margin_limit && edge_candidates.len() < SINGLE_PAGE_MAX_BAND_NODES {
-            if matches!(
-                node,
-                LayoutNode::Table(_) | LayoutNode::List(_) | LayoutNode::Image(_)
-            ) {
-                body_boundary_y = Some(if is_header { b.top.0 } else { b.bottom.0 });
+            if matches!(node, LayoutNode::Table(_) | LayoutNode::List(_) | LayoutNode::Image(_)) {
+                body_boundary_y.get_or_insert(if is_header { b.top.0 } else { b.bottom.0 });
                 break;
             }
             edge_candidates.push((idx, dist_from_edge));
         } else {
-            body_boundary_y = Some(if is_header { b.top.0 } else { b.bottom.0 });
-            break;
+            let edge_y = if is_header { b.top.0 } else { b.bottom.0 };
+            body_boundary_y.get_or_insert(edge_y);
+            if single_page_node_info(node).is_some() {
+                text_body_boundary_y = Some(edge_y);
+                break;
+            }
         }
     }
+    if text_body_boundary_y.is_none() {
+        text_body_boundary_y = body_boundary_y;
+    }
+    (edge_candidates, body_boundary_y, text_body_boundary_y)
+}
 
+fn detect_single_page_edge(
+    page: &[LayoutNode],
+    sorted: &[usize],
+    bounds: BBox,
+    page_h: f32,
+    stats: &SinglePageStats,
+    is_header: bool,
+) -> Vec<usize> {
+    let margin_limit = page_h * SINGLE_PAGE_MARGIN_RATIO;
+    let strict_limit = page_h * SINGLE_PAGE_STRICT_MARGIN_RATIO;
+    let extreme_limit = page_h * SINGLE_PAGE_EXTREME_MARGIN_RATIO;
+    let (edge_candidates, body_boundary_y, text_body_boundary_y) =
+        collect_single_page_edge_candidates(page, sorted, bounds, margin_limit, is_header);
     if edge_candidates.is_empty() {
         return Vec::new();
     }
 
-    let mut selected = Vec::new();
+    let mut selected = select_primary_edge_nodes(
+        page,
+        &edge_candidates,
+        body_boundary_y,
+        text_body_boundary_y,
+        strict_limit,
+        extreme_limit,
+        stats,
+        is_header,
+    );
+    if selected.is_empty() && is_header && stats.allow_heuristic() {
+        selected = detect_all_caps_institution_header(
+            page,
+            &edge_candidates,
+            body_boundary_y,
+            stats.median_fs,
+        );
+    }
+    append_same_line_companions(page, &edge_candidates, &mut selected, strict_limit, stats);
+    selected
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeMatchKind {
+    Strong,
+    Companion,
+    None,
+}
+
+struct EdgeEvalContext<'a> {
+    dist_from_edge: f32,
+    gap_to_body: f32,
+    gap_to_text: f32,
+    next_gap: f32,
+    strict_limit: f32,
+    extreme_limit: f32,
+    stats: &'a SinglePageStats,
+    is_header: bool,
+    has_strong_anchor: bool,
+    prev_selected_bbox: Option<BBox>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_primary_edge_nodes(
+    page: &[LayoutNode],
+    edge_candidates: &[(usize, f32)],
+    body_boundary_y: Option<f32>,
+    text_body_boundary_y: Option<f32>,
+    strict_limit: f32,
+    extreme_limit: f32,
+    stats: &SinglePageStats,
+    is_header: bool,
+) -> Vec<usize> {
+    let mut selected: Vec<usize> = Vec::new();
     let mut has_strong_anchor = false;
-    for &(idx, dist_from_edge) in &edge_candidates {
-        let Some((fs, raw_text, is_bold)) = single_page_node_info(&page[idx]) else {
+
+    for (pos, &(idx, dist_from_edge)) in edge_candidates.iter().enumerate() {
+        let b = page[idx].bbox();
+        let gap_to_body = edge_gap(b, body_boundary_y, is_header);
+        let gap_to_text = edge_gap(b, text_body_boundary_y, is_header);
+        let next_gap =
+            next_candidate_gap(page, edge_candidates, pos, b, is_header).unwrap_or(gap_to_body);
+        let ctx = EdgeEvalContext {
+            dist_from_edge,
+            gap_to_body,
+            gap_to_text,
+            next_gap,
+            strict_limit,
+            extreme_limit,
+            stats,
+            is_header,
+            has_strong_anchor,
+            prev_selected_bbox: selected.last().map(|&i| page[i].bbox()),
+        };
+        match classify_single_page_edge_node(&page[idx], &ctx) {
+            EdgeMatchKind::Strong => {
+                selected.push(idx);
+                has_strong_anchor = true;
+            }
+            EdgeMatchKind::Companion => selected.push(idx),
+            EdgeMatchKind::None => {}
+        }
+    }
+    selected
+}
+
+fn classify_single_page_edge_node(node: &LayoutNode, ctx: &EdgeEvalContext<'_>) -> EdgeMatchKind {
+    let Some((fs, raw_text, is_bold)) = single_page_node_info(node) else {
+        return EdgeMatchKind::None;
+    };
+    let median_fs = ctx.stats.median_fs;
+    let allow_meta = ctx.stats.allow_heuristic();
+    let text = raw_text.trim();
+    let char_count = text.chars().count();
+    let is_micro_legal = !ctx.is_header
+        && fs <= median_fs * 0.65
+        && char_count <= 700
+        && is_legal_disclaimer_footer(text);
+    if text.is_empty() || (!is_micro_legal && char_count > 260) {
+        return EdgeMatchKind::None;
+    }
+    let is_meta = allow_meta
+        && is_running_metadata_text(text)
+        && fs <= (median_fs * 1.5).max(14.5)
+        && (!is_bare_url_line(text) || ctx.gap_to_body >= (median_fs * 1.1).max(10.0));
+    let is_journal = allow_meta
+        && is_journal_citation_edge_line(text, char_count)
+        && ctx.dist_from_edge <= ctx.strict_limit
+        && fs <= (median_fs * 1.25).max(median_fs + 1.5);
+    let is_footnote_or_prose =
+        !is_meta && !is_journal && !is_micro_legal && looks_like_footnote_or_prose(text, char_count);
+    if is_meta
+        || is_journal
+        || is_strong_single_page_edge_node(
+            text,
+            char_count,
+            fs,
+            is_bold,
+            is_micro_legal,
+            is_footnote_or_prose,
+            ctx,
+        )
+    {
+        return EdgeMatchKind::Strong;
+    }
+    if is_companion_edge_node(node, fs, char_count, is_footnote_or_prose, ctx) {
+        return EdgeMatchKind::Companion;
+    }
+    EdgeMatchKind::None
+}
+
+fn is_companion_edge_node(
+    node: &LayoutNode,
+    fs: f32,
+    char_count: usize,
+    is_footnote_or_prose: bool,
+    ctx: &EdgeEvalContext<'_>,
+) -> bool {
+    ctx.has_strong_anchor
+        && ctx.stats.allow_heuristic()
+        && !is_footnote_or_prose
+        && ctx.dist_from_edge <= ctx.strict_limit
+        && fs <= ctx.stats.median_fs * 0.92
+        && char_count <= 130
+        && ctx.prev_selected_bbox.is_some_and(|prev_b| {
+            is_companion_vertical_neighbor_bbox(prev_b, node.bbox(), fs, ctx.is_header)
+        })
+        && ctx.next_gap <= fs * 1.8
+}
+
+fn is_strong_single_page_edge_node(
+    text: &str,
+    char_count: usize,
+    fs: f32,
+    is_bold: bool,
+    is_micro_legal: bool,
+    is_footnote_or_prose: bool,
+    ctx: &EdgeEvalContext<'_>,
+) -> bool {
+    let median_fs = ctx.stats.median_fs;
+    let allow_heuristic = ctx.stats.allow_heuristic();
+    let is_explicit_page_num = is_explicit_page_number(text) && fs <= median_fs * 1.65;
+    let is_page_num = is_explicit_page_num
+        || (allow_heuristic
+            && is_standalone_page_number(text)
+            && fs <= median_fs * 1.65
+            && (ctx.dist_from_edge <= ctx.strict_limit || ctx.gap_to_body >= median_fs * 1.2));
+    let is_numbered_running = allow_heuristic
+        && !is_footnote_or_prose
+        && is_edge_page_numbered_running_line(
+            text,
+            char_count,
+            ctx.dist_from_edge <= ctx.extreme_limit,
+        )
+        && ctx.dist_from_edge <= ctx.strict_limit
+        && fs <= (median_fs * 1.15).max(median_fs + 1.2)
+        && ctx.gap_to_body >= (median_fs * 1.35).max(12.0);
+    let is_small_isolated = allow_heuristic
+        && !is_footnote_or_prose
+        && ctx.dist_from_edge <= ctx.strict_limit
+        && fs <= median_fs * 0.90
+        && char_count <= 110
+        && (ctx.gap_to_body >= (median_fs * 1.2).max(12.0)
+            || (ctx.dist_from_edge <= ctx.extreme_limit
+                && ctx.gap_to_text >= (median_fs * 2.5).max(28.0)));
+    let is_extreme_running = allow_heuristic
+        && !is_footnote_or_prose
+        && ctx.dist_from_edge <= ctx.extreme_limit
+        && !is_bold
+        && fs <= median_fs * 1.04
+        && char_count <= 90
+        && ctx.gap_to_body >= (median_fs * 1.6).max(16.0);
+    let is_legend_strip = !ctx.is_header
+        && allow_heuristic
+        && ctx.dist_from_edge <= ctx.extreme_limit
+        && fs <= median_fs * 0.88
+        && text.matches('•').count() >= 2;
+    is_page_num
+        || is_numbered_running
+        || (allow_heuristic && is_micro_legal)
+        || is_small_isolated
+        || is_extreme_running
+        || is_legend_strip
+        || (ctx.has_strong_anchor && is_decorative_rule_text(text))
+}
+
+fn edge_gap(b: BBox, boundary_y: Option<f32>, is_header: bool) -> f32 {
+    match boundary_y {
+        Some(by) if is_header => (b.bottom.0 - by).max(0.0),
+        Some(by) => (by - b.top.0).max(0.0),
+        None => 0.0,
+    }
+}
+
+fn next_candidate_gap(
+    page: &[LayoutNode],
+    edge_candidates: &[(usize, f32)],
+    pos: usize,
+    b: BBox,
+    is_header: bool,
+) -> Option<f32> {
+    let &(next_idx, _) = edge_candidates.get(pos + 1)?;
+    let nb = page[next_idx].bbox();
+    let gap = if is_header {
+        (b.bottom.0 - nb.top.0).max(0.0)
+    } else {
+        (nb.bottom.0 - b.top.0).max(0.0)
+    };
+    Some(gap)
+}
+
+fn is_companion_vertical_neighbor_bbox(
+    prev_b: BBox,
+    b: BBox,
+    fs: f32,
+    is_header: bool,
+) -> bool {
+    let same_baseline = (prev_b.center().1.0 - b.center().1.0).abs() <= fs.max(6.0);
+    let close_vertically = if is_header {
+        (prev_b.bottom.0 - b.top.0).abs() <= fs * 1.5
+    } else {
+        (b.bottom.0 - prev_b.top.0).abs() <= fs * 1.5
+    };
+    same_baseline || close_vertically
+}
+
+fn detect_all_caps_institution_header(
+    page: &[LayoutNode],
+    edge_candidates: &[(usize, f32)],
+    body_boundary_y: Option<f32>,
+    median_fs: f32,
+) -> Vec<usize> {
+    let mut group = Vec::new();
+    for &(idx, _) in edge_candidates {
+        let Some((fs, raw_text, _)) = single_page_node_info(&page[idx]) else {
+            continue;
+        };
+        let text = raw_text.trim();
+        let chars = text.chars().count();
+        if fs > median_fs * 0.88 || !(4..=72).contains(&chars) || !looks_mostly_uppercase_header(text) {
+            break;
+        }
+        group.push(idx);
+    }
+    if group.len() < 2 {
+        return Vec::new();
+    }
+    let last_b = page[*group.last().unwrap()].bbox();
+    if edge_gap(last_b, body_boundary_y, true) >= (median_fs * 2.4).max(28.0) {
+        group
+    } else {
+        Vec::new()
+    }
+}
+
+fn looks_mostly_uppercase_header(text: &str) -> bool {
+    let mut upper = 0usize;
+    let mut alpha = 0usize;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            alpha += 1;
+            if ch.is_uppercase() {
+                upper += 1;
+            }
+        }
+    }
+    alpha >= 4 && upper * 5 >= alpha * 4
+}
+
+fn append_same_line_companions(
+    page: &[LayoutNode],
+    edge_candidates: &[(usize, f32)],
+    selected: &mut Vec<usize>,
+    strict_limit: f32,
+    stats: &SinglePageStats,
+) {
+    if selected.is_empty() {
+        return;
+    }
+    let median_fs = stats.median_fs;
+    let mut extras = Vec::new();
+    for &(idx, dist) in edge_candidates {
+        if selected.contains(&idx) || dist > strict_limit {
+            continue;
+        }
+        let Some((fs, raw_text, _)) = single_page_node_info(&page[idx]) else {
             continue;
         };
         let text = raw_text.trim();
         let char_count = text.chars().count();
-        if text.is_empty() || char_count > 260 {
-            continue;
-        }
-        if fs > median_fs * 1.08 {
+        if fs > (median_fs * 1.15).max(median_fs + 1.2)
+            || char_count > 140
+            || (!is_running_metadata_text(text)
+                && !is_decorative_rule_text(text)
+                && looks_like_footnote_or_prose(text, char_count))
+        {
             continue;
         }
         let b = page[idx].bbox();
-        let gap_to_body = match body_boundary_y {
-            Some(by) if is_header => (b.bottom.0 - by).max(0.0),
-            Some(by) => (by - b.top.0).max(0.0),
-            None => 0.0,
-        };
-        let is_page_num = is_standalone_page_number(text);
-        let is_meta = is_running_metadata_text(text);
-        let is_footnote_or_prose = !is_meta && looks_like_footnote_or_prose(text, char_count);
-        let is_small_isolated = !is_footnote_or_prose
-            && dist_from_edge <= strict_limit
-            && fs <= median_fs * 0.90
-            && char_count <= 110
-            && gap_to_body >= (median_fs * 1.2).max(12.0);
-        let is_extreme_running = !is_footnote_or_prose
-            && dist_from_edge <= extreme_limit
-            && !is_bold
-            && fs <= median_fs * 1.02
-            && char_count <= 90
-            && gap_to_body >= (median_fs * 1.6).max(16.0);
-
-        if is_page_num || is_meta || is_small_isolated || is_extreme_running {
-            selected.push(idx);
-            has_strong_anchor = true;
-        } else if has_strong_anchor
-            && !is_footnote_or_prose
-            && fs <= median_fs * 0.95
-            && char_count <= 140
-        {
-            // Companion line in the same header/footer band (e.g., second line of a citation/custody footer).
-            let prev_idx = *selected.last().unwrap();
-            let prev_b = page[prev_idx].bbox();
-            let same_baseline = (prev_b.center().1.0 - b.center().1.0).abs() <= fs.max(6.0);
-            let close_vertically = if is_header {
-                (prev_b.bottom.0 - b.top.0).abs() <= fs * 1.6
-            } else {
-                (b.bottom.0 - prev_b.top.0).abs() <= fs * 1.6
-            };
-            if same_baseline || close_vertically {
-                selected.push(idx);
-            }
+        let shares_line = selected.iter().any(|&s_idx| {
+            let sb = page[s_idx].bbox();
+            (sb.center().1.0 - b.center().1.0).abs() <= fs.max(6.0)
+        });
+        if shares_line {
+            extras.push(idx);
         }
     }
-
-    // If a node in the margin was preceded by a companion line on the same baseline (e.g. left title + right page number),
-    // include the companion too.
-    if !selected.is_empty() {
-        let mut extras = Vec::new();
-        for &(idx, dist) in &edge_candidates {
-            if selected.contains(&idx) || dist > strict_limit {
-                continue;
-            }
-            let Some((fs, raw_text, _)) = single_page_node_info(&page[idx]) else {
-                continue;
-            };
-            let text = raw_text.trim();
-            let char_count = text.chars().count();
-            if fs > median_fs * 1.05
-                || char_count > 120
-                || (!is_running_metadata_text(text)
-                    && looks_like_footnote_or_prose(text, char_count))
-            {
-                continue;
-            }
-            let b = page[idx].bbox();
-            let shares_line = selected.iter().any(|&s_idx| {
-                let sb = page[s_idx].bbox();
-                (sb.center().1.0 - b.center().1.0).abs() <= fs.max(6.0)
-            });
-            if shares_line {
-                extras.push(idx);
-            }
-        }
-        selected.extend(extras);
-    }
-
-    selected
+    selected.extend(extras);
 }
 
 fn looks_like_footnote_or_prose(text: &str, char_count: usize) -> bool {
@@ -662,12 +962,23 @@ fn looks_like_footnote_or_prose(text: &str, char_count: usize) -> bool {
     if char_count >= 90 && (text.ends_with('.') || text.ends_with('。')) {
         return true;
     }
-    // Multi-sentence body/disclaimer prose (e.g. "This project has been funded... This publication reflects...").
+    if char_count >= 65 && has_multi_sentence_period(text) {
+        return true;
+    }
+    false
+}
+
+fn has_multi_sentence_period(text: &str) -> bool {
     let bytes = text.as_bytes();
     for i in 0..bytes.len().saturating_sub(2) {
         if bytes[i] == b'.' && bytes[i + 1] == b' ' && bytes[i + 2].is_ascii_uppercase() {
-            // Ignore short initial/abbreviation patterns like "A. Smith" or "v. 14" by checking total length.
-            if char_count >= 65 {
+            let mut back = i;
+            let mut lower_run = 0usize;
+            while back > 0 && bytes[back - 1].is_ascii_lowercase() {
+                back -= 1;
+                lower_run += 1;
+            }
+            if lower_run >= 4 {
                 return true;
             }
         }
@@ -687,6 +998,7 @@ fn is_numbered_footnote_line(text: &str, char_count: usize) -> bool {
     if i == 0 || i >= bytes.len() {
         return false;
     }
+    let num: u32 = text[..i].parse().unwrap_or(999);
     let has_dot = bytes[i] == b'.';
     if has_dot {
         i += 1;
@@ -694,9 +1006,10 @@ fn is_numbered_footnote_line(text: &str, char_count: usize) -> bool {
     if i >= bytes.len() || bytes[i] != b' ' {
         return false;
     }
+    if !has_dot && num >= 100 && !text.ends_with('.') {
+        return false;
+    }
     let rest = text[i..].trim_start();
-    // Footnote body starts with a capitalized sentence word (e.g., "10. A negative effect...", "3. Our approach...")
-    // rather than an all-caps running header ("132 ARTHUR J. CAPLAN").
     if has_dot {
         return rest
             .chars()
@@ -726,6 +1039,44 @@ fn single_page_node_info(node: &LayoutNode) -> Option<(f32, String, bool)> {
     }
 }
 
+fn is_valid_roman_numeral(token: &str) -> bool {
+    if token.is_empty() || token.len() > 7 {
+        return false;
+    }
+    let all_lower = token.bytes().all(|b| b.is_ascii_lowercase());
+    let all_upper = token.bytes().all(|b| b.is_ascii_uppercase());
+    if !all_lower && !all_upper {
+        return false;
+    }
+    let lower = token.to_ascii_lowercase();
+    if lower.len() == 1 && !all_lower {
+        return false;
+    }
+    let mut rem = lower.as_str();
+    for (pat, limit) in [
+        ("c", 3),
+        ("xc", 1),
+        ("l", 1),
+        ("xl", 1),
+        ("x", 3),
+        ("ix", 1),
+        ("v", 1),
+        ("iv", 1),
+        ("i", 3),
+    ] {
+        let mut count = 0;
+        while count < limit {
+            if let Some(rest) = rem.strip_prefix(pat) {
+                rem = rest;
+                count += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    rem.is_empty()
+}
+
 fn is_standalone_page_number(text: &str) -> bool {
     let trimmed = text.trim().trim_matches(|c: char| {
         matches!(
@@ -733,31 +1084,23 @@ fn is_standalone_page_number(text: &str) -> bool {
             '-' | '–' | '—' | '|' | '·' | '•' | '♦' | '[' | ']' | '(' | ')' | ' ' | '\t'
         )
     });
-    if trimmed.is_empty() || trimmed.chars().count() > 24 {
+    if trimmed.is_empty() || trimmed.chars().count() > 28 {
         return false;
     }
     if trimmed.chars().all(|c| c.is_ascii_digit()) && trimmed.len() <= 5 {
         return true;
     }
-    // Roman numerals (i..xxxix / I..XXXIX), excluding single "I" or "V" ambiguity only if >1 char or lowercase
-    if trimmed.len() >= 2
-        && trimmed.len() <= 7
-        && trimmed
-            .chars()
-            .all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c' | 'I' | 'V' | 'X' | 'L' | 'C'))
-    {
+    if trimmed.len() >= 2 && is_valid_roman_numeral(trimmed) {
         return true;
     }
-    // Section-page or supplement page like "S77", "1-1", "A-12", "12 / 34"
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("page ") {
-        let rest = rest.trim();
-        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            return true;
+    for prefix in ["page ", "página ", "pagina ", "seite ", "p. ", "p.", "pp. "] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
         }
-    }
-    if lower.starts_with("p.") && lower[2..].trim().chars().all(|c| c.is_ascii_digit()) {
-        return true;
     }
     if trimmed.starts_with('第')
         && trimmed.ends_with('页')
@@ -765,12 +1108,11 @@ fn is_standalone_page_number(text: &str) -> bool {
     {
         return true;
     }
-    // Pattern like "S77", "e12", "1-1", "A-4", "3/10"
     let bytes = trimmed.as_bytes();
     if bytes.len() <= 6
+        && bytes.len() >= 2
         && bytes[0].is_ascii_alphabetic()
         && bytes[1..].iter().all(u8::is_ascii_digit)
-        && bytes.len() >= 2
     {
         return true;
     }
@@ -789,7 +1131,188 @@ fn is_standalone_page_number(text: &str) -> bool {
     false
 }
 
+fn is_bare_url_line(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www."))
+        && !lower.contains(' ')
+}
+
+fn is_explicit_page_number(text: &str) -> bool {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if ["page ", "página ", "pagina ", "seite "]
+        .iter()
+        .any(|p| lower.starts_with(p))
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    if trimmed.starts_with('第')
+        && trimmed.ends_with('页')
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    if let Some((a, b)) = trimmed.split_once('/') {
+        let (a, b) = (a.trim(), b.trim());
+        return !a.is_empty()
+            && !b.is_empty()
+            && a.len() <= 3
+            && b.len() <= 3
+            && a.chars().all(|c| c.is_ascii_digit())
+            && b.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+fn is_edge_page_numbered_running_line(text: &str, char_count: usize, is_extreme: bool) -> bool {
+    if !(8..=130).contains(&char_count) || text.ends_with(['.', '?', '!', ',', ';', ':', '。']) {
+        return false;
+    }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() < 3 {
+        return false;
+    }
+    let first = tokens[0];
+    if first.len() >= 2 && is_valid_roman_numeral(first) {
+        return true;
+    }
+    if is_extreme && is_short_page_int(first) && !text[first.len()..].trim_start().starts_with('.')
+    {
+        return true;
+    }
+    let last = tokens[tokens.len() - 1];
+    let prev_lower = tokens[tokens.len() - 2].to_ascii_lowercase();
+    let prose_before_num = matches!(
+        prev_lower.as_str(),
+        "of" | "in" | "to" | "for" | "at" | "by" | "on" | "and" | "or" | "the" | "a" | "an"
+            | "table" | "figure" | "fig." | "section" | "chapter" | "part" | "step" | "no."
+    );
+    if is_short_page_int(last)
+        && !prose_before_num
+        && (text.contains('|') || has_four_digit_year(text) || (is_extreme && tokens.len() <= 14))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_short_page_int(token: &str) -> bool {
+    if token.is_empty() || token.len() > 4 || !token.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let val: u32 = token.parse().unwrap_or(0);
+    val >= 1 && !(1900..=2099).contains(&val)
+}
+
+fn has_four_digit_year(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for w in bytes.windows(4) {
+        if w.iter().all(u8::is_ascii_digit)
+            && let Ok(s) = std::str::from_utf8(w)
+            && let Ok(y) = s.parse::<u32>()
+            && (1900..=2099).contains(&y)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_journal_citation_edge_line(text: &str, char_count: usize) -> bool {
+    if !(12..=160).contains(&char_count) {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("xxx (xxxx)") || lower.contains("xxx–xxx") || lower.contains("xxx-xxx") {
+        return true;
+    }
+    if !has_four_digit_year(text) {
+        return false;
+    }
+    const JOURNAL_CUES: &[&str] = &[
+        "vol.",
+        "v. ",
+        "nº",
+        "no.",
+        "n. ",
+        "pp.",
+        "páginas",
+        "septiembre-octubre",
+    ];
+    if JOURNAL_CUES.iter().any(|cue| lower.contains(cue)) {
+        return true;
+    }
+    has_page_range_token(text)
+        && [
+            "january ",
+            "february ",
+            "march ",
+            "april ",
+            "may ",
+            "june ",
+            "july ",
+            "august ",
+            "september ",
+            "october ",
+            "november ",
+            "december ",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
+fn has_page_range_token(text: &str) -> bool {
+    text.split_whitespace().any(|tok| {
+        let clean = tok.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '.'));
+        clean
+            .split_once('-')
+            .or_else(|| clean.split_once('–'))
+            .is_some_and(|(a, b)| {
+                !a.is_empty()
+                    && !b.is_empty()
+                    && a.len() <= 4
+                    && b.len() <= 4
+                    && a.chars().all(|c| c.is_ascii_digit())
+                    && b.chars().all(|c| c.is_ascii_digit())
+            })
+    })
+}
+
+fn looks_like_patent_number(text: &str) -> bool {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let prefix_ok = matches!(parts[0], "US" | "EP" | "WO" | "CN" | "JP" | "DE");
+    let digits = parts[1].chars().filter(char::is_ascii_digit).count();
+    let num_ok = digits >= 5
+        && parts[1]
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '/' | '-'));
+    let kind_ok = parts[2].len() == 2
+        && parts[2].as_bytes()[0].is_ascii_uppercase()
+        && parts[2].as_bytes()[1].is_ascii_digit();
+    prefix_ok && num_ok && kind_ok
+}
+
+fn is_legal_disclaimer_footer(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("equal opportunity")
+        || lower.contains("affirmative action")
+        || lower.contains("regardless of race")
+        || lower.contains("cooperative extension")
+        || lower.contains("produced by communications")
+}
+
+fn is_decorative_rule_text(text: &str) -> bool {
+    text.len() >= 10 && text.chars().all(|c| matches!(c, '_' | '-' | '─' | '—' | '='))
+}
+
 fn is_running_metadata_text(text: &str) -> bool {
+    if looks_like_patent_number(text) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase();
     const PATTERNS: &[&str] = &[
         "copyright",
@@ -803,14 +1326,21 @@ fn is_running_metadata_text(text: &str) -> bool {
         "www.",
         "doi:",
         "dx.doi.org",
-        "issn ",
-        "isbn ",
+        "issn",
+        "isbn",
         "certificado de publicaci",
         "custodiado por",
         "order #",
         "order date:",
         "confidential",
         "article in press",
+        "fecha de revisión",
+        "fecha de revision",
+        "journal homepage:",
+        "open access article",
+        "published by elsevier",
+        "18 usc ",
+        "equal opportunity",
     ];
     PATTERNS.iter().any(|pat| lower.contains(pat))
 }

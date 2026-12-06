@@ -19,6 +19,23 @@ const MAX_SINGLE_VECTOR_GLYPH_PAGE_RATIO: f32 = 0.04;
 const MIN_VECTOR_GLYPH_SPREAD_RATIO: f32 = 0.10;
 const MIN_OCR_LAYER_INVISIBLE_CHARS: usize = 20;
 const MAX_OCR_LAYER_VISIBLE_CHARS: usize = 10;
+const MIN_WATERMARKED_OCR_INVISIBLE_CHARS: usize = 80;
+const MIN_WATERMARKED_OCR_RATIO: usize = 4;
+
+pub fn has_dominant_scan_image(image_coverage_ratio: f32, max_image_coverage_ratio: f32) -> bool {
+    image_coverage_ratio >= DOMINANT_IMAGE_UNION_THRESHOLD
+        || max_image_coverage_ratio >= DOMINANT_IMAGE_SINGLE_THRESHOLD
+}
+
+pub fn is_ocr_layered_text(visible: usize, invisible: usize, dominant_image: bool) -> bool {
+    if invisible < MIN_OCR_LAYER_INVISIBLE_CHARS {
+        return false;
+    }
+    visible < MAX_OCR_LAYER_VISIBLE_CHARS
+        || (dominant_image
+            && invisible >= MIN_WATERMARKED_OCR_INVISIBLE_CHARS
+            && invisible >= visible.saturating_mul(MIN_WATERMARKED_OCR_RATIO))
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CharMetrics {
@@ -58,16 +75,18 @@ pub fn evaluate_page_stats_with_vectors(
         .iter()
         .map(|image| image.area_ratio)
         .fold(0.0_f32, f32::max);
-    let dominant_image = image_coverage_ratio >= DOMINANT_IMAGE_UNION_THRESHOLD
-        || max_image_coverage_ratio >= DOMINANT_IMAGE_SINGLE_THRESHOLD;
+    let dominant_image = has_dominant_scan_image(image_coverage_ratio, max_image_coverage_ratio);
     let (vector_glyph_candidates, vector_glyph_spread_ratio) =
         compute_vector_glyph_metrics(page_box, line_arts);
     let has_vector_outlined_text = valid_chars < PSEUDO_TEXT_MAX_VALID_CHARS
         && vector_glyph_candidates >= MIN_VECTOR_GLYPH_COUNT
         && vector_glyph_spread_ratio >= MIN_VECTOR_GLYPH_SPREAD_RATIO;
     let has_ocr_text_layer = dominant_image
-        && metrics.invisible_non_whitespace_chars >= MIN_OCR_LAYER_INVISIBLE_CHARS
-        && metrics.visible_non_whitespace_chars < MAX_OCR_LAYER_VISIBLE_CHARS;
+        && is_ocr_layered_text(
+            metrics.visible_non_whitespace_chars,
+            metrics.invisible_non_whitespace_chars,
+            dominant_image,
+        );
 
     let has_encoding_issues = detect_encoding_issues(metrics, corrupted, invalid_char_ratio);
     let body_corrupted = corrupted.saturating_sub(metrics.decorative_unmapped_chars);
