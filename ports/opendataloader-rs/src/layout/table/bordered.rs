@@ -16,7 +16,7 @@ const HEADER_SHADE_MIN_COVERAGE: f32 = 0.5;
 const MAX_HEADER_ROWS_SCAN: usize = 3;
 
 const MAX_UNDERSEGMENTED_ROWS: usize = 2;
-const MIN_UNDERSEGMENTED_COLUMNS: usize = 3;
+const MIN_UNDERSEGMENTED_COLUMNS: usize = 2;
 const MIN_UNDERSEGMENTED_TEXT_LINES: usize = 8;
 const MIN_ROW_BAND_MISMATCH: usize = 2;
 const OVERSIZED_CELL_LINE_COUNT: usize = 4;
@@ -134,6 +134,7 @@ fn process_table_borders_with_depth(
         let finalized = finalize_single_table(
             entry.table,
             &entry.double_rule_ys,
+            entry.allow_col_subdivide,
             entry.buckets,
             &entry.raw_items,
             collection,
@@ -226,6 +227,40 @@ fn resolve_target_cells(table: &Table, bbox: BBox) -> Vec<CellId> {
     Vec::new()
 }
 
+fn select_borderless_atomic_cell(
+    span: &StyledSpan,
+    table: &Table,
+    cell_ids: &[CellId],
+) -> CellId {
+    let max_overlap = || {
+        cell_ids
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                span.bbox
+                    .overlap_area(table.cells[a.index()].bbox)
+                    .total_cmp(&span.bbox.overlap_area(table.cells[b.index()].bbox))
+            })
+            .unwrap()
+    };
+    if crate::layout::numbers::is_atomic_number(span) {
+        return max_overlap();
+    }
+    let first_cell = &table.cells[cell_ids[0].index()];
+    let first_box = first_cell.bbox;
+    let first_ov = (span.bbox.right.0.min(first_box.right.0)
+        - span.bbox.left.0.max(first_box.left.0))
+    .max(0.0);
+    let tiny_left_graze = first_ov <= 2.0 && first_ov < span.bbox.width().0 * 0.12;
+    let header_right_belong =
+        first_cell.kind == TableCellKind::Header && first_ov < span.bbox.width().0 * 0.25;
+    if tiny_left_graze || header_right_belong {
+        max_overlap()
+    } else {
+        cell_ids[0]
+    }
+}
+
 fn assign_item_to_cells(
     item: TableInputItem,
     table: &Table,
@@ -237,8 +272,6 @@ fn assign_item_to_cells(
         TableInputItem::Span(span) => {
             let before = span.slice_before_x(table.bbox.left.0);
             let after = span.slice_after_x(table.bbox.right.0);
-            // Inferred gutters can pass through a glyph's overhang. Do not
-            // invent fragments of one word or one amount in adjacent cells.
             if table.is_borderless
                 && cell_ids.len() > 1
                 && before.is_none()
@@ -247,21 +280,7 @@ fn assign_item_to_cells(
                     || (!span.text.chars().any(is_pdf_whitespace)
                         && span.text.chars().any(char::is_alphabetic)))
             {
-                let cid = if crate::layout::numbers::is_atomic_number(&span) {
-                    cell_ids
-                        .iter()
-                        .copied()
-                        .max_by(|a, b| {
-                            span.bbox
-                                .overlap_area(table.cells[a.index()].bbox)
-                                .total_cmp(&span.bbox.overlap_area(table.cells[b.index()].bbox))
-                        })
-                        .unwrap()
-                } else {
-                    // Descriptive words belong to the label where they start,
-                    // even when an inferred boundary crosses a long overhang.
-                    cell_ids[0]
-                };
+                let cid = select_borderless_atomic_cell(&span, table, cell_ids);
                 buckets[cid.index()].push(TableInputItem::Span(span));
                 return;
             }
@@ -314,6 +333,7 @@ struct ExtractedTableData {
     table: Table,
     double_rule_ys: Vec<f32>,
     used_line_indices: Vec<usize>,
+    allow_col_subdivide: bool,
     buckets: Vec<Vec<TableInputItem>>,
     raw_items: Vec<TableInputItem>,
 }
@@ -345,6 +365,7 @@ fn extract_touched_entries(
                 table: entry.table,
                 double_rule_ys: entry.double_rule_ys,
                 used_line_indices: entry.used_line_indices,
+                allow_col_subdivide: entry.allow_col_subdivide,
                 buckets,
                 raw_items,
             });
@@ -357,6 +378,7 @@ fn extract_touched_entries(
 fn finalize_single_table(
     mut table: Table,
     double_rule_ys: &[f32],
+    allow_col_subdivide: bool,
     buckets: Vec<Vec<TableInputItem>>,
     raw_items: &[TableInputItem],
     collection: &mut TableBordersCollection,
@@ -364,8 +386,13 @@ fn finalize_single_table(
     depth: usize,
     consumed_line_indices: &mut Vec<usize>,
 ) -> Table {
-    let (normalized, cell_items) =
-        normalize_table_structure_with_buckets(raw_items, table, buckets, ctx.config);
+    let (normalized, cell_items) = normalize_table_structure_with_buckets(
+        raw_items,
+        table,
+        buckets,
+        ctx.config,
+        allow_col_subdivide,
+    );
     table = normalized;
     for (cell_idx, items) in cell_items.into_iter().enumerate() {
         if let Some(cell) = table.cells.get_mut(cell_idx) {
@@ -546,6 +573,7 @@ pub fn normalize_table_structure(
     config: &LayoutConfig,
 ) -> Table {
     let orig_rows = table.row_count();
+    let orig_cols = table.col_count();
     let page = table.page;
     let buckets = table
         .cells
@@ -557,9 +585,15 @@ pub fn normalize_table_structure(
                 .collect()
         })
         .collect();
-    let (mut rebuilt, rebuilt_buckets) =
-        normalize_table_structure_with_buckets(raw_page_items, table, buckets, config);
-    if rebuilt.row_count() != orig_rows {
+    let allow_col_subdivide = !table.is_borderless;
+    let (mut rebuilt, rebuilt_buckets) = normalize_table_structure_with_buckets(
+        raw_page_items,
+        table,
+        buckets,
+        config,
+        allow_col_subdivide,
+    );
+    if rebuilt.row_count() != orig_rows || rebuilt.col_count() != orig_cols {
         let mut empty_col = TableBordersCollection::new();
         let mut consumed = Vec::new();
         let ctx = TableProcessContext {
@@ -594,16 +628,24 @@ fn normalize_table_structure_with_buckets(
     table: Table,
     orig_buckets: Vec<Vec<TableInputItem>>,
     config: &LayoutConfig,
+    allow_col_subdivide: bool,
 ) -> (Table, Vec<Vec<TableInputItem>>) {
-    if raw_items.is_empty()
-        || table.is_text_block()
-        || table.is_one_cell_table()
-        || table.col_count() < MIN_UNDERSEGMENTED_COLUMNS
-    {
+    if raw_items.is_empty() || table.is_text_block() || table.is_one_cell_table() {
         return (table, orig_buckets);
     }
-    if table.row_count() > MAX_UNDERSEGMENTED_ROWS {
-        return normalize_undersegmented_coarse_rows(table, orig_buckets, config);
+    let (table, orig_buckets) = super::bordered_refine::subdivide_coarse_columns(
+        table,
+        orig_buckets,
+        allow_col_subdivide,
+    );
+    if table.col_count() < MIN_UNDERSEGMENTED_COLUMNS {
+        return (table, orig_buckets);
+    }
+    let orig_rows = table.row_count();
+    let (table, orig_buckets) =
+        normalize_undersegmented_coarse_rows(table, orig_buckets, config);
+    if table.row_count() > orig_rows || table.row_count() > MAX_UNDERSEGMENTED_ROWS {
+        return (table, orig_buckets);
     }
     let snapshots = collect_column_snapshots(raw_items, &table, config);
     let dense_cols = snapshots
@@ -1045,7 +1087,7 @@ fn detect_coarse_row_sub_bands(
         col_lines.push(lines);
         col_non_text.push(non_text);
     }
-    let dense_cols = col_counts.iter().filter(|&&n| n >= 3).count();
+    let dense_cols = col_counts.iter().filter(|&&n| n >= 2).count();
     if dense_cols < 2 {
         return None;
     }
@@ -1103,8 +1145,16 @@ fn cluster_coarse_row_lines(
     let mut bands: Vec<CoarseSubBand> = Vec::new();
     for (col, text_line) in tagged {
         let target = bands.iter().position(|band| {
-            let tol = (band.font_size.min(text_line.font_size.0).max(4.0) * 0.45).min(3.5);
-            (band.baseline - text_line.baseline.0).abs() <= tol
+            let min_fs = band.font_size.min(text_line.font_size.0).max(4.0);
+            let max_fs = band.font_size.max(text_line.font_size.0).max(4.0);
+            let dy = (band.baseline - text_line.baseline.0).abs();
+            let tol = (min_fs * 0.45).min(3.5);
+            if dy <= tol {
+                return true;
+            }
+            let is_script = text_line.font_size.0 <= band.font_size * 0.78
+                || band.font_size <= text_line.font_size.0 * 0.78;
+            is_script && dy <= max_fs * 0.72 && text_line.text().trim().chars().count() <= 6
         });
         let idx = match target {
             Some(i) => i,
@@ -1126,13 +1176,82 @@ fn cluster_coarse_row_lines(
     }
     attach_non_text_to_coarse_bands(&mut bands, col_non_text);
     bands.sort_by(|a, b| b.baseline.total_cmp(&a.baseline));
+    merge_coarse_script_sub_bands(&mut bands);
     bands
+}
+
+fn merge_coarse_script_sub_bands(bands: &mut Vec<CoarseSubBand>) {
+    if bands.len() < 2 {
+        return;
+    }
+    let mut i = 0usize;
+    while i < bands.len() {
+        let down = i + 1 < bands.len() && is_coarse_script_band_for(&bands[i], &bands[i + 1], true);
+        if down {
+            let script = bands.remove(i);
+            absorb_coarse_script_band(&mut bands[i], script);
+            continue;
+        }
+        let up = i > 0 && is_coarse_script_band_for(&bands[i], &bands[i - 1], false);
+        if up {
+            let script = bands.remove(i);
+            absorb_coarse_script_band(&mut bands[i - 1], script);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn is_coarse_script_band_for(cand: &CoarseSubBand, host: &CoarseSubBand, is_above: bool) -> bool {
+    if cand.occupied_cols == 0 || host.occupied_cols == 0 {
+        return false;
+    }
+    if cand.font_size > host.font_size * 0.82 {
+        return false;
+    }
+    let dy = if is_above {
+        cand.baseline - host.baseline
+    } else {
+        host.baseline - cand.baseline
+    };
+    let max_dy = if is_above {
+        host.font_size * 0.92
+    } else {
+        host.font_size * 0.68
+    };
+    if dy <= 0.0 || dy > max_dy {
+        return false;
+    }
+    cand.contents_by_col.iter().enumerate().all(|(c, items)| {
+        if items.is_empty() {
+            return true;
+        }
+        let txt = collect_bucket_plain_text(items);
+        let non_ws = txt.chars().filter(|&ch| !is_pdf_whitespace(ch)).count();
+        non_ws <= 6 && !host.contents_by_col[c].is_empty()
+    })
+}
+
+fn absorb_coarse_script_band(host: &mut CoarseSubBand, script: CoarseSubBand) {
+    host.top_y = host.top_y.max(script.top_y);
+    host.bottom_y = host.bottom_y.min(script.bottom_y);
+    host.has_numeric |= script.has_numeric;
+    for (c, items) in script.contents_by_col.into_iter().enumerate() {
+        if items.is_empty() {
+            continue;
+        }
+        if host.contents_by_col[c].is_empty() {
+            host.occupied_cols += 1;
+        }
+        host.contents_by_col[c].extend(items);
+    }
 }
 
 fn push_line_to_coarse_band(band: &mut CoarseSubBand, col: usize, text_line: TextLine) {
     let was_empty = band.contents_by_col[col].is_empty();
     let trimmed = text_line.text();
-    if is_numeric_value(trimmed.trim()) {
+    let t = trimmed.trim();
+    if is_numeric_value(t) || super::cluster::looks_numeric_or_quantity_cell(t) {
         band.has_numeric = true;
     }
     let n = band.line_count as f32;
@@ -1171,6 +1290,9 @@ fn coarse_sub_bands_are_records(
     bands: &[CoarseSubBand],
     col_counts: &[usize],
 ) -> bool {
+    if bands.len() == 2 {
+        return two_sub_bands_are_distinct_records(row_idx, bands);
+    }
     if bands.len() < 3 {
         return false;
     }
@@ -1188,6 +1310,7 @@ fn coarse_sub_bands_are_records(
     if bands
         .windows(2)
         .all(|w| w[0].baseline - w[1].baseline <= w[0].font_size.max(w[1].font_size) * 1.6)
+        && !bands_look_like_compact_short_records(row_idx, bands)
     {
         return false;
     }
@@ -1197,10 +1320,107 @@ fn coarse_sub_bands_are_records(
         .filter(|&&n| n * 10 >= bands.len() * 7)
         .count();
     row_idx > 0
-        && bands.len() >= 4
+        && bands.len() >= 3
         && non_empty_cols >= 2
         && aligned_cols * 10 >= non_empty_cols * 7
         && !bands_look_like_hyphenated_header(bands)
+        && !bands_look_like_wrapped_prose(bands)
+}
+
+fn two_sub_bands_are_distinct_records(row_idx: usize, bands: &[CoarseSubBand]) -> bool {
+    if row_idx == 0 || bands.len() != 2 {
+        return false;
+    }
+    if bands[0].occupied_cols < 2 || bands[1].occupied_cols < 2 {
+        return false;
+    }
+    if !bands[0].has_numeric || !bands[1].has_numeric {
+        return false;
+    }
+    !bands_look_like_hyphenated_header(bands) && !bands_look_like_wrapped_prose(bands)
+}
+
+fn bands_look_like_compact_short_records(row_idx: usize, bands: &[CoarseSubBand]) -> bool {
+    if row_idx == 0 || bands.len() < 3 {
+        return false;
+    }
+    let mut cell_count = 0usize;
+    let mut short_cells = 0usize;
+    for band in bands {
+        for col_items in &band.contents_by_col {
+            if col_items.is_empty() {
+                continue;
+            }
+            let text = collect_bucket_plain_text(col_items);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            cell_count += 1;
+            if trimmed.chars().count() <= 32 && !trimmed.ends_with(['.', ';', ',']) {
+                short_cells += 1;
+            }
+        }
+    }
+    cell_count >= 6 && short_cells * 10 >= cell_count * 8
+}
+
+fn bands_look_like_wrapped_prose(bands: &[CoarseSubBand]) -> bool {
+    for pair in bands.windows(2) {
+        let mut continuations = 0usize;
+        let mut shared_cols = 0usize;
+        for (upper, lower) in pair[0]
+            .contents_by_col
+            .iter()
+            .zip(&pair[1].contents_by_col)
+        {
+            if upper.is_empty() || lower.is_empty() {
+                continue;
+            }
+            let u_txt = collect_bucket_plain_text(upper);
+            let l_txt = collect_bucket_plain_text(lower);
+            let ut = u_txt.trim();
+            let lt = l_txt.trim();
+            if ut.is_empty() || lt.is_empty() {
+                continue;
+            }
+            shared_cols += 1;
+            let starts_lower = lt.chars().next().is_some_and(char::is_lowercase);
+            let ends_cont = ut.ends_with(['-', ','])
+                || ut.split_whitespace().last().is_some_and(|w| {
+                    matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "the" | "of" | "and" | "in" | "to" | "for" | "with" | "a" | "an" | "or"
+                    )
+                });
+            if ends_cont || (starts_lower && ut.split_whitespace().count() >= 4) {
+                continuations += 1;
+            }
+        }
+        if shared_cols > 0 && continuations >= 1 && continuations * 2 >= shared_cols {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_bucket_plain_text(items: &[TableInputItem]) -> String {
+    let mut out = String::new();
+    for item in items {
+        let s = match item {
+            TableInputItem::TextLine(l) => l.text(),
+            TableInputItem::Span(s) => s.text.clone(),
+            _ => continue,
+        };
+        let t = s.trim();
+        if !t.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(t);
+        }
+    }
+    out
 }
 
 fn bands_look_like_hyphenated_header(bands: &[CoarseSubBand]) -> bool {
@@ -1705,9 +1925,9 @@ fn is_replacement_quality_better(
     if !has_monotonic_row_order(rebuilt) {
         return false;
     }
-    let (orig_oversized, orig_max) = collect_line_stats(original, orig_buckets, config);
-    let (new_oversized, new_max) = collect_line_stats(rebuilt, rebuilt_buckets, config);
-    new_oversized < orig_oversized || new_max < orig_max
+    let (orig_oversized, orig_max, orig_excess) = collect_line_stats(original, orig_buckets, config);
+    let (new_oversized, new_max, new_excess) = collect_line_stats(rebuilt, rebuilt_buckets, config);
+    new_oversized < orig_oversized || new_max < orig_max || new_excess < orig_excess
 }
 
 fn count_non_empty_rows(table: &Table, buckets: &[Vec<TableInputItem>]) -> usize {
@@ -1763,17 +1983,19 @@ fn collect_line_stats(
     table: &Table,
     buckets: &[Vec<TableInputItem>],
     config: &LayoutConfig,
-) -> (usize, usize) {
+) -> (usize, usize, usize) {
     let mut oversized = 0usize;
     let mut max_lines = 0usize;
+    let mut excess_lines = 0usize;
     for items in buckets {
         let count = count_meaningful_lines(table.page, items, config);
         if count >= OVERSIZED_CELL_LINE_COUNT {
             oversized += 1;
         }
         max_lines = max_lines.max(count);
+        excess_lines += count.saturating_sub(1);
     }
-    (oversized, max_lines)
+    (oversized, max_lines, excess_lines)
 }
 
 fn count_meaningful_lines(
@@ -1965,7 +2187,7 @@ fn row_looks_like_subheader(table: &Table, row_idx: usize) -> bool {
     non_empty > 0 && numeric * 2 < non_empty
 }
 
-fn is_numeric_value(text: &str) -> bool {
+pub(super) fn is_numeric_value(text: &str) -> bool {
     let mut has_digit = false;
     for ch in text.chars() {
         if ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch) {

@@ -1,4 +1,5 @@
 pub mod bordered;
+mod bordered_refine;
 mod chart_guard;
 pub mod cluster;
 pub mod grid;
@@ -87,6 +88,7 @@ pub struct TableBorderEntry {
     pub table: Table,
     pub double_rule_ys: Vec<f32>,
     pub used_line_indices: Vec<usize>,
+    pub allow_col_subdivide: bool,
 }
 
 impl TableBordersCollection {
@@ -103,24 +105,29 @@ impl TableBordersCollection {
                 table: g.table,
                 double_rule_ys: g.double_rule_ys,
                 used_line_indices: g.used_line_indices,
+                allow_col_subdivide: true,
             });
         }
         col
     }
 
     pub fn push_table(&mut self, table: Table) {
+        let allow_col_subdivide = !table.is_borderless;
         self.push_entry(TableBorderEntry {
             table,
             double_rule_ys: Vec::new(),
             used_line_indices: Vec::new(),
+            allow_col_subdivide,
         });
     }
 
     pub fn push_non_overlapping(&mut self, table: Table, double_rule_ys: Vec<f32>) -> bool {
+        let allow_col_subdivide = !table.is_borderless;
         self.push_non_overlapping_entry(TableBorderEntry {
             table,
             double_rule_ys,
             used_line_indices: Vec::new(),
+            allow_col_subdivide,
         })
     }
 
@@ -377,6 +384,7 @@ fn push_detected_grid(collection: &mut TableBordersCollection, grid: grid::Detec
         table: grid.table,
         double_rule_ys: grid.double_rule_ys,
         used_line_indices: grid.used_line_indices,
+        allow_col_subdivide: true,
     });
 }
 
@@ -401,7 +409,7 @@ fn build_table_collection(
                 && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
         })
     });
-    push_cluster_tables(&mut collection, vertical);
+    push_cluster_tables(&mut collection, vertical, true);
     let mut one_cell_grids = Vec::new();
     for grid in filtered_grids {
         if grid.table.is_one_cell_table() {
@@ -419,7 +427,7 @@ fn build_table_collection(
         used_lines,
         &collection,
     );
-    push_cluster_tables(&mut collection, ruled);
+    push_cluster_tables(&mut collection, ruled, false);
     let shaded_headers = cluster::detect_shaded_header_tables(
         filtered.page,
         &filtered.spans,
@@ -428,7 +436,16 @@ fn build_table_collection(
         used_lines,
         &collection,
     );
-    push_cluster_tables(&mut collection, shaded_headers);
+    push_cluster_tables(&mut collection, shaded_headers, false);
+    let crossed = cluster::detect_crossed_single_hrule_tables(
+        filtered.page,
+        &filtered.spans,
+        &filtered.lines,
+        &filtered.rects,
+        used_lines,
+        &collection,
+    );
+    push_cluster_tables(&mut collection, crossed, true);
     collect_borderless_tables(filtered, config, &mut collection);
     for grid in one_cell_grids {
         push_detected_grid(&mut collection, grid);
@@ -456,28 +473,30 @@ fn collect_borderless_tables(
         collection,
         precision,
     );
-    push_cluster_tables(collection, clustered);
+    push_cluster_tables(collection, clustered, false);
     let compact =
         cluster::detect_compact_schema_tables_from_scratch(filtered.page, &scratch, collection);
-    push_cluster_tables(collection, compact);
+    push_cluster_tables(collection, compact, false);
     let text_grids = cluster::detect_text_grid_tables_from_scratch(
         filtered.page,
         &filtered.spans,
         &scratch,
         collection,
     );
-    push_cluster_tables(collection, text_grids);
+    push_cluster_tables(collection, text_grids, false);
 }
 
 fn push_cluster_tables(
     collection: &mut TableBordersCollection,
     items: Vec<cluster::DetectedClusterTable>,
+    allow_col_subdivide: bool,
 ) {
     for item in items {
         collection.push_non_overlapping_entry(TableBorderEntry {
             table: item.table,
             double_rule_ys: item.double_rule_ys,
             used_line_indices: item.used_line_indices,
+            allow_col_subdivide,
         });
     }
 }
