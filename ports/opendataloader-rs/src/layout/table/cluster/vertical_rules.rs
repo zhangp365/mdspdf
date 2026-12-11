@@ -63,6 +63,9 @@ fn detect_ruled_vertical_tables(
                 if bbox.height().0 < 40.0 || overlaps_existing_or_detected(bbox, existing, found) {
                     continue;
                 }
+                if has_outer_vertical_frame(vertical, bbox) {
+                    continue;
+                }
                 let separators: Vec<_> = vertical
                     .iter()
                     .copied()
@@ -92,15 +95,14 @@ fn detect_ruled_vertical_tables(
                     .map(|(_, l)| l.bbox().center().0.0)
                     .collect();
                 xs.sort_by(f32::total_cmp);
-                xs.dedup_by(|a, b| (*a - *b).abs() < 1.5);
+                xs.dedup_by(|a, b| (*a - *b).abs() < 3.2);
                 if xs.len() < 3 || xs.len() > 30 {
                     continue;
                 }
-                // Every separator needs substantial support down the body.
                 if xs.iter().any(|&x| {
                     separators
                         .iter()
-                        .filter(|(_, l)| (l.bbox().center().0.0 - x).abs() < 1.5)
+                        .filter(|(_, l)| (l.bbox().center().0.0 - x).abs() < 3.2)
                         .map(|(_, l)| l.bbox().height().0)
                         .sum::<f32>()
                         < bbox.height().0 * 0.55
@@ -303,6 +305,23 @@ fn detect_ruled_vertical_tables(
             }
         }
     }
+}
+
+fn has_outer_vertical_frame(vertical: &[(usize, &VectorLine)], bbox: BBox) -> bool {
+    let min_h = bbox.height().0 * 0.7;
+    let edge_height = |target_x: f32| -> f32 {
+        vertical
+            .iter()
+            .filter(|(_, l)| {
+                let b = l.bbox();
+                (b.center().0.0 - target_x).abs() <= 3.0
+                    && b.top.0 <= bbox.top.0 + 3.0
+                    && b.bottom.0 >= bbox.bottom.0 - 3.0
+            })
+            .map(|(_, l)| l.bbox().height().0)
+            .sum()
+    };
+    edge_height(bbox.left.0) >= min_h && edge_height(bbox.right.0) >= min_h
 }
 
 struct MergedVRule {

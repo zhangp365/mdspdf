@@ -12,6 +12,13 @@ fn span(text: &str, left: f32, y: f32, width: f32, size: f32) -> TextSpan {
     make_raw_span(text, left, y - 2.0, left + width, y + size, size, y)
 }
 
+fn bold_span(text: &str, left: f32, y: f32, width: f32, size: f32) -> TextSpan {
+    let mut s = span(text, left, y, width, size);
+    s.font_name = "Helvetica-Bold".to_string();
+    s.font_weight = Some(700);
+    s
+}
+
 fn extract_tables_with_size(
     width: f32,
     height: f32,
@@ -569,4 +576,325 @@ fn header_word_with_tiny_left_overhang_stays_in_its_own_column() {
     assert_eq!(table.cell_at(0, 2).unwrap().text(), "R@5 (up)");
     assert_eq!(table.cell_at(3, 0).unwrap().text(), "Tarsier + TARA");
     assert_eq!(table.cell_at(3, 1).unwrap().text(), "Ours");
+}
+
+#[test]
+fn left_aligned_section_banner_does_not_split_ruled_table() {
+    let lines = vec![
+        make_horizontal_line(50.0, 320.0, 720.0, 0.8),
+        make_horizontal_line(50.0, 320.0, 700.0, 0.6),
+        make_horizontal_line(50.0, 320.0, 650.0, 0.6),
+        make_horizontal_line(50.0, 320.0, 632.0, 0.6),
+        make_horizontal_line(50.0, 320.0, 582.0, 0.8),
+    ];
+    let texts = vec![
+        bold_span("Model", 56.0, 706.0, 34.0, 9.0),
+        bold_span("Acc", 190.0, 706.0, 22.0, 9.0),
+        bold_span("F1", 268.0, 706.0, 14.0, 9.0),
+        span("BaseA", 56.0, 682.0, 30.0, 9.0),
+        span("71.2", 188.0, 682.0, 20.0, 9.0),
+        span("70.1", 264.0, 682.0, 20.0, 9.0),
+        span("BaseB", 56.0, 662.0, 30.0, 9.0),
+        span("73.5", 188.0, 662.0, 20.0, 9.0),
+        span("72.4", 264.0, 662.0, 20.0, 9.0),
+        span("Fine-tuned Variants", 56.0, 637.0, 92.0, 9.0),
+        span("Ours-S", 56.0, 614.0, 34.0, 9.0),
+        span("82.1", 188.0, 614.0, 20.0, 9.0),
+        span("81.6", 264.0, 614.0, 20.0, 9.0),
+        span("Ours-L", 56.0, 594.0, 34.0, 9.0),
+        span("85.4", 188.0, 594.0, 20.0, 9.0),
+        span("84.9", 264.0, 594.0, 20.0, 9.0),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].col_count(), 3);
+    assert!(tables[0].row_count() >= 5);
+}
+
+#[test]
+fn double_rule_header_picks_first_rule_and_splits_overpacked_rowspan_group() {
+    let lines = vec![
+        make_horizontal_line(40.0, 420.0, 720.0, 0.8),
+        make_horizontal_line(40.0, 420.0, 700.5, 0.6),
+        make_horizontal_line(40.0, 420.0, 699.0, 0.6),
+        make_horizontal_line(40.0, 280.0, 680.0, 0.6),
+        make_horizontal_line(40.0, 420.0, 620.5, 0.6),
+        make_horizontal_line(40.0, 420.0, 619.0, 0.6),
+        make_horizontal_line(40.0, 420.0, 600.0, 0.8),
+        make_vertical_line(40.0, 600.0, 720.0, 0.8),
+        make_vertical_line(85.0, 620.0, 700.0, 0.8),
+        make_vertical_line(200.0, 620.0, 720.0, 0.8),
+        make_vertical_line(280.0, 620.0, 720.0, 0.8),
+        make_vertical_line(420.0, 600.0, 720.0, 0.8),
+    ];
+    let texts = vec![
+        span("points", 100.0, 706.0, 30.0, 9.0),
+        span("l-vectors", 220.0, 706.0, 40.0, 9.0),
+        span("topological data", 315.0, 706.0, 70.0, 9.0),
+        span("(1", 50.0, 686.0, 10.0, 8.5),
+        span("0", 105.0, 686.0, 6.0, 8.5),
+        span("0)", 165.0, 686.0, 10.0, 8.5),
+        span("-5", 215.0, 686.0, 10.0, 8.5),
+        span("0", 255.0, 686.0, 6.0, 8.5),
+        span("R", 290.0, 686.0, 8.0, 8.5),
+        span("10J14", 330.0, 686.0, 30.0, 8.5),
+        span("(1", 50.0, 666.0, 10.0, 8.5),
+        span("1", 105.0, 666.0, 6.0, 8.5),
+        span("0)", 165.0, 666.0, 10.0, 8.5),
+        span("1", 215.0, 666.0, 6.0, 8.5),
+        span("0", 255.0, 666.0, 6.0, 8.5),
+        span("c2", 290.0, 666.0, 10.0, 8.5),
+        span("(110, 50)", 330.0, 666.0, 40.0, 8.5),
+        span("(1", 50.0, 648.0, 10.0, 8.5),
+        span("0", 105.0, 648.0, 6.0, 8.5),
+        span("1)", 165.0, 648.0, 10.0, 8.5),
+        span("0", 215.0, 648.0, 6.0, 8.5),
+        span("1", 255.0, 648.0, 6.0, 8.5),
+        span("c3", 290.0, 648.0, 10.0, 8.5),
+        span("(-410)", 330.0, 648.0, 28.0, 8.5),
+        span("(1", 50.0, 630.0, 10.0, 8.5),
+        span("-2", 105.0, 630.0, 10.0, 8.5),
+        span("-1)", 165.0, 630.0, 12.0, 8.5),
+        span("1", 215.0, 630.0, 6.0, 8.5),
+        span("-2", 255.0, 630.0, 10.0, 8.5),
+        span("X", 290.0, 630.0, 8.0, 8.5),
+        span("2160", 330.0, 630.0, 24.0, 8.5),
+        span("Delta = 1 - 4z", 120.0, 606.0, 75.0, 8.5),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 1);
+    let table = &tables[0];
+    assert!(table.rows[0].is_header_row);
+    assert!(!table.rows[1].is_header_row);
+    assert_eq!(table.row_count(), 6);
+    assert_eq!(table.col_count(), 7);
+    assert_eq!(table.cell_at(1, 5).unwrap().text(), "R");
+    assert_eq!(table.cell_at(4, 6).unwrap().text(), "2160");
+}
+
+#[test]
+fn shared_cmidrule_splits_side_by_side_header_groups() {
+    let lines = vec![
+        make_horizontal_line(50.0, 410.0, 720.0, 0.8),
+        make_horizontal_line(145.0, 405.0, 700.0, 0.5),
+        make_horizontal_line(50.0, 410.0, 680.0, 0.6),
+        make_horizontal_line(50.0, 410.0, 630.0, 0.8),
+    ];
+    let texts = vec![
+        span("Models", 56.0, 696.0, 36.0, 9.0),
+        span("Mean", 175.0, 706.0, 26.0, 9.0),
+        span("Max", 265.0, 706.0, 20.0, 9.0),
+        span("Last", 355.0, 706.0, 22.0, 9.0),
+        span("RL", 154.0, 686.0, 14.0, 9.0),
+        span("tau", 204.0, 686.0, 16.0, 9.0),
+        span("RL", 244.0, 686.0, 14.0, 9.0),
+        span("tau", 294.0, 686.0, 16.0, 9.0),
+        span("RL", 334.0, 686.0, 14.0, 9.0),
+        span("tau", 384.0, 686.0, 16.0, 9.0),
+        span("LLaMA3.1", 56.0, 662.0, 46.0, 9.0),
+        span("56.1", 152.0, 662.0, 20.0, 9.0),
+        span("3.53", 202.0, 662.0, 20.0, 9.0),
+        span("55.8", 242.0, 662.0, 20.0, 9.0),
+        span("3.52", 292.0, 662.0, 20.0, 9.0),
+        span("54.0", 332.0, 662.0, 20.0, 9.0),
+        span("3.47", 382.0, 662.0, 20.0, 9.0),
+        span("Qwen3", 56.0, 642.0, 34.0, 9.0),
+        span("56.0", 152.0, 642.0, 20.0, 9.0),
+        span("2.77", 202.0, 642.0, 20.0, 9.0),
+        span("55.5", 242.0, 642.0, 20.0, 9.0),
+        span("2.76", 292.0, 642.0, 20.0, 9.0),
+        span("55.4", 332.0, 642.0, 20.0, 9.0),
+        span("2.77", 382.0, 642.0, 20.0, 9.0),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 1);
+    let table = &tables[0];
+    assert_eq!(table.col_count(), 7);
+    assert_eq!(table.cell_at(0, 1).unwrap().col_span, 2);
+    assert_eq!(table.cell_at(0, 3).unwrap().col_span, 2);
+    assert_eq!(table.cell_at(0, 5).unwrap().col_span, 2);
+}
+
+#[test]
+fn two_column_page_same_y_rules_do_not_merge_horizontally() {
+    let lines = vec![
+        make_horizontal_line(45.0, 275.0, 720.0, 0.8),
+        make_horizontal_line(45.0, 275.0, 700.0, 0.5),
+        make_horizontal_line(45.0, 275.0, 650.0, 0.8),
+        make_horizontal_line(315.0, 545.0, 720.0, 0.8),
+        make_horizontal_line(315.0, 545.0, 700.0, 0.5),
+        make_horizontal_line(315.0, 545.0, 650.0, 0.8),
+    ];
+    let texts = vec![
+        span("Left", 52.0, 706.0, 24.0, 9.0),
+        span("Score", 195.0, 706.0, 28.0, 9.0),
+        span("A1", 52.0, 682.0, 16.0, 9.0),
+        span("0.91", 195.0, 682.0, 22.0, 9.0),
+        span("A2", 52.0, 662.0, 16.0, 9.0),
+        span("0.94", 195.0, 662.0, 22.0, 9.0),
+        span("Right", 322.0, 706.0, 28.0, 9.0),
+        span("Loss", 470.0, 706.0, 24.0, 9.0),
+        span("B1", 322.0, 682.0, 16.0, 9.0),
+        span("0.12", 470.0, 682.0, 22.0, 9.0),
+        span("B2", 322.0, 662.0, 16.0, 9.0),
+        span("0.09", 470.0, 662.0, 22.0, 9.0),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 2);
+    assert!(tables.iter().all(|t| t.col_count() == 2 && t.row_count() == 3));
+}
+
+#[test]
+fn open_top_left_corner_grid_recovers_bordered_table() {
+    let lines = vec![
+        make_horizontal_line(140.0, 320.0, 720.0, 0.8),
+        make_horizontal_line(60.0, 320.0, 700.0, 0.8),
+        make_horizontal_line(60.0, 320.0, 680.0, 0.8),
+        make_horizontal_line(60.0, 320.0, 660.0, 0.8),
+        make_vertical_line(60.0, 660.0, 700.0, 0.8),
+        make_vertical_line(140.0, 660.0, 720.0, 0.8),
+        make_vertical_line(230.0, 660.0, 720.0, 0.8),
+        make_vertical_line(320.0, 660.0, 720.0, 0.8),
+    ];
+    let texts = vec![
+        span("Col1", 170.0, 706.0, 24.0, 9.0),
+        span("Col2", 260.0, 706.0, 24.0, 9.0),
+        span("Row1", 80.0, 686.0, 26.0, 9.0),
+        span("1.2", 175.0, 686.0, 16.0, 9.0),
+        span("3.4", 265.0, 686.0, 16.0, 9.0),
+        span("Row2", 80.0, 666.0, 26.0, 9.0),
+        span("5.6", 175.0, 666.0, 16.0, 9.0),
+        span("7.8", 265.0, 666.0, 16.0, 9.0),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].row_count(), 3);
+    assert_eq!(tables[0].col_count(), 3);
+}
+
+#[test]
+fn compact_numeric_gutters_split_while_paren_and_slash_stay_intact() {
+    let lines = vec![
+        make_horizontal_line(40.0, 270.0, 740.0, 0.8),
+        make_horizontal_line(40.0, 270.0, 720.0, 0.5),
+        make_horizontal_line(40.0, 270.0, 650.0, 0.8),
+        make_horizontal_line(310.0, 540.0, 740.0, 0.8),
+        make_horizontal_line(310.0, 540.0, 720.0, 0.5),
+        make_horizontal_line(310.0, 540.0, 650.0, 0.8),
+    ];
+    let texts = vec![
+        span("Obj", 45.0, 726.0, 18.0, 9.5),
+        span("A", 112.0, 726.0, 8.0, 9.5),
+        span("B", 136.0, 726.0, 8.0, 9.5),
+        span("C", 160.0, 726.0, 8.0, 9.5),
+        span("VLD (NLL)", 45.0, 704.0, 56.0, 9.5),
+        span("0.82", 106.0, 704.0, 18.0, 9.5),
+        span("0.70", 129.0, 704.0, 18.0, 9.5),
+        span("0.61", 152.0, 704.0, 18.0, 9.5),
+        span("VLD (MSE)", 45.0, 686.0, 56.0, 9.5),
+        span("0.71", 106.0, 686.0, 18.0, 9.5),
+        span("0.67", 129.0, 686.0, 18.0, 9.5),
+        span("0.61", 152.0, 686.0, 18.0, 9.5),
+        span("VLD (VIP)", 45.0, 668.0, 56.0, 9.5),
+        span("0.73", 106.0, 668.0, 18.0, 9.5),
+        span("0.53", 129.0, 668.0, 18.0, 9.5),
+        span("0.43", 152.0, 668.0, 18.0, 9.5),
+        span("Model", 315.0, 726.0, 30.0, 9.5),
+        span("Mem", 392.0, 726.0, 24.0, 9.5),
+        span("Ratio", 468.0, 726.0, 28.0, 9.5),
+        span("M1", 315.0, 704.0, 14.0, 9.5),
+        span("12", 386.0, 704.0, 11.0, 9.5),
+        span("(100%)", 401.5, 704.0, 30.0, 9.5),
+        span("99.1 /", 460.0, 704.0, 26.0, 9.5),
+        span("97.5", 490.5, 704.0, 18.0, 9.5),
+        span("M2", 315.0, 686.0, 14.0, 9.5),
+        span("8", 386.0, 686.0, 11.0, 9.5),
+        span("(66%)", 401.5, 686.0, 26.0, 9.5),
+        span("85.2 /", 460.0, 686.0, 26.0, 9.5),
+        span("37.8", 490.5, 686.0, 18.0, 9.5),
+        span("M3", 315.0, 668.0, 14.0, 9.5),
+        span("4", 386.0, 668.0, 11.0, 9.5),
+        span("(33%)", 401.5, 668.0, 26.0, 9.5),
+        span("93.6 /", 460.0, 668.0, 26.0, 9.5),
+        span("40.5", 490.5, 668.0, 18.0, 9.5),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 2);
+    let left_t = tables.iter().find(|t| t.bbox.left.0 < 100.0).unwrap();
+    let right_t = tables.iter().find(|t| t.bbox.left.0 > 280.0).unwrap();
+    assert_eq!(left_t.col_count(), 4);
+    assert_eq!(right_t.col_count(), 3);
+}
+
+#[test]
+fn single_hrule_table_and_metric_row_named_image_recover() {
+    let lines = vec![
+        make_horizontal_line(50.0, 260.0, 720.0, 0.8),
+        make_horizontal_line(320.0, 465.0, 745.0, 0.8),
+        make_horizontal_line(320.0, 465.0, 720.0, 0.6),
+        make_horizontal_line(320.0, 465.0, 645.0, 0.8),
+    ];
+    let texts = vec![
+        bold_span("Task", 56.0, 726.0, 24.0, 9.0),
+        bold_span("P", 140.0, 726.0, 10.0, 9.0),
+        bold_span("R", 210.0, 726.0, 10.0, 9.0),
+        span("Alpha", 56.0, 704.0, 26.0, 9.0),
+        span("0.81", 136.0, 704.0, 20.0, 9.0),
+        span("0.79", 206.0, 704.0, 20.0, 9.0),
+        span("Beta", 56.0, 688.0, 22.0, 9.0),
+        span("0.85", 136.0, 688.0, 20.0, 9.0),
+        span("0.83", 206.0, 688.0, 20.0, 9.0),
+        span("Gamma", 56.0, 672.0, 32.0, 9.0),
+        span("0.90", 136.0, 672.0, 20.0, 9.0),
+        span("0.88", 206.0, 672.0, 20.0, 9.0),
+        bold_span("Modality", 326.0, 728.0, 52.0, 12.0),
+        bold_span("AUC-ROC", 392.0, 728.0, 62.0, 12.0),
+        span("Image", 326.0, 700.0, 30.0, 12.0),
+        span("88.658", 408.0, 700.0, 32.0, 12.0),
+        span("Video", 326.0, 678.0, 30.0, 12.0),
+        span("88.388", 408.0, 678.0, 32.0, 12.0),
+        span("Audio", 326.0, 656.0, 30.0, 12.0),
+        span("81.250", 408.0, 656.0, 32.0, 12.0),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 2);
+    let left_t = tables.iter().find(|t| t.bbox.left.0 < 100.0).unwrap();
+    let right_t = tables.iter().find(|t| t.bbox.left.0 > 300.0).unwrap();
+    assert_eq!(left_t.col_count(), 3);
+    assert_eq!(left_t.row_count(), 4);
+    assert_eq!(right_t.col_count(), 2);
+    assert_eq!(right_t.row_count(), 4);
+}
+
+#[test]
+fn two_col_glossary_table_merges_justified_right_column_wraps() {
+    let lines = vec![
+        make_horizontal_line(50.0, 270.0, 740.0, 0.8),
+        make_horizontal_line(50.0, 270.0, 722.0, 0.6),
+        make_horizontal_line(50.0, 270.0, 600.0, 0.8),
+    ];
+    let texts = vec![
+        bold_span("Symbol", 56.0, 728.0, 34.0, 9.5),
+        bold_span("Meaning", 104.0, 728.0, 40.0, 9.5),
+        span("tau_f", 60.0, 708.0, 22.0, 9.5),
+        span("Controls total lifetime of SMBHB", 104.0, 708.0, 158.0, 9.5),
+        span("population, in Gyr.", 104.0, 695.0, 88.0, 9.5),
+        span("nu_in", 60.0, 678.0, 24.0, 9.5),
+        span("Controls hardening rate index.", 104.0, 678.0, 158.0, 9.5),
+        span("psi_0", 60.0, 661.0, 24.0, 9.5),
+        span("Two dimensionless parameters for", 104.0, 661.0, 158.0, 9.5),
+        span("the stellar mass function.", 104.0, 648.0, 110.0, 9.5),
+        span("A4Cast", 56.0, 631.0, 34.0, 9.5),
+        span("Realistic PTA data set based", 104.0, 631.0, 158.0, 9.5),
+        span("on", 104.0, 618.0, 11.0, 9.5),
+        span("45", 132.0, 618.0, 10.0, 9.5),
+        span("pulsars", 158.0, 618.0, 34.0, 9.5),
+        span("from", 206.0, 618.0, 22.0, 9.5),
+        span("using", 240.0, 618.0, 22.0, 9.5),
+        span("NANOGrav 12.5-year data.", 104.0, 605.0, 120.0, 9.5),
+    ];
+    let tables = extract_tables(texts, lines);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].col_count(), 2);
+    assert_eq!(tables[0].row_count(), 5);
 }

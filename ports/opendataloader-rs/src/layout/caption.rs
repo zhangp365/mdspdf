@@ -459,7 +459,14 @@ pub(crate) fn is_figure_caption_text(trimmed: &str) -> bool {
     ) {
         let rest = trimmed[word_end..].trim_start();
         if rest.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
-            return true;
+            let is_bare_decimal_metric = matches!(lower.as_str(), "image" | "chart")
+                && !rest.contains(char::is_whitespace)
+                && rest
+                    .split_once('.')
+                    .is_some_and(|(_, frac)| frac.len() >= 2 && frac.bytes().all(|b| b.is_ascii_digit()));
+            if !is_bare_decimal_metric {
+                return true;
+            }
         }
     }
     false

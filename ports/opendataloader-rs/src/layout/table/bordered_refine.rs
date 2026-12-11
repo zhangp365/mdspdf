@@ -305,7 +305,11 @@ fn cluster_spans_into_subcol_lines(spans: &[StyledSpan], row_idx: usize) -> Vec<
     let mut groups: Vec<Vec<&StyledSpan>> = Vec::new();
     for span in ordered {
         let target = groups.iter().rposition(|g| {
-            let ref_s = g[0];
+            let ref_s = g
+                .iter()
+                .copied()
+                .max_by(|a, b| a.font_size.0.total_cmp(&b.font_size.0))
+                .unwrap_or(g[0]);
             let max_fs = ref_s.font_size.0.max(span.font_size.0).max(1.0);
             let dy = (ref_s.baseline.0 - span.baseline.0).abs();
             if dy <= max_fs * SUBCOL_BASELINE_RATIO {
@@ -351,7 +355,7 @@ fn build_subcol_line(spans: &[&StyledSpan], row_idx: usize) -> SubColLine {
         };
         if let Some(last) = tokens.last_mut() {
             let gap = tok.bbox.left.0 - last.bbox.right.0;
-            let tight_word_gap = (tok.font_size.max(last.font_size) * 0.36).min(3.2);
+            let tight_word_gap = (tok.font_size.max(last.font_size) * 0.36).min(4.2);
             if gap <= tight_word_gap {
                 if gap > tok.font_size * 0.14 && !last.text.ends_with(' ') {
                     last.text.push(' ');
@@ -550,7 +554,9 @@ fn measure_gutter_neighbors(
             both_sides += 1;
             short_pairs += usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
             prose_connectors += usize::from(looks_like_prose_continuation(&lt.text, &rt.text));
-            formula_splits += usize::from(looks_like_formula_or_bracket_split(&lt.text, &rt.text));
+            formula_splits += usize::from(looks_like_formula_or_bracket_split(
+                line, mid, &lt.text, &rt.text,
+            ));
             cjk_pairs += usize::from(contains_cjk(&lt.text) || contains_cjk(&rt.text));
         }
     }
@@ -592,7 +598,12 @@ fn is_subcol_numeric(text: &str) -> bool {
     looks_numeric_or_quantity_cell(text) || is_numeric_value(text)
 }
 
-fn looks_like_formula_or_bracket_split(left: &str, right: &str) -> bool {
+fn looks_like_formula_or_bracket_split(
+    line: &SubColLine,
+    mid: f32,
+    left: &str,
+    right: &str,
+) -> bool {
     let lt = left.trim();
     let rt = right.trim();
     if lt.is_empty() || rt.is_empty() {
@@ -615,10 +626,39 @@ fn looks_like_formula_or_bracket_split(left: &str, right: &str) -> bool {
     let decimal_split = lt.ends_with(['.', '．'])
         && lt.chars().rev().nth(1).is_some_and(|c| c.is_ascii_digit())
         && rt.chars().next().is_some_and(|c| c.is_ascii_digit());
-    if decimal_split {
+    if decimal_split || lt.ends_with([',', ';', '、', '，']) {
         return true;
     }
-    unclosed_bracket_delta(lt) != 0 || unclosed_bracket_delta(rt) != 0
+    let left_delta = unclosed_bracket_delta(lt);
+    let right_delta = unclosed_bracket_delta(rt);
+    if left_delta != 0 || right_delta > 0 {
+        return true;
+    }
+    if right_delta < 0 {
+        let prefix_delta: isize = line
+            .tokens
+            .iter()
+            .filter(|t| t.bbox.right.0 <= mid)
+            .map(|t| unclosed_bracket_delta(&t.text))
+            .sum();
+        return prefix_delta > 0 || !is_subcol_numeric(lt);
+    }
+    is_cm_math_bracket_glyph_split(line, mid, lt)
+}
+
+fn is_cm_math_bracket_glyph_split(line: &SubColLine, mid: f32, lt: &str) -> bool {
+    let opens_cm_bracket = lt == "h" || lt.ends_with(" h");
+    if !opens_cm_bracket {
+        return false;
+    }
+    line.tokens
+        .iter()
+        .rev()
+        .find(|t| t.bbox.left.0 >= mid)
+        .is_some_and(|t| {
+            let txt = t.text.trim();
+            txt == "i" || txt.ends_with(" i")
+        })
 }
 
 fn unclosed_bracket_delta(text: &str) -> isize {
@@ -695,7 +735,12 @@ fn validate_subcol_partition(
     bounds.push(col_right);
     let sub_count = bounds.len() - 1;
     let mut multi_sub_lines = 0usize;
+    let mut distinct_rows: Vec<usize> = Vec::new();
+    let mut multi_rows: Vec<usize> = Vec::new();
     for line in lines {
+        if !distinct_rows.contains(&line.row_idx) {
+            distinct_rows.push(line.row_idx);
+        }
         let mut hit = vec![false; sub_count];
         for tok in &line.tokens {
             let cx = tok.bbox.center().0.0;
@@ -704,6 +749,9 @@ fn validate_subcol_partition(
         }
         if hit.into_iter().filter(|&b| b).count() >= 2 {
             multi_sub_lines += 1;
+            if !multi_rows.contains(&line.row_idx) {
+                multi_rows.push(line.row_idx);
+            }
         }
     }
     let min_multi = if lines.len() >= 4 {
@@ -711,7 +759,13 @@ fn validate_subcol_partition(
     } else {
         2
     };
-    multi_sub_lines >= min_multi && multi_sub_lines * 10 >= lines.len() * 4
+    if multi_sub_lines < min_multi || multi_sub_lines * 10 < lines.len() * 4 {
+        return false;
+    }
+    if distinct_rows.len() >= 4 {
+        return multi_rows.len() >= 3 && multi_rows.len() * 10 >= distinct_rows.len() * 4;
+    }
+    true
 }
 
 fn locate_subcol_index(x: f32, bounds: &[f32]) -> usize {

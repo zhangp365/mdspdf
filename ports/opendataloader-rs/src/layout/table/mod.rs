@@ -418,6 +418,19 @@ fn build_table_collection(
             push_detected_grid(&mut collection, grid);
         }
     }
+    collect_ruled_and_shaded_tables(filtered, used_lines, &mut collection);
+    collect_borderless_tables(filtered, config, &mut collection);
+    for grid in one_cell_grids {
+        push_detected_grid(&mut collection, grid);
+    }
+    collection
+}
+
+fn collect_ruled_and_shaded_tables(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    collection: &mut TableBordersCollection,
+) {
     let ruled = cluster::detect_horizontal_rule_tables_with_rects(
         filtered.page,
         filtered.page_box,
@@ -425,32 +438,37 @@ fn build_table_collection(
         &filtered.lines,
         &filtered.rects,
         used_lines,
-        &collection,
+        collection,
     );
-    push_cluster_tables(&mut collection, ruled, false);
+    push_cluster_tables(collection, ruled, false);
     let shaded_headers = cluster::detect_shaded_header_tables(
         filtered.page,
         &filtered.spans,
         &filtered.lines,
         &filtered.rects,
         used_lines,
-        &collection,
+        collection,
     );
-    push_cluster_tables(&mut collection, shaded_headers, false);
+    push_cluster_tables(collection, shaded_headers, false);
     let crossed = cluster::detect_crossed_single_hrule_tables(
         filtered.page,
         &filtered.spans,
         &filtered.lines,
         &filtered.rects,
         used_lines,
-        &collection,
+        collection,
     );
-    push_cluster_tables(&mut collection, crossed, true);
-    collect_borderless_tables(filtered, config, &mut collection);
-    for grid in one_cell_grids {
-        push_detected_grid(&mut collection, grid);
-    }
-    collection
+    push_cluster_tables(collection, crossed, true);
+    let single_hrule = cluster::detect_single_hrule_tables(
+        filtered.page,
+        filtered.page_box,
+        &filtered.spans,
+        &filtered.lines,
+        &filtered.rects,
+        used_lines,
+        collection,
+    );
+    push_cluster_tables(collection, single_hrule, false);
 }
 
 fn collect_borderless_tables(

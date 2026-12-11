@@ -198,7 +198,7 @@ pub fn detect_page_grids_with_spans(
     let merged_v = merge_collinear_segments(raw_v);
     let (h_lines, double_rules) = collapse_double_rules(merged_h, true);
     let (v_lines, _) = collapse_double_rules(merged_v, false);
-    let components = build_connected_components(h_lines, v_lines);
+    let components = build_connected_components(h_lines, v_lines, spans);
 
     let mut grids = Vec::new();
     for component in components {
@@ -224,7 +224,60 @@ fn recover_open_grid(
     double_rules: &[DoubleRuleHint],
     spans: &[StyledSpan],
 ) -> Option<DetectedGrid> {
-    if spans.is_empty() || comp.v_lines.len() < 2 {
+    let (top, bottom, dividers) = extract_open_grid_axes(comp, spans)?;
+    let text: Vec<&StyledSpan> = spans
+        .iter()
+        .filter(|s| {
+            !s.is_empty()
+                && !s.is_whitespace_only()
+                && s.bbox.left.0 >= comp.bbox.left.0 - 1.0
+                && s.bbox.right.0 <= comp.bbox.right.0 + 1.0
+                && s.bbox.center().1.0 >= comp.bbox.bottom.0
+                && s.bbox.top.0 <= top + s.font_size.0 * 2.5
+        })
+        .collect();
+    let above: Vec<&&StyledSpan> = text.iter().filter(|s| s.bbox.bottom.0 > top).collect();
+    let below: Vec<&&StyledSpan> = text.iter().filter(|s| s.bbox.top.0 < bottom).collect();
+    if dividers.len() == 1
+        && above
+            .iter()
+            .any(|s| s.text.trim().ends_with(['.', '?', '!', '。']))
+    {
+        return None;
+    }
+    let above_cols = count_open_grid_occupied_cols(&above, &dividers);
+    let below_cols = count_open_grid_occupied_cols(&below, &dividers);
+    let min_above = if dividers.len() == 1 { 1 } else { 2 };
+    if above_cols < min_above || below_cols < 2 {
+        return None;
+    }
+    let top_y = above.iter().map(|s| s.bbox.top.0).fold(top, f32::max) + 2.0;
+    let bottom_y = below.iter().map(|s| s.bbox.bottom.0).fold(bottom, f32::min) - 2.0;
+    let recovered = build_recovered_open_component(
+        comp,
+        &dividers,
+        &above,
+        top,
+        top_y,
+        bottom_y,
+        dividers.len() == 1 && above_cols == 1,
+    );
+    let mut grid = build_detected_grid(page, page_box, &recovered, double_rules)?;
+    if !grid
+        .double_rule_ys
+        .iter()
+        .any(|&y| (y - top).abs() <= INTERSECTION_EPS)
+    {
+        grid.double_rule_ys.push(top);
+    }
+    Some(grid)
+}
+
+fn extract_open_grid_axes<'a>(
+    comp: &'a GridComponent,
+    spans: &[StyledSpan],
+) -> Option<(f32, f32, Vec<&'a AxisSegment>)> {
+    if spans.is_empty() || comp.v_lines.is_empty() {
         return None;
     }
     let full_rules: Vec<_> = comp
@@ -253,50 +306,60 @@ fn recover_open_grid(
                 && v.lo < bottom - 8.0
         })
         .collect();
-    if dividers.len() < 2 {
+    if dividers.is_empty() || (dividers.len() < 2 && full_rules.len() < 3) {
         return None;
     }
-    let text: Vec<_> = spans
-        .iter()
-        .filter(|s| {
-            !s.is_empty()
-                && !s.is_whitespace_only()
-                && s.bbox.left.0 >= comp.bbox.left.0 - 1.0
-                && s.bbox.right.0 <= comp.bbox.right.0 + 1.0
-                && s.bbox.center().1.0 >= comp.bbox.bottom.0
-                && s.bbox.top.0 <= top + s.font_size.0 * 2.5
-        })
-        .collect();
-    let above: Vec<_> = text.iter().filter(|s| s.bbox.bottom.0 > top).collect();
-    let below: Vec<_> = text.iter().filter(|s| s.bbox.top.0 < bottom).collect();
-    // Recover only a labelled header plus a populated open last row. The
-    // intersecting dividers provide independent evidence against prose columns.
-    let occupied = |items: &[&&StyledSpan]| {
-        let mut cols = vec![false; dividers.len() + 1];
-        for s in items {
-            let col = dividers
-                .iter()
-                .filter(|v| s.bbox.center().0.0 > v.axis)
-                .count();
-            cols[col] = true;
+    if dividers.len() == 1 {
+        let w = comp.bbox.width().0.max(1.0);
+        let rel_x = (dividers[0].axis - comp.bbox.left.0) / w;
+        if !(0.20..=0.80).contains(&rel_x) {
+            return None;
         }
-        cols.into_iter().filter(|&b| b).count()
-    };
-    if occupied(&above) < 2 || occupied(&below) < 2 {
-        return None;
     }
-    let top_y = above.iter().map(|s| s.bbox.top.0).fold(top, f32::max) + 2.0;
-    let bottom_y = below.iter().map(|s| s.bbox.bottom.0).fold(bottom, f32::min) - 2.0;
+    Some((top, bottom, dividers))
+}
+
+fn count_open_grid_occupied_cols(items: &[&&StyledSpan], dividers: &[&AxisSegment]) -> usize {
+    let mut cols = vec![false; dividers.len() + 1];
+    for s in items {
+        let col = dividers
+            .iter()
+            .filter(|v| s.bbox.center().0.0 > v.axis)
+            .count();
+        cols[col] = true;
+    }
+    cols.into_iter().filter(|&b| b).count()
+}
+
+fn build_recovered_open_component(
+    comp: &GridComponent,
+    dividers: &[&AxisSegment],
+    above: &[&&StyledSpan],
+    top: f32,
+    top_y: f32,
+    bottom_y: f32,
+    single_div_header_merged: bool,
+) -> GridComponent {
     let left = comp.bbox.left.0;
     let right = comp.bbox.right.0;
     let mut recovered = GridComponent {
         h_lines: comp.h_lines.clone(),
         v_lines: dividers
             .iter()
-            .map(|v| AxisSegment {
-                lo: bottom_y,
-                hi: top_y,
-                ..(*v).clone()
+            .map(|v| {
+                let above_crosses = above
+                    .iter()
+                    .any(|s| s.bbox.left.0 < v.axis - 0.5 && s.bbox.right.0 > v.axis + 0.5);
+                let hi = if v.hi <= top + 1.5 && (above_crosses || single_div_header_merged) {
+                    top
+                } else {
+                    top_y
+                };
+                AxisSegment {
+                    lo: bottom_y,
+                    hi,
+                    ..(*v).clone()
+                }
             })
             .collect(),
         vertices: Vec::new(),
@@ -327,17 +390,7 @@ fn recover_open_grid(
     for s in recovered.h_lines.iter().chain(&recovered.v_lines) {
         recovered.vertices.extend_from_slice(&s.endpoints());
     }
-    let mut grid = build_detected_grid(page, page_box, &recovered, double_rules)?;
-    // The labels recovered above the first full rule form the schema row even
-    // when they use the same regular font as the descriptive body cells.
-    if !grid
-        .double_rule_ys
-        .iter()
-        .any(|&y| (y - top).abs() <= INTERSECTION_EPS)
-    {
-        grid.double_rule_ys.push(top);
-    }
-    Some(grid)
+    recovered
 }
 
 fn collect_axis_segments(
@@ -521,6 +574,7 @@ fn is_parallel_double_rule(a: &AxisSegment, b: &AxisSegment) -> bool {
 fn build_connected_components(
     h_lines: Vec<AxisSegment>,
     v_lines: Vec<AxisSegment>,
+    spans: &[StyledSpan],
 ) -> Vec<GridComponent> {
     let h_count = h_lines.len();
     let total = h_count + v_lines.len();
@@ -552,11 +606,159 @@ fn build_connected_components(
             comp.vertices.push(vertex);
         }
     }
-    groups
+    let mut components: Vec<GridComponent> = groups
         .into_iter()
         .flatten()
         .filter(is_valid_component)
-        .collect()
+        .collect();
+    merge_vertically_aligned_open_components(&mut components, spans);
+    components
+}
+
+fn merge_vertically_aligned_open_components(
+    components: &mut Vec<GridComponent>,
+    spans: &[StyledSpan],
+) {
+    if components.len() < 2 {
+        return;
+    }
+    components.sort_by(|a, b| {
+        b.bbox
+            .top
+            .0
+            .total_cmp(&a.bbox.top.0)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+    });
+    let mut merged: Vec<GridComponent> = Vec::with_capacity(components.len());
+    for comp in std::mem::take(components) {
+        if let Some(prev) = merged
+            .iter_mut()
+            .rev()
+            .find(|upper| can_merge_banner_separated_components(upper, &comp, spans))
+        {
+            prev.h_lines.extend(comp.h_lines);
+            prev.v_lines.extend(comp.v_lines);
+            prev.vertices.extend(comp.vertices);
+            prev.bbox = prev.bbox.union(comp.bbox);
+        } else {
+            merged.push(comp);
+        }
+    }
+    *components = merged;
+}
+
+fn can_merge_banner_separated_components(
+    upper: &GridComponent,
+    lower: &GridComponent,
+    spans: &[StyledSpan],
+) -> bool {
+    if (upper.bbox.left.0 - lower.bbox.left.0).abs() > 3.0
+        || (upper.bbox.right.0 - lower.bbox.right.0).abs() > 3.0
+    {
+        return false;
+    }
+    let gap = upper.bbox.bottom.0 - lower.bbox.top.0;
+    if !(-2.0..=28.0).contains(&gap)
+        || has_outer_vertical_walls(upper)
+        || has_outer_vertical_walls(lower)
+    {
+        return false;
+    }
+    let width = upper.bbox.width().0.max(lower.bbox.width().0);
+    let upper_has_bot = upper
+        .h_lines
+        .iter()
+        .any(|h| (h.axis - upper.bbox.bottom.0).abs() <= 2.0 && h.len() >= width * 0.9);
+    let lower_has_top = lower
+        .h_lines
+        .iter()
+        .any(|h| (h.axis - lower.bbox.top.0).abs() <= 2.0 && h.len() >= width * 0.9);
+    if !upper_has_bot || !lower_has_top {
+        return false;
+    }
+    let upper_xs = interior_vertical_xs(upper);
+    let lower_xs = interior_vertical_xs(lower);
+    if upper_xs.is_empty() || lower_xs.is_empty() {
+        return false;
+    }
+    let (shorter, longer) = if upper_xs.len() <= lower_xs.len() {
+        (&upper_xs, &lower_xs)
+    } else {
+        (&lower_xs, &upper_xs)
+    };
+    let xs_aligned = shorter
+        .iter()
+        .all(|&x| longer.iter().any(|&ox| (x - ox).abs() <= 1.5));
+    xs_aligned && !gap_has_standalone_table_heading(upper, lower, spans)
+}
+
+fn has_outer_vertical_walls(comp: &GridComponent) -> bool {
+    let h = comp.bbox.height().0.max(1.0);
+    let left_h: f32 = comp
+        .v_lines
+        .iter()
+        .filter(|v| (v.axis - comp.bbox.left.0).abs() <= 2.0)
+        .map(AxisSegment::len)
+        .sum();
+    let right_h: f32 = comp
+        .v_lines
+        .iter()
+        .filter(|v| (v.axis - comp.bbox.right.0).abs() <= 2.0)
+        .map(AxisSegment::len)
+        .sum();
+    left_h >= h * 0.5 || right_h >= h * 0.5
+}
+
+fn gap_has_standalone_table_heading(
+    upper: &GridComponent,
+    lower: &GridComponent,
+    spans: &[StyledSpan],
+) -> bool {
+    if spans.is_empty() {
+        return false;
+    }
+    let left = upper.bbox.left.0.min(lower.bbox.left.0) - 4.0;
+    let right = upper.bbox.right.0.max(lower.bbox.right.0) + 4.0;
+    let mut mid_spans: Vec<&StyledSpan> = spans
+        .iter()
+        .filter(|s| {
+            let (cx, cy) = s.bbox.center();
+            cx.0 >= left
+                && cx.0 <= right
+                && cy.0 <= upper.bbox.bottom.0 + 1.0
+                && cy.0 >= lower.bbox.top.0 - 1.0
+        })
+        .collect();
+    mid_spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    let mid_text: String = mid_spans
+        .iter()
+        .map(|s| s.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = mid_text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let cn_section = trimmed.starts_with([
+        '一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
+    ]) && trimmed
+        .chars()
+        .nth(1)
+        .is_some_and(|c| matches!(c, '、' | '.' | '．'));
+    cn_section || crate::layout::caption::is_caption_or_note_text(trimmed)
+}
+
+fn interior_vertical_xs(comp: &GridComponent) -> Vec<f32> {
+    let mut xs: Vec<f32> = comp
+        .v_lines
+        .iter()
+        .filter(|v| v.axis > comp.bbox.left.0 + 2.0 && v.axis < comp.bbox.right.0 - 2.0)
+        .map(|v| v.axis)
+        .collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() <= 1.5);
+    xs
 }
 
 fn intersect_hv(h: &AxisSegment, v: &AxisSegment) -> Option<GridVertex> {
@@ -1129,11 +1331,27 @@ fn check_outer_borders(walls: &GridWalls, final_rows: usize, final_cols: usize) 
     else {
         return false;
     };
-    let all_corners_supported = (walls.has_top_outer[0] || walls.has_left_outer[0])
-        && (walls.has_top_outer[last_c] || walls.has_right_outer[0])
-        && (walls.has_bottom_outer[0] || walls.has_left_outer[last_r])
-        && (walls.has_bottom_outer[last_c] || walls.has_right_outer[last_r]);
-    if !all_corners_supported {
+    let tl = walls.has_top_outer[0] || walls.has_left_outer[0];
+    let tr = walls.has_top_outer[last_c] || walls.has_right_outer[0];
+    let bl = walls.has_bottom_outer[0] || walls.has_left_outer[last_r];
+    let br = walls.has_bottom_outer[last_c] || walls.has_right_outer[last_r];
+    let suffix_closed = |flags: &[bool]| -> bool {
+        let Some(first_true) = flags.iter().position(|&b| b) else {
+            return false;
+        };
+        first_true > 0 && flags[first_true..].iter().all(|&b| b)
+    };
+    let open_top_left_corner = !tl
+        && tr
+        && bl
+        && br
+        && final_rows >= 2
+        && final_cols >= 2
+        && walls.has_bottom_outer.iter().all(|&b| b)
+        && walls.has_right_outer.iter().all(|&b| b)
+        && suffix_closed(&walls.has_top_outer)
+        && suffix_closed(&walls.has_left_outer);
+    if !(open_top_left_corner || tl && tr && bl && br) {
         return false;
     }
     if final_rows > 1 && final_cols > 1 {

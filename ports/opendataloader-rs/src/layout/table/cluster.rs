@@ -12,6 +12,7 @@ mod compact;
 mod multirow;
 mod shaded_header;
 mod single_column;
+mod single_hrule;
 mod text_grid;
 mod vertical_rules;
 
@@ -46,6 +47,19 @@ pub fn detect_crossed_single_hrule_tables(
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
     vertical_rules::detect_crossed_single_hrule_tables(page, spans, lines, rects, used, existing)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn detect_single_hrule_tables(
+    page: PageIndex,
+    page_box: BBox,
+    spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    used_lines: &[bool],
+    existing: &TableBordersCollection,
+) -> Vec<DetectedClusterTable> {
+    single_hrule::detect(page, page_box, spans, lines, rects, used_lines, existing)
 }
 
 pub fn detect_compact_schema_tables(
@@ -560,23 +574,23 @@ fn merge_collinear_and_double_rules(mut rules: Vec<HorizontalRule>) -> Vec<Horiz
     rules.sort_by(|a, b| b.y.total_cmp(&a.y).then_with(|| a.left.total_cmp(&b.left)));
     let mut merged: Vec<HorizontalRule> = Vec::new();
     for rule in rules {
-        if let Some(last) = merged.last_mut()
-            && (last.y - rule.y).abs() <= 1.2
-            && rule.left <= last.right + 4.0
-        {
-            last.left = last.left.min(rule.left);
-            last.right = last.right.max(rule.right);
-            last.line_indices.extend(rule.line_indices);
+        if let Some(target) = merged.iter_mut().rev().find(|prev| {
+            (prev.y - rule.y).abs() <= 1.2
+                && rule.left <= prev.right + 4.0
+                && prev.left <= rule.right + 4.0
+        }) {
+            target.left = target.left.min(rule.left);
+            target.right = target.right.max(rule.right);
+            target.line_indices.extend(rule.line_indices);
             continue;
         }
         merged.push(rule);
     }
     let mut collapsed: Vec<HorizontalRule> = Vec::with_capacity(merged.len());
     for rule in merged {
-        if let Some(prev) = collapsed.last_mut()
-            && (prev.y - rule.y).abs() <= DOUBLE_RULE_GAP
-            && rules_horizontally_aligned(prev, &rule)
-        {
+        if let Some(prev) = collapsed.iter_mut().rev().find(|prev| {
+            (prev.y - rule.y).abs() <= DOUBLE_RULE_GAP && rules_horizontally_aligned(prev, &rule)
+        }) {
             prev.y = 0.5 * (prev.y + rule.y);
             prev.left = prev.left.min(rule.left);
             prev.right = prev.right.max(rule.right);
@@ -620,7 +634,95 @@ fn group_aligned_full_rules(rules: &[HorizontalRule]) -> Vec<Vec<HorizontalRule>
         group.sort_by(|a, b| b.y.total_cmp(&a.y));
     }
     groups.retain(|g| g.len() >= 2);
+    insert_collinear_cmidrule_dividers(&mut groups, rules);
     groups
+}
+
+fn insert_collinear_cmidrule_dividers(
+    groups: &mut [Vec<HorizontalRule>],
+    all_rules: &[HorizontalRule],
+) {
+    for group in groups.iter_mut() {
+        let (Some(top), Some(bot)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let (top_y, bot_y) = (top.y, bot.y);
+        let g_left = group.iter().map(|r| r.left).fold(f32::INFINITY, f32::min);
+        let g_right = group
+            .iter()
+            .map(|r| r.right)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut subs: Vec<&HorizontalRule> = all_rules
+            .iter()
+            .filter(|r| {
+                r.y < top_y - 1.5
+                    && r.y > bot_y + 1.5
+                    && r.left >= g_left - 4.0
+                    && r.right <= g_right + 4.0
+                    && !group.iter().any(|g| (g.y - r.y).abs() <= 1.5)
+            })
+            .collect();
+        if subs.len() < 2 {
+            continue;
+        }
+        subs.sort_by(|a, b| b.y.total_cmp(&a.y).then_with(|| a.left.total_cmp(&b.left)));
+        let mut y_clusters: Vec<Vec<&HorizontalRule>> = Vec::new();
+        for s in subs {
+            if let Some(last) = y_clusters.last_mut()
+                && (last[0].y - s.y).abs() <= 1.2
+            {
+                last.push(s);
+            } else {
+                y_clusters.push(vec![s]);
+            }
+        }
+        let mut added = false;
+        for cluster in y_clusters {
+            if let Some(merged) = try_merge_cmidrule_cluster(cluster, g_left, g_right) {
+                group.push(merged);
+                added = true;
+            }
+        }
+        if added {
+            group.sort_by(|a, b| b.y.total_cmp(&a.y));
+        }
+    }
+}
+
+fn try_merge_cmidrule_cluster(
+    mut cluster: Vec<&HorizontalRule>,
+    g_left: f32,
+    g_right: f32,
+) -> Option<HorizontalRule> {
+    if cluster.len() < 2 {
+        return None;
+    }
+    cluster.sort_by(|a, b| a.left.total_cmp(&b.left));
+    if cluster[0].left > g_left + 4.0 {
+        return None;
+    }
+    let mut running_right = cluster[0].right;
+    for seg in cluster.iter().skip(1) {
+        if seg.left - running_right > 7.0 {
+            return None;
+        }
+        running_right = running_right.max(seg.right);
+    }
+    if running_right < g_right - 4.0 {
+        return None;
+    }
+    let avg_y = cluster.iter().map(|r| r.y).sum::<f32>() / cluster.len() as f32;
+    let line_indices = cluster
+        .iter()
+        .flat_map(|r| r.line_indices.iter().copied())
+        .collect();
+    Some(HorizontalRule {
+        y: avg_y,
+        left: cluster[0].left,
+        right: running_right,
+        is_double: false,
+        line_indices,
+    })
 }
 
 fn partition_rule_group(
@@ -676,8 +778,8 @@ fn should_split_between_rules(
     }
     let refined = resegment_block_by_aligned_gutters(&raw_bands);
     let bands = refined.as_deref().unwrap_or(&raw_bands);
-    if has_caption_or_wide_single_run(bands, rule_w)
-        || is_single_non_banner_prose(bands, upper, rule_w)
+    if has_caption_or_wide_single_run(bands, upper, lower, rule_w)
+        || is_single_non_banner_prose(bands, upper, lower, rule_w)
         || is_sparse_non_header_block(bands, gap_y, rule_w)
     {
         return true;
@@ -691,22 +793,96 @@ fn should_split_between_rules(
     has_excessive_vertical_gap(bands, MAX_BODY_ROW_GAP_RATIO, MAX_BODY_ROW_GAP_PT)
 }
 
-fn has_caption_or_wide_single_run(bands: &[RowBand], rule_w: f32) -> bool {
+fn has_caption_or_wide_single_run(
+    bands: &[RowBand],
+    upper: &HorizontalRule,
+    lower: &HorizontalRule,
+    rule_w: f32,
+) -> bool {
     bands.iter().any(|band| {
         let text = band.text();
-        caption::is_caption_or_note_text(text.trim())
+        let caption_like_layout = band.runs.len() == 1
+            || band_max_raw_token_gap(band) <= (band.font_size * 1.6).max(14.0);
+        (caption_like_layout && caption::is_caption_or_note_text(text.trim()))
             || (band.runs.len() == 1
                 && band.runs[0].bbox.width().0 > rule_w * 0.72
                 && !band.runs[0].is_bold
-                && !(bands.len() == 1 && single_band_looks_like_compact_header(band, rule_w)))
+                && !(bands.len() == 1
+                    && (single_band_looks_like_compact_header(band, rule_w)
+                        || is_tight_table_section_banner(band, upper, lower, rule_w))))
     })
 }
 
-fn is_single_non_banner_prose(bands: &[RowBand], upper: &HorizontalRule, rule_w: f32) -> bool {
+fn is_single_non_banner_prose(
+    bands: &[RowBand],
+    upper: &HorizontalRule,
+    lower: &HorizontalRule,
+    rule_w: f32,
+) -> bool {
     bands.len() == 1
         && bands[0].runs.len() == 1
         && is_left_aligned_non_banner(&bands[0].runs[0], upper.left, upper.right)
         && !single_band_looks_like_compact_header(&bands[0], rule_w)
+        && !is_tight_table_section_banner(&bands[0], upper, lower, rule_w)
+}
+
+fn is_tight_table_section_banner(
+    band: &RowBand,
+    upper: &HorizontalRule,
+    lower: &HorizontalRule,
+    rule_w: f32,
+) -> bool {
+    let fs = band.font_size.max(6.0);
+    let top_pad = (upper.y - band.top_y).max(0.0);
+    let bot_pad = (band.bottom_y - lower.y).max(0.0);
+    let gap_y = (upper.y - lower.y).max(0.0);
+    if top_pad > (fs * 1.45).max(13.0)
+        || bot_pad > (fs * 1.45).max(13.0)
+        || gap_y > (fs * 3.4).max(34.0)
+    {
+        return false;
+    }
+    let text = band.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || caption::is_caption_or_note_text(trimmed)
+        || trimmed.ends_with(['.', '?', '!', '。', ';'])
+        || count_sentence_boundaries(trimmed) > 0
+        || looks_like_numbered_section_heading(trimmed)
+    {
+        return false;
+    }
+    let words = trimmed.split_whitespace().count();
+    let width_ok = band.runs[0].bbox.width().0 <= rule_w * 0.72
+        || band.runs[0].is_bold
+        || band.runs[0].is_italic;
+    (1..=8).contains(&words) && width_ok
+}
+
+fn looks_like_numbered_section_heading(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("section ")
+        || lower.starts_with("appendix ")
+        || lower.starts_with("chapter ")
+    {
+        return true;
+    }
+    let cn_section = text.starts_with(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'])
+        && text
+            .chars()
+            .nth(1)
+            .is_some_and(|c| matches!(c, '、' | '.' | '．'));
+    if cn_section {
+        return true;
+    }
+    let Some(first) = text.split_whitespace().next() else {
+        return false;
+    };
+    let stripped = first.trim_end_matches('.');
+    !stripped.is_empty()
+        && stripped.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && first.contains('.')
+        && text.split_whitespace().count() >= 2
 }
 
 fn is_sparse_non_header_block(bands: &[RowBand], gap_y: f32, rule_w: f32) -> bool {
@@ -740,6 +916,9 @@ fn looks_like_inter_table_prose(
     rule_w: f32,
 ) -> bool {
     if bands.is_empty() {
+        return false;
+    }
+    if bands_have_clear_two_col_table_gutter(bands, upper.left.min(lower.left), rule_w) {
         return false;
     }
     if bands.iter().any(|b| band_has_hard_prose_line(b, rule_w))
@@ -780,6 +959,103 @@ fn looks_like_inter_table_prose(
         }
     }
     (sentence_breaks >= 2 && wide_non_bold >= 1) || sentence_ending_lines >= 2
+}
+
+fn bands_have_clear_two_col_table_gutter(
+    bands: &[RowBand],
+    rule_left: f32,
+    rule_w: f32,
+) -> bool {
+    if bands.len() < 4 || rule_w < 80.0 {
+        return false;
+    }
+    let mut intervals: Vec<(f32, f32)> = bands
+        .iter()
+        .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
+        .collect();
+    if intervals.len() < 6 {
+        return false;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (left, right) in intervals {
+        if let Some(last) = merged.last_mut()
+            && left <= last.1
+        {
+            last.1 = last.1.max(right);
+        } else {
+            merged.push((left, right));
+        }
+    }
+    let mut sizes: Vec<f32> = bands.iter().map(|b| b.font_size.max(4.0)).collect();
+    sizes.sort_by(f32::total_cmp);
+    let min_gap = (sizes[sizes.len() / 2] * 0.75).max(7.5);
+    for pair in merged.windows(2) {
+        let gap_l = pair[0].1;
+        let gap_r = pair[1].0;
+        let mid = 0.5 * (gap_l + gap_r);
+        if gap_r - gap_l < min_gap
+            || mid < rule_left + 14.0
+            || mid > rule_left + rule_w * 0.52
+        {
+            continue;
+        }
+        if is_valid_two_col_glossary_gutter(bands, mid, rule_w) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_valid_two_col_glossary_gutter(bands: &[RowBand], mid: f32, rule_w: f32) -> bool {
+    let mut both_sides = 0usize;
+    let mut right_lefts: Vec<f32> = Vec::new();
+    let mut left_chars_total = 0usize;
+    let mut left_count = 0usize;
+    for band in bands {
+        let l_tokens: Vec<&TokenRun> = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.right.0 <= mid)
+            .collect();
+        let r_min = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.left.0 >= mid)
+            .map(|t| t.bbox.left.0)
+            .fold(f32::INFINITY, f32::min);
+        if r_min.is_finite() {
+            right_lefts.push(r_min);
+        }
+        if !l_tokens.is_empty() {
+            let l_min = l_tokens
+                .iter()
+                .map(|t| t.bbox.left.0)
+                .fold(f32::INFINITY, f32::min);
+            let l_max = l_tokens
+                .iter()
+                .map(|t| t.bbox.right.0)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if l_max - l_min > rule_w * 0.40 {
+                return false;
+            }
+            let chars: usize = l_tokens
+                .iter()
+                .map(|t| t.text.chars().filter(|&c| !is_pdf_whitespace(c)).count())
+                .sum();
+            left_chars_total += chars;
+            left_count += 1;
+            if r_min.is_finite() {
+                both_sides += 1;
+            }
+        }
+    }
+    both_sides >= 3
+        && right_lefts.len() >= 4
+        && right_lefts.len() * 10 >= bands.len() * 8
+        && best_alignment_ratio(&right_lefts, 3.0) >= 0.85
+        && left_count > 0
+        && (left_chars_total as f32 / left_count as f32) <= 18.0
 }
 
 fn band_has_hard_prose_line(band: &RowBand, rule_w: f32) -> bool {
@@ -987,10 +1263,17 @@ fn build_ruled_table_from_segment(
     let SegmentInitialBands {
         bands,
         table_bounds,
-        header_divider_y,
+        mut header_divider_y,
         effective_segment,
     } = collect_segment_initial_bands(segment, spans)?;
-    let raw_header_rows = count_header_bands(&bands, header_divider_y);
+    let mut raw_header_rows = count_header_bands(&bands, header_divider_y);
+    if raw_header_rows >= 2
+        && raw_header_rows + 1 == bands.len()
+        && bands.last().is_some_and(|b| b.runs.len() == 1)
+    {
+        header_divider_y = None;
+        raw_header_rows = 1;
+    }
     let body_start = raw_header_rows.min(bands.len() - 1);
     let initial_cols = extract_column_intervals(&bands[body_start..], &bands);
     let bands = refine_ruled_segment_bands(bands, body_start, &initial_cols);
@@ -1047,6 +1330,9 @@ fn extract_ruled_columns(
         (&bands[..0], bands)
     };
     let mut cols = extract_column_intervals(raw_body, bands);
+    if cols.len() < 2 && raw_header.len() >= 2 {
+        cols = extract_column_intervals(bands, bands);
+    }
     if cols.len() < 2 {
         insert_missing_header_cols(&mut cols, raw_header, sub_rules);
     }
@@ -1072,6 +1358,9 @@ fn collect_segment_initial_bands(
     let inside_spans =
         collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, top_rule.y);
     let mut bands = build_row_bands(&inside_spans);
+    if bands.is_empty() {
+        return None;
+    }
     let mut top_y = top_rule.y;
     let mut bot_y = bot_rule.y;
     let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
@@ -1269,19 +1558,43 @@ fn find_header_band_above_rule(
 }
 
 fn is_smaller_footnote_band(band: &RowBand, above_bands: &[RowBand]) -> bool {
-    if band.font_size <= 0.0 {
-        return false;
+    median_band_font_size(above_bands).is_some_and(|med| band.font_size > 0.0 && band.font_size < med * 0.82)
+}
+
+fn is_trailing_prose_or_larger_font(
+    first: &RowBand,
+    above_bands: &[RowBand],
+    rule_w: f32,
+) -> bool {
+    if median_band_font_size(above_bands)
+        .is_some_and(|med| first.font_size > med * 1.18)
+    {
+        return true;
     }
-    let mut above_sizes: Vec<f32> = above_bands
+    let text = first.text();
+    let trimmed = text.trim();
+    let ends_hyphen = trimmed.ends_with('-')
+        && trimmed
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(char::is_alphabetic);
+    ends_hyphen
+        || count_sentence_boundaries(trimmed) > 0
+        || band_has_hard_prose_line(first, rule_w)
+}
+
+fn median_band_font_size(bands: &[RowBand]) -> Option<f32> {
+    let mut sizes: Vec<f32> = bands
         .iter()
         .map(|b| b.font_size)
         .filter(|&f| f > 0.0)
         .collect();
-    if above_sizes.is_empty() {
-        return false;
+    if sizes.is_empty() {
+        return None;
     }
-    above_sizes.sort_by(f32::total_cmp);
-    band.font_size < above_sizes[above_sizes.len() / 2] * 0.82
+    sizes.sort_by(f32::total_cmp);
+    Some(sizes[sizes.len() / 2])
 }
 
 fn find_trailing_row_below_rule(
@@ -1310,6 +1623,7 @@ fn find_trailing_row_below_rule(
     let first = bands.first()?;
     if caption::is_caption_or_note_text(first.text().trim())
         || is_smaller_footnote_band(first, above_bands)
+        || is_trailing_prose_or_larger_font(first, above_bands, right - left)
     {
         return None;
     }
@@ -1570,22 +1884,29 @@ fn merge_wrapped_body_bands(
     let sparse_two_col_cont = cols.len() == 2
         && bands[header_rows..]
             .iter()
-            .filter(|b| b.runs.len() == 1 && b.runs[0].bbox.left.0 > cols[0].right + 4.0)
+            .filter(|b| {
+                !b.runs.is_empty()
+                    && b.runs.iter().all(|r| r.bbox.left.0 > cols[0].right + 4.0)
+            })
             .count()
             >= 3;
 
     let mut out: Vec<RowBand> = Vec::with_capacity(bands.len());
     let mut prev_last_baseline: Option<f32> = None;
     for (idx, band) in bands.into_iter().enumerate() {
+        let only_right_col = cols.len() == 2
+            && !band.runs.is_empty()
+            && band.runs.iter().all(|r| r.bbox.left.0 > cols[0].right + 4.0);
         if idx > header_rows
-            && band.runs.len() == 1
+            && (band.runs.len() == 1 || (sparse_two_col_cont && only_right_col))
             && let Some(prev) = out.last_mut()
             && prev.runs.len() >= 2
         {
             let ref_base = prev_last_baseline.unwrap_or(prev.baseline);
             let gap = (ref_base - band.baseline).max(0.0);
-            let tight_wrap = median_gap > 0.0 && gap < median_gap * 0.85;
-            let right_col_cont = band.runs[0].bbox.left.0 > prev.runs[0].bbox.right.0 + 4.0
+            let tight_wrap = band.runs.len() == 1 && median_gap > 0.0 && gap < median_gap * 0.85;
+            let right_col_cont = (only_right_col
+                || band.runs[0].bbox.left.0 > prev.runs[0].bbox.right.0 + 4.0)
                 && (gap <= band.font_size * 1.45
                     || (sparse_two_col_cont
                         && gap <= (median_gap * 1.25).max(band.font_size * 2.4)));
@@ -2281,7 +2602,6 @@ fn has_prose_wall_column(bands: &[RowBand], cols: &[ColInterval]) -> bool {
 }
 
 fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {
-    // A spanning title must not close every gutter in the records below it.
     let mut spanning_header = block.first().is_some_and(|b| {
         b.runs.len() == 1
             && b.runs[0].is_bold
@@ -2290,58 +2610,12 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
                 .skip(1)
                 .any(|b| b.runs.iter().any(|r| !r.is_bold))
     });
-    let mut intervals: Vec<(f32, f32)> = block[usize::from(spanning_header)..]
-        .iter()
-        .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
-        .collect();
-    if intervals.len() < 4 {
-        return None;
-    }
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (left, right) in intervals {
-        if let Some(last) = merged.last_mut()
-            && left <= last.1
-        {
-            last.1 = last.1.max(right);
-        } else {
-            merged.push((left, right));
-        }
-    }
+    let mut merged = merge_raw_token_projection(&block[usize::from(spanning_header)..])?;
     if spanning_header && merged.len() < 2 {
-        // A form may have labels in one column and a completely empty answer
-        // column. In that case the header itself defines the missing gutter.
         spanning_header = false;
-        merged = block
-            .iter()
-            .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
-            .collect();
-        let cols = merge_x_intervals(merged);
-        merged = cols.iter().map(|c| (c.left, c.right)).collect();
+        merged = merge_raw_token_projection(block)?;
     }
-    let mut gutters: Vec<f32> = Vec::new();
-    let mut has_compact_gutter = false;
-    let scale = block
-        .iter()
-        .map(|b| small_text_scale(b.font_size))
-        .fold(1.0_f32, f32::min);
-    for pair in merged.windows(2) {
-        let gap_l = pair[0].1;
-        let gap_r = pair[1].0;
-        let gap = gap_r - gap_l;
-        let small_numeric_gap = scale < 1.0 && gutter_has_numeric_anchor(block, gap_l, gap_r);
-        if gap >= MIN_COL_SEPARATOR_GAP
-            || (gap >= MIN_COL_SEPARATOR_GAP * scale && small_numeric_gap)
-        {
-            gutters.push(0.5 * (gap_l + gap_r));
-        } else if gap >= 2.0 * scale
-            && (gap >= 2.0 || small_numeric_gap)
-            && gutter_has_strong_column_anchor(block, gap_l, gap_r)
-        {
-            gutters.push(0.5 * (gap_l + gap_r));
-            has_compact_gutter = true;
-        }
-    }
+    let (gutters, has_compact_gutter) = collect_aligned_block_gutters(block, &merged);
     let splits_merged_run = block.iter().any(|b| {
         b.runs.iter().any(|r| {
             gutters
@@ -2365,6 +2639,51 @@ fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>>
             })
             .collect(),
     )
+}
+
+fn merge_raw_token_projection(bands: &[RowBand]) -> Option<Vec<(f32, f32)>> {
+    let intervals: Vec<(f32, f32)> = bands
+        .iter()
+        .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
+        .collect();
+    if intervals.len() < 4 {
+        return None;
+    }
+    let cols = merge_x_intervals(intervals);
+    Some(cols.into_iter().map(|c| (c.left, c.right)).collect())
+}
+
+fn collect_aligned_block_gutters(
+    block: &[RowBand],
+    merged: &[(f32, f32)],
+) -> (Vec<f32>, bool) {
+    let mut gutters = Vec::new();
+    let mut has_compact_gutter = false;
+    let scale = block
+        .iter()
+        .map(|b| small_text_scale(b.font_size))
+        .fold(1.0_f32, f32::min);
+    for pair in merged.windows(2) {
+        let (gap_l, gap_r) = (pair[0].1, pair[1].0);
+        let gap = gap_r - gap_l;
+        let mid = 0.5 * (gap_l + gap_r);
+        if gutter_looks_like_false_split(block, mid, gap, scale) {
+            continue;
+        }
+        let small_numeric_gap = scale < 1.0 && gutter_has_numeric_anchor(block, gap_l, gap_r);
+        if gap >= MIN_COL_SEPARATOR_GAP
+            || (gap >= MIN_COL_SEPARATOR_GAP * scale && small_numeric_gap)
+        {
+            gutters.push(mid);
+        } else if gap >= 2.0 * scale
+            && (gap >= 2.0 || small_numeric_gap)
+            && gutter_has_strong_column_anchor(block, gap_l, gap_r)
+        {
+            gutters.push(mid);
+            has_compact_gutter = true;
+        }
+    }
+    (gutters, has_compact_gutter)
 }
 
 fn gutter_has_numeric_anchor(block: &[RowBand], left: f32, right: f32) -> bool {
@@ -2522,16 +2841,25 @@ fn collect_clear_body_gutters(body: &[RowBand]) -> Vec<f32> {
     let mut sizes: Vec<f32> = active.iter().map(|b| b.font_size.max(1.0)).collect();
     sizes.sort_by(f32::total_cmp);
     let median_fs = sizes[sizes.len() / 2];
+    let scale = small_text_scale(median_fs);
     let min_gap = (median_fs * COL_BOUNDARY_SPLIT_GAP_RATIO)
-        .max(MIN_COL_SEPARATOR_GAP * small_text_scale(median_fs));
+        .max(MIN_COL_SEPARATOR_GAP * scale);
+    let compact_num_gap = (median_fs * 0.36).max(3.5 * scale);
     let mut gutters = Vec::new();
     for pair in merged.windows(2) {
         let gap_l = pair[0].1;
         let gap_r = pair[1].0;
-        if gap_r - gap_l < min_gap {
+        let gap = gap_r - gap_l;
+        if gap < compact_num_gap {
             continue;
         }
         let mid = 0.5 * (gap_l + gap_r);
+        if gutter_looks_like_false_split(body, mid, gap, scale) {
+            continue;
+        }
+        if gap < min_gap && !is_compact_numeric_body_gutter(&active, mid, gap_l, gap_r) {
+            continue;
+        }
         let flanking_rows = active
             .iter()
             .filter(|b| {
@@ -2546,6 +2874,137 @@ fn collect_clear_body_gutters(body: &[RowBand]) -> Vec<f32> {
     gutters
 }
 
+fn is_compact_numeric_body_gutter(
+    active: &[&RowBand],
+    mid: f32,
+    gap_l: f32,
+    gap_r: f32,
+) -> bool {
+    let mut right_lefts = Vec::new();
+    let mut right_rights = Vec::new();
+    let mut numeric_right = 0usize;
+    let mut both_sides = 0usize;
+    for band in active {
+        let l_tok = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.right.0 <= mid)
+            .max_by(|a, b| a.bbox.right.0.total_cmp(&b.bbox.right.0));
+        let r_tok = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.left.0 >= mid)
+            .min_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let (Some(lt), Some(rt)) = (l_tok, r_tok) else {
+            continue;
+        };
+        if lt.bbox.right.0 < gap_l - 12.0 || rt.bbox.left.0 > gap_r + 12.0 {
+            continue;
+        }
+        both_sides += 1;
+        let r_str = rt.text.trim();
+        if !r_str.starts_with(['(', '[']) && looks_numeric_or_quantity_cell(r_str) {
+            numeric_right += 1;
+            right_lefts.push(rt.bbox.left.0);
+            right_rights.push(rt.bbox.right.0);
+        }
+    }
+    both_sides >= 2
+        && numeric_right >= 2
+        && numeric_right * 4 >= both_sides * 3
+        && (best_alignment_ratio(&right_lefts, 2.5) >= 0.70
+            || best_alignment_ratio(&right_rights, 2.5) >= 0.70)
+}
+
+fn gutter_looks_like_false_split(block: &[RowBand], mid: f32, gap: f32, scale: f32) -> bool {
+    let mut pairs = 0usize;
+    let mut formula_or_list = 0usize;
+    let mut prose_join = 0usize;
+    let mut numeric_pairs = 0usize;
+    for band in block {
+        let l_tok = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.right.0 <= mid)
+            .max_by(|a, b| a.bbox.right.0.total_cmp(&b.bbox.right.0));
+        let r_tok = band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.left.0 >= mid)
+            .min_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let (Some(lt), Some(rt)) = (l_tok, r_tok) else {
+            continue;
+        };
+        pairs += 1;
+        let band_fs = band.font_size.max(4.0);
+        let l_str = lt.text.trim();
+        let r_str = rt.text.trim();
+        let l_num = looks_numeric_or_quantity_cell(l_str);
+        let r_num = looks_numeric_or_quantity_cell(r_str);
+        if l_num || r_num {
+            numeric_pairs += 1;
+        }
+        if is_cluster_formula_or_list_split(l_str, r_str) {
+            formula_or_list += 1;
+        }
+        if !l_num
+            && !r_num
+            && is_cluster_prose_word_join(l_str, r_str, gap, band_fs, scale)
+        {
+            prose_join += 1;
+        }
+    }
+    if pairs < 2 {
+        return false;
+    }
+    if formula_or_list * 2 >= pairs {
+        return true;
+    }
+    prose_join * 2 >= pairs && numeric_pairs * 3 < pairs
+}
+
+fn is_cluster_formula_or_list_split(lt: &str, rt: &str) -> bool {
+    if lt.ends_with([',', ';', '、', '，']) {
+        return true;
+    }
+    let is_op = |c: char| {
+        matches!(
+            c,
+            '=' | '∈' | '≤' | '≥' | '→' | '←' | '↔' | '⇒' | '×' | '±' | '÷' | '/'
+        )
+    };
+    if lt.chars().last().is_some_and(is_op)
+        || rt.chars().next().is_some_and(is_op)
+        || matches!(lt, "+" | "-" | "−" | "·" | "/")
+        || matches!(rt, "+" | "−" | "·" | "/" | ")" | "]" | "}")
+    {
+        return true;
+    }
+    let open_delta = |s: &str| -> isize {
+        s.chars().fold(0isize, |acc, c| match c {
+            '(' | '[' | '{' => acc + 1,
+            ')' | ']' | '}' => acc - 1,
+            _ => acc,
+        })
+    };
+    open_delta(lt) > 0
+}
+
+fn is_cluster_prose_word_join(lt: &str, rt: &str, gap: f32, fs: f32, scale: f32) -> bool {
+    let word_gap_limit = (fs * 0.52).max(4.8 * scale);
+    if gap < word_gap_limit {
+        return true;
+    }
+    let last_word = lt.split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+    let connector = matches!(
+        last_word.as_str(),
+        "the" | "a" | "an" | "of" | "in" | "to" | "for" | "with" | "and" | "or" | "by"
+            | "from" | "on" | "at" | "as"
+    );
+    let right_lower = rt.chars().next().is_some_and(char::is_lowercase);
+    gap < MIN_COL_SEPARATOR_GAP && (connector || right_lower)
+}
+
 fn tokens_split_at_col_boundary(
     left_tok: &TokenRun,
     right_tok: &TokenRun,
@@ -2553,8 +3012,17 @@ fn tokens_split_at_col_boundary(
 ) -> bool {
     let gap = right_tok.bbox.left.0 - left_tok.bbox.right.0;
     let fs = left_tok.font_size.max(right_tok.font_size).max(1.0);
-    let min_gap = (fs * COL_BOUNDARY_SPLIT_GAP_RATIO)
-        .max(MIN_COL_BOUNDARY_SPLIT_GAP * small_text_scale(fs));
+    let scale = small_text_scale(fs);
+    let l_str = left_tok.text.trim();
+    let r_str = right_tok.text.trim();
+    let numeric_boundary = !r_str.starts_with(['(', '['])
+        && looks_numeric_or_quantity_cell(r_str)
+        && !is_cluster_formula_or_list_split(l_str, r_str);
+    let min_gap = if numeric_boundary {
+        (fs * 0.36).max(3.4 * scale)
+    } else {
+        (fs * COL_BOUNDARY_SPLIT_GAP_RATIO).max(MIN_COL_BOUNDARY_SPLIT_GAP * scale)
+    };
     if gap < min_gap {
         return false;
     }
@@ -2708,9 +3176,14 @@ pub(super) fn split_span_by_wide_gaps(span: &StyledSpan, out: &mut Vec<StyledSpa
             let ws_len = i - ws_start;
             let x_start = span.symbol_boundary_x(ws_start).unwrap_or(0.0);
             let x_end = span.symbol_boundary_x(i).unwrap_or(x_start);
+            let ws_gap = x_end - x_start;
+            let compact_num_split = ws_start > seg_start
+                && i < chars.len()
+                && ws_gap >= (span.font_size.0 * 0.36).max(3.4 * small_text_scale(span.font_size.0))
+                && compact_span_space_separates_table_cells(&chars, seg_start, ws_start, i);
             if ws_start > seg_start
                 && i < chars.len()
-                && (ws_len >= 3 || x_end - x_start >= min_gap)
+                && (ws_len >= 3 || ws_gap >= min_gap || compact_num_split)
             {
                 split_ranges.push((seg_start, ws_start));
                 seg_start = i;
@@ -2731,6 +3204,38 @@ pub(super) fn split_span_by_wide_gaps(span: &StyledSpan, out: &mut Vec<StyledSpa
             out.push(trimmed);
         }
     }
+}
+
+fn compact_span_space_separates_table_cells(
+    chars: &[char],
+    seg_start: usize,
+    ws_start: usize,
+    next_start: usize,
+) -> bool {
+    let mut lt_start = ws_start;
+    while lt_start > seg_start && !is_pdf_whitespace(chars[lt_start - 1]) {
+        lt_start -= 1;
+    }
+    let mut rt_end = next_start;
+    while rt_end < chars.len() && !is_pdf_whitespace(chars[rt_end]) {
+        rt_end += 1;
+    }
+    if lt_start >= ws_start || next_start >= rt_end {
+        return false;
+    }
+    let left_tok: String = chars[lt_start..ws_start].iter().collect();
+    let right_tok: String = chars[next_start..rt_end].iter().collect();
+    if left_tok.ends_with(['.', ',', ';', ':', '-', '+', '−', '×', '±', '=']) {
+        return false;
+    }
+    let right_is_decimal = (right_tok.contains('.') || right_tok.ends_with('%'))
+        && looks_numeric_or_quantity_cell(&right_tok);
+    if !right_is_decimal {
+        return false;
+    }
+    let left_is_decimal = (left_tok.contains('.') || left_tok.ends_with('%'))
+        && looks_numeric_or_quantity_cell(&left_tok);
+    left_is_decimal || left_tok.ends_with([')', ']'])
 }
 
 fn build_row_bands(spans: &[StyledSpan]) -> Vec<RowBand> {
@@ -2893,9 +3398,9 @@ fn extract_column_intervals(primary_bands: &[RowBand], all_bands: &[RowBand]) ->
     let mut intervals: Vec<(f32, f32)> = Vec::new();
     for band in primary_bands {
         for run in &band.runs {
-            if run.bbox.width().0 <= block_w * MAX_WIDE_RUN_RATIO
-                && !run_bridges_split_columns(run, all_bands)
-            {
+            let skip_wide_banner =
+                band.runs.len() == 1 && run.bbox.width().0 > block_w * MAX_WIDE_RUN_RATIO;
+            if !skip_wide_banner && !run_bridges_split_columns(run, all_bands) {
                 intervals.push((run.bbox.left.0, run.bbox.right.0));
             }
         }
@@ -3607,10 +4112,31 @@ pub(super) fn best_alignment_ratio(values: &[f32], tol: f32) -> f32 {
 }
 
 fn has_excessive_vertical_gap(bands: &[RowBand], ratio: f32, max_pt: f32) -> bool {
-    bands.windows(2).any(|w| {
+    if bands.windows(2).any(|w| {
         let gap = (w[0].bottom_y - w[1].top_y).max(0.0);
         let limit = (w[0].font_size * ratio).min(max_pt);
         gap > limit
+    }) {
+        return true;
+    }
+    if bands.len() < 3 {
+        return false;
+    }
+    let mut pitches: Vec<f32> = bands
+        .windows(2)
+        .map(|w| (w[0].baseline - w[1].baseline).max(0.0))
+        .filter(|&p| p > 1.0)
+        .collect();
+    if pitches.len() < 2 {
+        return false;
+    }
+    pitches.sort_by(f32::total_cmp);
+    let median_pitch = pitches[pitches.len() / 2];
+    bands.windows(2).any(|w| {
+        let fs = w[0].font_size.max(w[1].font_size).max(6.0);
+        let gap = (w[0].bottom_y - w[1].top_y).max(0.0);
+        let pitch = (w[0].baseline - w[1].baseline).max(0.0);
+        gap >= (fs * 2.8).max(24.0) && pitch >= (median_pitch * 2.4).max(32.0)
     })
 }
 
@@ -3956,35 +4482,44 @@ fn populate_spanning_header_cells(
         &[]
     };
     for (r, band) in header_bands.iter().enumerate() {
-        for run in &band.runs {
-            for sub in split_run_at_x_boundaries(run, &band.raw_tokens, inner_xs) {
-                let Some((c_start, c_end)) =
-                    resolve_header_run_col_span(&sub, cols, x_coords, sub_rules, r == 0)
-                else {
-                    continue;
-                };
-                if c_end <= c_start || (c_start..=c_end).any(|c| grid[r][c].is_some()) {
-                    continue;
-                }
-                let cid = CellId::new(cells.len());
-                let mut cell = TableCell::new(
-                    page,
-                    r,
-                    c_start,
-                    1,
-                    c_end - c_start + 1,
-                    BBox::new(
-                        x_coords[c_start],
-                        y_coords[r + 1],
-                        x_coords[c_end + 1],
-                        y_coords[r],
-                    ),
-                );
-                cell.kind = TableCellKind::Header;
-                cells.push(cell);
-                for slot in grid[r].iter_mut().skip(c_start).take(c_end - c_start + 1) {
-                    *slot = Some(cid);
-                }
+        let sub_runs: Vec<TokenRun> = band
+            .runs
+            .iter()
+            .flat_map(|run| split_run_at_x_boundaries(run, &band.raw_tokens, inner_xs))
+            .collect();
+        for (sub_idx, sub) in sub_runs.iter().enumerate() {
+            let Some((c_start, c_end)) = resolve_header_run_col_span(
+                sub,
+                sub_idx,
+                &sub_runs,
+                cols,
+                x_coords,
+                sub_rules,
+                r == 0,
+            ) else {
+                continue;
+            };
+            if c_end <= c_start || (c_start..=c_end).any(|c| grid[r][c].is_some()) {
+                continue;
+            }
+            let cid = CellId::new(cells.len());
+            let mut cell = TableCell::new(
+                page,
+                r,
+                c_start,
+                1,
+                c_end - c_start + 1,
+                BBox::new(
+                    x_coords[c_start],
+                    y_coords[r + 1],
+                    x_coords[c_end + 1],
+                    y_coords[r],
+                ),
+            );
+            cell.kind = TableCellKind::Header;
+            cells.push(cell);
+            for slot in grid[r].iter_mut().skip(c_start).take(c_end - c_start + 1) {
+                *slot = Some(cid);
             }
         }
     }
@@ -4065,6 +4600,8 @@ fn populate_vertical_header_spans(
 
 fn resolve_header_run_col_span(
     run: &TokenRun,
+    run_idx: usize,
+    band_runs: &[TokenRun],
     cols: &[ColInterval],
     x_coords: &[f32],
     sub_rules: &[HorizontalRule],
@@ -4083,6 +4620,11 @@ fn resolve_header_run_col_span(
             .rev()
             .find(|&c| cols[c].center() <= rule.right + 4.0)?;
         if end > start {
+            if let Some(partitioned) =
+                partition_shared_sub_rule_span(run_idx, band_runs, cols, rule, start, end)
+            {
+                return Some(partitioned);
+            }
             return Some((start, end));
         }
     }
@@ -4091,6 +4633,64 @@ fn resolve_header_run_col_span(
         .rev()
         .find(|&c| run.bbox.right.0 > x_coords[c] + 1.0)?;
     Some((start, end))
+}
+
+fn partition_shared_sub_rule_span(
+    run_idx: usize,
+    band_runs: &[TokenRun],
+    cols: &[ColInterval],
+    rule: &HorizontalRule,
+    rule_start: usize,
+    rule_end: usize,
+) -> Option<(usize, usize)> {
+    let mut in_rule: Vec<(usize, f32, f32)> = band_runs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let cx = r.bbox.center().0.0;
+            (cx >= rule.left - 4.0 && cx <= rule.right + 4.0)
+                .then_some((i, r.bbox.left.0, r.bbox.right.0))
+        })
+        .collect();
+    if in_rule.len() < 2 {
+        return None;
+    }
+    in_rule.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut groups: Vec<(Vec<usize>, f32, f32)> = Vec::new();
+    for (idx, left, right) in in_rule {
+        if let Some(last) = groups.last_mut()
+            && left <= last.2 + 2.0
+        {
+            last.0.push(idx);
+            last.2 = last.2.max(right);
+        } else {
+            groups.push((vec![idx], left, right));
+        }
+    }
+    if groups.len() < 2 {
+        return None;
+    }
+    let my_group = groups.iter().position(|g| g.0.contains(&run_idx))?;
+    let mut owned_start: Option<usize> = None;
+    let mut owned_end: Option<usize> = None;
+    for (c, col) in cols.iter().enumerate().take(rule_end + 1).skip(rule_start) {
+        let ccx = col.center();
+        let owner = groups
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let ca = 0.5 * (a.1 + a.2);
+                let cb = 0.5 * (b.1 + b.2);
+                (ca - ccx).abs().total_cmp(&(cb - ccx).abs())
+            })?
+            .0;
+        if owner == my_group {
+            owned_start = Some(owned_start.map_or(c, |prev| prev.min(c)));
+            owned_end = Some(owned_end.map_or(c, |prev| prev.max(c)));
+        }
+    }
+    let (s, e) = (owned_start?, owned_end?);
+    Some((s, e))
 }
 
 fn band_has_run_in_col(band: &RowBand, left: f32, right: f32) -> bool {

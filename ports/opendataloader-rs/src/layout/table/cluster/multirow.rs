@@ -22,6 +22,111 @@ pub(super) fn merge_script_sub_bands(bands: &mut Vec<RowBand>) {
         }
         i += 1;
     }
+    peel_mixed_script_tokens(bands);
+}
+
+fn peel_mixed_script_tokens(bands: &mut [RowBand]) {
+    for i in 0..bands.len() {
+        if bands[i].raw_tokens.len() < 2 {
+            continue;
+        }
+        if i + 1 < bands.len() && peel_mixed_scripts_into_neighbor(bands, i, i + 1, true) {
+            continue;
+        }
+        if i > 0 {
+            peel_mixed_scripts_into_neighbor(bands, i, i - 1, false);
+        }
+    }
+}
+
+fn peel_mixed_scripts_into_neighbor(
+    bands: &mut [RowBand],
+    src_idx: usize,
+    dst_idx: usize,
+    is_super: bool,
+) -> bool {
+    let host_fs = bands[dst_idx].font_size.max(4.0);
+    let dy = if is_super {
+        bands[src_idx].baseline - bands[dst_idx].baseline
+    } else {
+        bands[dst_idx].baseline - bands[src_idx].baseline
+    };
+    let max_dy = if is_super { host_fs * 0.95 } else { host_fs * 0.68 };
+    if dy <= 0.0 || dy > max_dy {
+        return false;
+    }
+    let x_tol = (host_fs * 0.85).max(5.5);
+    let src_tokens = &bands[src_idx].raw_tokens;
+    let dst_tokens = &bands[dst_idx].raw_tokens;
+    let mut peel_flags = vec![false; src_tokens.len()];
+    let mut peel_count = 0usize;
+    for (idx, tok) in src_tokens.iter().enumerate() {
+        if tok.font_size > host_fs * 0.82
+            || !is_attached_script_token(tok, dst_tokens, x_tol)
+        {
+            continue;
+        }
+        let near_same_band_host = src_tokens.iter().enumerate().any(|(j, other)| {
+            j != idx
+                && other.font_size > host_fs * 0.82
+                && tok.bbox.left.0 <= other.bbox.right.0 + x_tol
+                && tok.bbox.right.0 >= other.bbox.left.0 - x_tol
+        });
+        if !near_same_band_host {
+            peel_flags[idx] = true;
+            peel_count += 1;
+        }
+    }
+    if peel_count == 0 || peel_count == src_tokens.len() {
+        return false;
+    }
+    let mut moved = Vec::with_capacity(peel_count);
+    let mut kept = Vec::with_capacity(src_tokens.len() - peel_count);
+    for (tok, peeled) in std::mem::take(&mut bands[src_idx].raw_tokens)
+        .into_iter()
+        .zip(peel_flags)
+    {
+        if peeled {
+            moved.push(tok);
+        } else {
+            kept.push(tok);
+        }
+    }
+    bands[src_idx].raw_tokens = kept;
+    rebuild_band_runs_from_raw(&mut bands[src_idx]);
+    bands[dst_idx].raw_tokens.extend(moved);
+    rebuild_band_runs_from_raw(&mut bands[dst_idx]);
+    true
+}
+
+fn rebuild_band_runs_from_raw(band: &mut RowBand) {
+    band.raw_tokens
+        .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    let mut top_y = f32::NEG_INFINITY;
+    let mut bottom_y = f32::INFINITY;
+    let mut max_fs = 1.0f32;
+    for tok in &band.raw_tokens {
+        top_y = top_y.max(tok.bbox.top.0);
+        bottom_y = bottom_y.min(tok.bbox.bottom.0);
+        max_fs = max_fs.max(tok.font_size);
+    }
+    if top_y.is_finite() {
+        band.top_y = top_y;
+        band.bottom_y = bottom_y;
+        band.font_size = max_fs;
+    }
+    let mut runs: Vec<TokenRun> = Vec::new();
+    for token in &band.raw_tokens {
+        let merge_gap = cell_merge_gap(band.font_size.max(token.font_size));
+        if let Some(last) = runs.last_mut()
+            && token.bbox.left.0 - last.bbox.right.0 < merge_gap
+        {
+            merge_token_into_run(last, token);
+            continue;
+        }
+        runs.push(token.clone());
+    }
+    band.runs = runs;
 }
 
 fn is_superscript_band_for(
@@ -78,47 +183,37 @@ fn is_subscript_band_for(
 
 fn all_tokens_are_attached_scripts(cand: &RowBand, host: &RowBand) -> bool {
     let x_tol = (host.font_size * 0.85).max(5.5);
-    cand.raw_tokens.iter().all(|tok| {
-        let trimmed = tok.text.trim();
-        let non_ws = trimmed.chars().filter(|&c| !is_pdf_whitespace(c)).count();
-        if non_ws == 0 || non_ws > 6 || trimmed.split_whitespace().count() > 2 {
-            return false;
-        }
-        let looks_script = trimmed.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '+' | '-' | '−' | '–' | '*' | '∗' | '†' | '‡' | '°' | '%' | '\'' | '′'
-                        | '(' | ')' | ',' | '.' | '/' | '·' | '×' | '∞' | 'α'..='ω' | 'Α'..='Ω'
-                )
-        });
-        if !looks_script {
-            return false;
-        }
-        host.raw_tokens.iter().any(|h| {
+    cand.raw_tokens
+        .iter()
+        .all(|tok| is_attached_script_token(tok, &host.raw_tokens, x_tol))
+}
+
+fn is_attached_script_token(tok: &TokenRun, host_tokens: &[TokenRun], x_tol: f32) -> bool {
+    let trimmed = tok.text.trim();
+    let non_ws = trimmed.chars().filter(|&c| !is_pdf_whitespace(c)).count();
+    if non_ws == 0 || non_ws > 6 || trimmed.split_whitespace().count() > 2 {
+        return false;
+    }
+    let looks_script = trimmed.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '+' | '-' | '−' | '–' | '*' | '∗' | '†' | '‡' | '°' | '◦' | '∘' | '˙' | '∧'
+                    | '%' | '\'' | '′' | '(' | ')' | ',' | '.' | '/' | '·' | '×' | '∞'
+                    | 'α'..='ω' | 'Α'..='Ω'
+            )
+    });
+    looks_script
+        && host_tokens.iter().any(|h| {
             tok.bbox.left.0 <= h.bbox.right.0 + x_tol && tok.bbox.right.0 >= h.bbox.left.0 - x_tol
         })
-    })
 }
 
 fn absorb_script_into_host(host: &mut RowBand, script: RowBand) {
     host.top_y = host.top_y.max(script.top_y);
     host.bottom_y = host.bottom_y.min(script.bottom_y);
     host.raw_tokens.extend(script.raw_tokens);
-    host.raw_tokens
-        .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-    let mut runs: Vec<TokenRun> = Vec::new();
-    for token in &host.raw_tokens {
-        let merge_gap = cell_merge_gap(host.font_size.max(token.font_size));
-        if let Some(last) = runs.last_mut()
-            && token.bbox.left.0 - last.bbox.right.0 < merge_gap
-        {
-            merge_token_into_run(last, token);
-            continue;
-        }
-        runs.push(token.clone());
-    }
-    host.runs = runs;
+    rebuild_band_runs_from_raw(host);
 }
 
 pub(super) fn collapse_centered_multirow_headers(
