@@ -201,6 +201,7 @@ unsafe extern "C" {
         width: *mut c_uint,
         height: *mut c_uint,
     ) -> c_int;
+    pub fn FPDFImageObj_GetBitmap(image_object: *mut c_void) -> *mut c_void;
     pub fn FPDFFormObj_CountObjects(form_object: *mut c_void) -> c_int;
     pub fn FPDFFormObj_GetObject(form_object: *mut c_void, index: c_ulong) -> *mut c_void;
 
@@ -223,6 +224,9 @@ unsafe extern "C" {
     pub fn FPDFBitmap_Destroy(bitmap: *mut c_void);
     pub fn FPDFBitmap_GetBuffer(bitmap: *mut c_void) -> *mut c_void;
     pub fn FPDFBitmap_GetStride(bitmap: *mut c_void) -> c_int;
+    pub fn FPDFBitmap_GetFormat(bitmap: *mut c_void) -> c_int;
+    pub fn FPDFBitmap_GetWidth(bitmap: *mut c_void) -> c_int;
+    pub fn FPDFBitmap_GetHeight(bitmap: *mut c_void) -> c_int;
     pub fn FPDFBitmap_FillRect(
         bitmap: *mut c_void,
         left: c_int,

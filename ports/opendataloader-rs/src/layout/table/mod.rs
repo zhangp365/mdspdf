@@ -354,6 +354,35 @@ pub fn extract_page_tables(
     output.emitted_nodes
 }
 
+/// Filled form outlines can pass through the loose font boxes of field labels.
+/// Protect their connected rules before underlining/strikethrough consumes them.
+pub(crate) fn protect_filled_form_rules(filtered: &FilteredPage) -> Vec<bool> {
+    let has_outline = filtered.rects.iter().any(|r| {
+        matches!(r.geometry, crate::model::FillGeometry::OpaqueApprox)
+            && r.bbox.width().0 >= 40.0
+            && r.bbox.height().0 >= 40.0
+    });
+    if !has_outline {
+        return Vec::new();
+    }
+    let mut protected = vec![false; filtered.lines.len()];
+    for grid in detect_filtered_page_grids(filtered, &protected) {
+        if grid.table.is_one_cell_table()
+            || !filtered.rects.iter().any(|r| {
+                matches!(r.geometry, crate::model::FillGeometry::OpaqueApprox)
+                    && grid.table.bbox.intersection_percent(r.bbox) > 0.95
+                    && r.bbox.area() < grid.table.bbox.area() * 1.25
+            })
+        {
+            continue;
+        }
+        for i in grid.used_line_indices {
+            protected[i] = true;
+        }
+    }
+    protected
+}
+
 fn detect_filtered_page_grids(
     filtered: &FilteredPage,
     used_lines: &[bool],

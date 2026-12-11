@@ -65,6 +65,15 @@ pub fn apply_text_decorations(
     lines: &[VectorLine],
     detect_strikethrough: bool,
 ) -> Vec<bool> {
+    apply_text_decorations_with_protected_lines(spans, lines, detect_strikethrough, &[])
+}
+
+pub(crate) fn apply_text_decorations_with_protected_lines(
+    spans: &mut [StyledSpan],
+    lines: &[VectorLine],
+    detect_strikethrough: bool,
+    protected: &[bool],
+) -> Vec<bool> {
     let mut used = vec![false; lines.len()];
     if lines.is_empty() || spans.is_empty() {
         return used;
@@ -75,6 +84,9 @@ pub fn apply_text_decorations(
         let Some(rule) = HorizontalRule::from_vector_line(line) else {
             continue;
         };
+        if protected.get(line_idx).copied().unwrap_or(false) {
+            continue;
+        }
         strike_matches.clear();
         underline_matches.clear();
         for (idx, span) in spans.iter().enumerate() {

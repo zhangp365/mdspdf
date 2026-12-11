@@ -139,10 +139,12 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
 }
 
 fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) -> Vec<LayoutNode> {
-    let mut used_lines = line::apply_text_decorations(
+    let protected_rules = table::protect_filled_form_rules(&filtered);
+    let mut used_lines = line::apply_text_decorations_with_protected_lines(
         &mut filtered.spans,
         &filtered.lines,
         config.detect_strikethrough,
+        &protected_rules,
     );
     let table_nodes = table::extract_page_tables(&mut filtered, &mut used_lines, config);
     let table_boxes: Vec<BBox> = table_nodes

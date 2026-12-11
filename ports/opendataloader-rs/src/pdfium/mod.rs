@@ -127,10 +127,16 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
     let page = Page::load(document, raw_index)?;
     let geometry = PageGeometry::read(&page);
-    let extracted_objects = objects::extract_page_objects(&page, &geometry);
+    let mut extracted_objects = objects::extract_page_objects(&page, &geometry);
     let text_page = TextPage::load(&page)?;
-    let (texts, char_counts) =
+    let (mut texts, char_counts) =
         text::extract_text_page(&text_page, &geometry, &extracted_objects.text_paint_orders);
+    objects::vector_marks::append_table_marks(&extracted_objects.vector_marks, &mut texts);
+    objects::raster_rules::append_with_text(
+        &extracted_objects.raster_rules,
+        &texts,
+        &mut extracted_objects.lines,
+    );
     let page_links = links::extract_links(document, &page, &geometry);
     let stats = evaluate_page_stats_with_vectors(
         geometry.effective_box(),

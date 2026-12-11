@@ -12,6 +12,10 @@ use std::{
     ffi::{c_int, c_uint, c_ulong, c_void},
 };
 
+mod filled_rules;
+pub(super) mod raster_rules;
+pub(super) mod vector_marks;
+
 const MAX_FORM_DEPTH: usize = 16;
 const MIN_LINE_LENGTH: f32 = 1.0;
 const MAX_FILLED_LINE_THICKNESS: f32 = 5.0;
@@ -25,6 +29,8 @@ pub(super) struct ExtractedObjects {
     pub line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
     pub text_paint_orders: HashMap<usize, PaintOrder>,
+    pub vector_marks: Vec<vector_marks::VectorMark>,
+    pub raster_rules: Vec<raster_rules::RasterRules>,
     next_paint_order: u32,
 }
 
@@ -99,6 +105,8 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
         line_arts: Vec::new(),
         images: Vec::new(),
         text_paint_orders: HashMap::new(),
+        vector_marks: Vec::new(),
+        raster_rules: Vec::new(),
         next_paint_order: 0,
     };
     let page_handle = page.handle.as_ptr();
@@ -153,6 +161,9 @@ fn visit_object(
                 && let Some(image) =
                     extract_image_object(obj, parent_ctm, clip, geometry, page_area, order)
             {
+                if let Some(rules) = raster_rules::extract(obj, parent_ctm, geometry, &image) {
+                    out.raster_rules.push(rules);
+                }
                 out.images.push(image);
             }
         }
@@ -403,7 +414,11 @@ fn extract_path_object(
     if !style.filled && !style.stroked {
         return;
     }
+    if let Some(mark) = vector_marks::extract(obj, seg_count, full_ctm, clip, geometry, style) {
+        out.vector_marks.push(mark);
+    }
     let subpaths = collect_path_subpaths(obj, seg_count, full_ctm, clip, geometry, style, out);
+    vector_marks::collect_filled(&subpaths, clip, geometry, style, &mut out.vector_marks);
     emit_path_subpaths(&subpaths, clip, geometry, style, out);
 }
 
@@ -527,6 +542,7 @@ fn emit_path_subpaths(
         }
         return;
     }
+    filled_rules::recover(subpaths, clip, geometry, style, &mut out.lines);
     for group in group_overlapping_subpaths(subpaths) {
         if group.len() == 1 {
             push_single_filled_subpath(&subpaths[group[0]], clip, geometry, style, out);
@@ -666,6 +682,9 @@ fn push_compound_filled_subpaths(
     };
     let is_bullet = is_small_bullet_bbox(bbox);
     if bbox.width().0 <= MAX_FILLED_LINE_THICKNESS || bbox.height().0 <= MAX_FILLED_LINE_THICKNESS {
+        if !any_curve && try_push_filled_line(bbox, style.fill_color, &mut out.lines) {
+            return;
+        }
         if is_bullet {
             out.line_arts.push(bbox);
         }
