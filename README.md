@@ -21,7 +21,7 @@ Single static binary · Zero training required · Token-efficient by design · N
 
 ---
 
-`mdspdf` turns messy PDF workflows into clean, instant command-line calls. Whether you are reading complex multi-column PDFs into clean Markdown, merging/splitting/encrypting files, extracting embedded images, or converting documents to Word/HTML, `mdspdf` ships everything in **one standalone executable** (~11.6 MiB on Windows / ~14.1 MiB on Linux) with **no JVM, no Python runtime, and no external PDF libraries required**.
+`mdspdf` turns messy PDF workflows into clean, instant command-line calls. Whether you are reading complex multi-column PDFs into clean Markdown, merging/splitting/encrypting files, extracting embedded images, or converting documents to Word/HTML, `mdspdf` ships everything in **one standalone executable** (~12.4 MiB on Windows / ~14.8 MiB on Linux) with **no JVM, no Python runtime, and no external PDF libraries required**.
 
 ---
 
@@ -35,7 +35,7 @@ Traditional CLI tools and heavy MCP servers force you to stuff thousands of toke
 - **Intuitive syntax that matches Agent habits**: Supports concise shorthands (`mdspdf report.pdf -o report.md`), natural command/flag aliases (`select` / `extract-pages`, `check` / `validate`, `--angle` / `--degrees`, `--size` / `--every`, `--out` / `-o`), and positional outputs (`<cmd> input output`), cutting down trial-and-error rounds and saving substantial context tokens.
 - **Deterministic JSON & self-healing errors**: `--json` outputs a clean, predictable schema exclusively to `stdout` (diagnostics to `stderr`) with semantic exit codes. When an Agent guesses an unknown subcommand or flag, `mdspdf` replies with validated, ready-to-run retry `suggestions`.
 - **Built-in safety guardrails**: Refuses accidental file overwrites by default, pre-checks signed PDFs before modification (`signed_pdf`), enforces password-file input so secrets never appear in CLI arguments or logs, and commits outputs atomically with full cleanup on timeout or cancellation.
-- **Proven in blind multi-Agent testing**: Evaluated across **OpenCode, Claude Code, and Codex CLI** with zero docs, zero source code, and zero prompt hints—achieving **96.8% (61/63) delivery within at most one `--help` lookup** and **100% (63/63) verified final delivery**, with **80% first-command hit rate** on core workflows (see [full blind-test report](docs/test/全命令-Agent盲测.md)).
+- **Proven in blind multi-Agent testing**: Evaluated across **OpenCode, Claude Code, and Codex CLI** with zero docs, zero source code, and zero prompt hints—achieving **100% (63/63) delivery within one `--help` call** and **100% (63/63) verified final delivery**, with a **76.2% first-command hit rate** (OpenCode: **90.5%**) (see [full blind-test report](docs/test/全命令-Agent盲测-复测.md)).
 
 ### ⚡ 2. Blazing Fast & Ultra-Lightweight
 
