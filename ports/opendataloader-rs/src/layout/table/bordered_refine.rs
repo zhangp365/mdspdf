@@ -6,9 +6,7 @@ use super::{
     },
 };
 use crate::layout::numbers::is_atomic_number;
-use crate::model::{
-    BBox, CellId, StyledSpan, Table, TableCell, TableRow, is_pdf_whitespace,
-};
+use crate::model::{BBox, CellId, StyledSpan, Table, TableCell, TableRow, is_pdf_whitespace};
 use std::ops::Range;
 
 const MIN_SUBCOL_GAP_PT: f32 = 3.0;
@@ -217,10 +215,7 @@ fn extract_split_cell_spans(items: &[TableInputItem]) -> Vec<StyledSpan> {
             }
             TableInputItem::TextLine(l) => {
                 for s in &l.spans {
-                    if !s.is_empty()
-                        && !s.is_whitespace_only()
-                        && !is_dot_leader_text(&s.text)
-                    {
+                    if !s.is_empty() && !s.is_whitespace_only() && !is_dot_leader_text(&s.text) {
                         split_span_for_subcol(s, &mut raw);
                     }
                 }
@@ -552,7 +547,8 @@ fn measure_gutter_neighbors(
         }
         if let (Some(lt), Some(rt)) = (l_tok, r_tok) {
             both_sides += 1;
-            short_pairs += usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
+            short_pairs +=
+                usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
             prose_connectors += usize::from(looks_like_prose_continuation(&lt.text, &rt.text));
             formula_splits += usize::from(looks_like_formula_or_bracket_split(
                 line, mid, &lt.text, &rt.text,
@@ -561,11 +557,16 @@ fn measure_gutter_neighbors(
         }
     }
     let min_aligned = 2.max(both_sides.div_ceil(2));
-    let has_alignment = [left_rights.as_slice(), right_lefts.as_slice(), right_rights.as_slice()]
-        .iter()
-        .any(|vals| vals.len() >= min_aligned && best_alignment_ratio(vals, 3.0) >= 0.65);
-    let has_strong_numeric =
-        left_numeric >= 2 || right_numeric >= 2 || (both_sides == 2 && (left_numeric + right_numeric) >= 2);
+    let has_alignment = [
+        left_rights.as_slice(),
+        right_lefts.as_slice(),
+        right_rights.as_slice(),
+    ]
+    .iter()
+    .any(|vals| vals.len() >= min_aligned && best_alignment_ratio(vals, 3.0) >= 0.65);
+    let has_strong_numeric = left_numeric >= 2
+        || right_numeric >= 2
+        || (both_sides == 2 && (left_numeric + right_numeric) >= 2);
     let short_label_pair = both_sides >= 2 && short_pairs * 4 >= both_sides * 3;
     let is_cjk_heavy = both_sides >= 2 && cjk_pairs * 2 >= both_sides;
     let looks_like_prose_join = both_sides >= 2
@@ -612,11 +613,22 @@ fn looks_like_formula_or_bracket_split(
     let is_formula_op = |c: char| {
         matches!(
             c,
-            '=' | '∈' | '≤' | '≥' | '<' | '>' | '≈' | '∼' | '→' | '←' | '↔' | '⇒' | '×' | '±'
+            '=' | '∈'
+                | '≤'
+                | '≥'
+                | '<'
+                | '>'
+                | '≈'
+                | '∼'
+                | '→'
+                | '←'
+                | '↔'
+                | '⇒'
+                | '×'
+                | '±'
         )
     };
-    if lt.chars().last().is_some_and(is_formula_op)
-        || rt.chars().next().is_some_and(is_formula_op)
+    if lt.chars().last().is_some_and(is_formula_op) || rt.chars().next().is_some_and(is_formula_op)
     {
         return true;
     }
@@ -700,23 +712,39 @@ fn looks_like_prose_continuation(left: &str, right: &str) -> bool {
     let lower_last = last_word.to_ascii_lowercase();
     let connector = matches!(
         lower_last.as_str(),
-        "the" | "a" | "an" | "of" | "in" | "to" | "for" | "with" | "and" | "or" | "is" | "are"
-            | "that" | "from" | "by" | "on" | "at" | "as"
+        "the"
+            | "a"
+            | "an"
+            | "of"
+            | "in"
+            | "to"
+            | "for"
+            | "with"
+            | "and"
+            | "or"
+            | "is"
+            | "are"
+            | "that"
+            | "from"
+            | "by"
+            | "on"
+            | "at"
+            | "as"
     );
     let right_trimmed = right.trim_start();
-    let right_lower = right_trimmed
-        .chars()
-        .next()
-        .is_some_and(char::is_lowercase);
+    let right_lower = right_trimmed.chars().next().is_some_and(char::is_lowercase);
     let parenthetical_note = right_trimmed.starts_with(['(', '['])
         && !looks_numeric_or_quantity_cell(left)
         && !is_numeric_value(left)
         && !looks_numeric_or_quantity_cell(right_trimmed);
-    let cjk_continuation = left.trim_end().chars().last().is_some_and(|c| {
-        is_cjk_char(c) || matches!(c, '，' | '、' | '；' | '：' | '（' | '“')
-    }) && right_trimmed.chars().next().is_some_and(|c| {
-        is_cjk_char(c) || matches!(c, '，' | '。' | '、' | '；' | '）' | '”')
-    });
+    let cjk_continuation =
+        left.trim_end()
+            .chars()
+            .last()
+            .is_some_and(|c| is_cjk_char(c) || matches!(c, '，' | '、' | '；' | '：' | '（' | '“'))
+            && right_trimmed.chars().next().is_some_and(|c| {
+                is_cjk_char(c) || matches!(c, '，' | '。' | '、' | '；' | '）' | '”')
+            });
     let long_sentence = left.split_whitespace().count() >= 4
         && right.split_whitespace().count() >= 4
         && !left.trim_end().ends_with(['.', ':', ';']);
@@ -929,15 +957,7 @@ fn emit_subdivided_single_col_cell(
         return;
     }
     if try_emit_grouped_subcol_header_cells(
-        original,
-        orig_cell,
-        plan,
-        x_coords,
-        x_widths,
-        items,
-        cells,
-        buckets,
-        grid,
+        original, orig_cell, plan, x_coords, x_widths, items, cells, buckets, grid,
     ) {
         return;
     }
@@ -980,8 +1000,8 @@ fn should_keep_cell_spanning_all_subcols(
         .windows(2)
         .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
         .fold(0.0_f32, f32::max);
-    let is_single_phrase = lines[0].tokens.len() == 1
-        || max_inner_gap <= (lines[0].font_size * 0.65).max(4.5);
+    let is_single_phrase =
+        lines[0].tokens.len() == 1 || max_inner_gap <= (lines[0].font_size * 0.65).max(4.5);
     if !is_single_phrase {
         return false;
     }
@@ -1044,7 +1064,14 @@ fn try_emit_grouped_subcol_header_cells(
     let mut cursor = 0usize;
     for ((start, end), g_items) in groups.into_iter().zip(group_buckets) {
         emit_empty_subcol_range(
-            original, orig_cell, plan.new_start, cursor..start, x_coords, x_widths, cells, buckets,
+            original,
+            orig_cell,
+            plan.new_start,
+            cursor..start,
+            x_coords,
+            x_widths,
+            cells,
+            buckets,
             grid,
         );
         emit_merged_subcol_cell(
@@ -1215,10 +1242,7 @@ fn assign_span_piece_to_subcols(
     }
 }
 
-fn build_subdivided_rows(
-    original: &Table,
-    grid: &[Vec<Option<CellId>>],
-) -> Option<Vec<TableRow>> {
+fn build_subdivided_rows(original: &Table, grid: &[Vec<Option<CellId>>]) -> Option<Vec<TableRow>> {
     let mut rows = Vec::with_capacity(grid.len());
     for (r, slots) in grid.iter().enumerate() {
         let cell_ids: Option<Vec<CellId>> = slots.iter().copied().collect();

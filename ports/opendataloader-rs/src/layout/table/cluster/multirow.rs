@@ -7,14 +7,17 @@ pub(super) fn merge_script_sub_bands(bands: &mut Vec<RowBand>) {
     let mut i = 0usize;
     while i < bands.len() {
         let merge_down = i + 1 < bands.len()
-            && is_superscript_band_for(&bands[i], &bands[i + 1], i.checked_sub(1).map(|p| &bands[p]));
+            && is_superscript_band_for(
+                &bands[i],
+                &bands[i + 1],
+                i.checked_sub(1).map(|p| &bands[p]),
+            );
         if merge_down {
             let script = bands.remove(i);
             absorb_script_into_host(&mut bands[i], script);
             continue;
         }
-        let merge_up = i > 0
-            && is_subscript_band_for(&bands[i], &bands[i - 1], bands.get(i + 1));
+        let merge_up = i > 0 && is_subscript_band_for(&bands[i], &bands[i - 1], bands.get(i + 1));
         if merge_up {
             let script = bands.remove(i);
             absorb_script_into_host(&mut bands[i - 1], script);
@@ -51,7 +54,11 @@ fn peel_mixed_scripts_into_neighbor(
     } else {
         bands[dst_idx].baseline - bands[src_idx].baseline
     };
-    let max_dy = if is_super { host_fs * 0.95 } else { host_fs * 0.68 };
+    let max_dy = if is_super {
+        host_fs * 0.95
+    } else {
+        host_fs * 0.68
+    };
     if dy <= 0.0 || dy > max_dy {
         return false;
     }
@@ -61,9 +68,7 @@ fn peel_mixed_scripts_into_neighbor(
     let mut peel_flags = vec![false; src_tokens.len()];
     let mut peel_count = 0usize;
     for (idx, tok) in src_tokens.iter().enumerate() {
-        if tok.font_size > host_fs * 0.82
-            || !is_attached_script_token(tok, dst_tokens, x_tol)
-        {
+        if tok.font_size > host_fs * 0.82 || !is_attached_script_token(tok, dst_tokens, x_tol) {
             continue;
         }
         let near_same_band_host = src_tokens.iter().enumerate().any(|(j, other)| {
@@ -129,11 +134,7 @@ fn rebuild_band_runs_from_raw(band: &mut RowBand) {
     band.runs = runs;
 }
 
-fn is_superscript_band_for(
-    cand: &RowBand,
-    host: &RowBand,
-    above: Option<&RowBand>,
-) -> bool {
+fn is_superscript_band_for(cand: &RowBand, host: &RowBand, above: Option<&RowBand>) -> bool {
     if cand.raw_tokens.is_empty() || host.raw_tokens.is_empty() {
         return false;
     }
@@ -155,11 +156,7 @@ fn is_superscript_band_for(
     all_tokens_are_attached_scripts(cand, host)
 }
 
-fn is_subscript_band_for(
-    cand: &RowBand,
-    host: &RowBand,
-    below: Option<&RowBand>,
-) -> bool {
+fn is_subscript_band_for(cand: &RowBand, host: &RowBand, below: Option<&RowBand>) -> bool {
     if cand.raw_tokens.is_empty() || host.raw_tokens.is_empty() {
         return false;
     }
@@ -309,7 +306,9 @@ fn header_occupied_col_indices(
             continue;
         }
         if let Some((best, _)) = cols.iter().enumerate().min_by(|(_, a), (_, b)| {
-            (a.center() - rcx).abs().total_cmp(&(b.center() - rcx).abs())
+            (a.center() - rcx)
+                .abs()
+                .total_cmp(&(b.center() - rcx).abs())
         }) && !occ.contains(&best)
         {
             occ.push(best);
@@ -413,7 +412,10 @@ fn detect_centered_body_label_cols(
     if prev_occ.len() < 2 || next_occ.len() < 2 {
         return None;
     }
-    if occ.iter().any(|c| prev_occ.contains(c) || next_occ.contains(c)) {
+    if occ
+        .iter()
+        .any(|c| prev_occ.contains(c) || next_occ.contains(c))
+    {
         return None;
     }
     let gap_up = prev.baseline - curr.baseline;
@@ -479,10 +481,13 @@ pub(super) fn split_grouped_slot_with_multirow(
             && occ.len() <= 2
             && occ.len() < max_occ
             && occ.iter().all(|&c| c <= 1)
-            && slot_bands.iter().filter(|other| {
-                let o = occupied_col_indices(other, cols);
-                o.len() >= 2 && occ.iter().all(|c| !o.contains(c))
-            }).count()
+            && slot_bands
+                .iter()
+                .filter(|other| {
+                    let o = occupied_col_indices(other, cols);
+                    o.len() >= 2 && occ.iter().all(|c| !o.contains(c))
+                })
+                .count()
                 >= 2;
         if occ.len() >= 2 && !is_low_occ_label {
             primary.push(band.clone());

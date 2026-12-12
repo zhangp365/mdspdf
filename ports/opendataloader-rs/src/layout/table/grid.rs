@@ -740,12 +740,12 @@ fn gap_has_standalone_table_heading(
     if trimmed.is_empty() {
         return false;
     }
-    let cn_section = trimmed.starts_with([
-        '一', '二', '三', '四', '五', '六', '七', '八', '九', '十',
-    ]) && trimmed
-        .chars()
-        .nth(1)
-        .is_some_and(|c| matches!(c, '、' | '.' | '．'));
+    let cn_section = trimmed
+        .starts_with(['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'])
+        && trimmed
+            .chars()
+            .nth(1)
+            .is_some_and(|c| matches!(c, '、' | '.' | '．'));
     cn_section || crate::layout::caption::is_caption_or_note_text(trimmed)
 }
 

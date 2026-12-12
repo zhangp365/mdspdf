@@ -513,8 +513,7 @@ fn collect_single_page_stats(page: &[LayoutNode], sorted: &[usize]) -> Option<Si
             _ => {}
         }
     }
-    if text_nodes.len() < SINGLE_PAGE_STRONG_MIN_NODES
-        || total_chars < SINGLE_PAGE_STRONG_MIN_CHARS
+    if text_nodes.len() < SINGLE_PAGE_STRONG_MIN_NODES || total_chars < SINGLE_PAGE_STRONG_MIN_CHARS
     {
         return None;
     }
@@ -542,7 +541,12 @@ fn median_font_size(nodes: &[(usize, f32)]) -> f32 {
     sizes[sizes.len() / 2]
 }
 
-fn is_skippable_edge_image(node: &LayoutNode, bounds: BBox, margin_limit: f32, is_header: bool) -> bool {
+fn is_skippable_edge_image(
+    node: &LayoutNode,
+    bounds: BBox,
+    margin_limit: f32,
+    is_header: bool,
+) -> bool {
     let LayoutNode::Image(img) = node else {
         return false;
     };
@@ -588,7 +592,10 @@ fn collect_single_page_edge_candidates(
             (b.top.0 - bounds.bottom.0).max(0.0)
         };
         if dist_from_edge <= margin_limit && edge_candidates.len() < SINGLE_PAGE_MAX_BAND_NODES {
-            if matches!(node, LayoutNode::Table(_) | LayoutNode::List(_) | LayoutNode::Image(_)) {
+            if matches!(
+                node,
+                LayoutNode::Table(_) | LayoutNode::List(_) | LayoutNode::Image(_)
+            ) {
                 body_boundary_y.get_or_insert(if is_header { b.top.0 } else { b.bottom.0 });
                 break;
             }
@@ -734,8 +741,10 @@ fn classify_single_page_edge_node(node: &LayoutNode, ctx: &EdgeEvalContext<'_>) 
         && is_journal_citation_edge_line(text, char_count)
         && ctx.dist_from_edge <= ctx.strict_limit
         && fs <= (median_fs * 1.25).max(median_fs + 1.5);
-    let is_footnote_or_prose =
-        !is_meta && !is_journal && !is_micro_legal && looks_like_footnote_or_prose(text, char_count);
+    let is_footnote_or_prose = !is_meta
+        && !is_journal
+        && !is_micro_legal
+        && looks_like_footnote_or_prose(text, char_count);
     if is_meta
         || is_journal
         || is_strong_single_page_edge_node(
@@ -856,12 +865,7 @@ fn next_candidate_gap(
     Some(gap)
 }
 
-fn is_companion_vertical_neighbor_bbox(
-    prev_b: BBox,
-    b: BBox,
-    fs: f32,
-    is_header: bool,
-) -> bool {
+fn is_companion_vertical_neighbor_bbox(prev_b: BBox, b: BBox, fs: f32, is_header: bool) -> bool {
     let same_baseline = (prev_b.center().1.0 - b.center().1.0).abs() <= fs.max(6.0);
     let close_vertically = if is_header {
         (prev_b.bottom.0 - b.top.0).abs() <= fs * 1.5
@@ -884,7 +888,10 @@ fn detect_all_caps_institution_header(
         };
         let text = raw_text.trim();
         let chars = text.chars().count();
-        if fs > median_fs * 0.88 || !(4..=72).contains(&chars) || !looks_mostly_uppercase_header(text) {
+        if fs > median_fs * 0.88
+            || !(4..=72).contains(&chars)
+            || !looks_mostly_uppercase_header(text)
+        {
             break;
         }
         group.push(idx);
@@ -1185,8 +1192,25 @@ fn is_edge_page_numbered_running_line(text: &str, char_count: usize, is_extreme:
     let prev_lower = tokens[tokens.len() - 2].to_ascii_lowercase();
     let prose_before_num = matches!(
         prev_lower.as_str(),
-        "of" | "in" | "to" | "for" | "at" | "by" | "on" | "and" | "or" | "the" | "a" | "an"
-            | "table" | "figure" | "fig." | "section" | "chapter" | "part" | "step" | "no."
+        "of" | "in"
+            | "to"
+            | "for"
+            | "at"
+            | "by"
+            | "on"
+            | "and"
+            | "or"
+            | "the"
+            | "a"
+            | "an"
+            | "table"
+            | "figure"
+            | "fig."
+            | "section"
+            | "chapter"
+            | "part"
+            | "step"
+            | "no."
     );
     if is_short_page_int(last)
         && !prose_before_num
@@ -1306,7 +1330,10 @@ fn is_legal_disclaimer_footer(text: &str) -> bool {
 }
 
 fn is_decorative_rule_text(text: &str) -> bool {
-    text.len() >= 10 && text.chars().all(|c| matches!(c, '_' | '-' | '─' | '—' | '='))
+    text.len() >= 10
+        && text
+            .chars()
+            .all(|c| matches!(c, '_' | '-' | '─' | '—' | '='))
 }
 
 fn is_running_metadata_text(text: &str) -> bool {

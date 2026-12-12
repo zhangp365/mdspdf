@@ -227,11 +227,7 @@ fn resolve_target_cells(table: &Table, bbox: BBox) -> Vec<CellId> {
     Vec::new()
 }
 
-fn select_borderless_atomic_cell(
-    span: &StyledSpan,
-    table: &Table,
-    cell_ids: &[CellId],
-) -> CellId {
+fn select_borderless_atomic_cell(span: &StyledSpan, table: &Table, cell_ids: &[CellId]) -> CellId {
     let max_overlap = || {
         cell_ids
             .iter()
@@ -633,24 +629,17 @@ fn normalize_table_structure_with_buckets(
     if raw_items.is_empty() || table.is_text_block() || table.is_one_cell_table() {
         return (table, orig_buckets);
     }
-    let (table, orig_buckets) = super::bordered_refine::subdivide_coarse_columns(
-        table,
-        orig_buckets,
-        allow_col_subdivide,
-    );
+    let (table, orig_buckets) =
+        super::bordered_refine::subdivide_coarse_columns(table, orig_buckets, allow_col_subdivide);
     if table.col_count() < MIN_UNDERSEGMENTED_COLUMNS {
         return (table, orig_buckets);
     }
     let orig_rows = table.row_count();
-    let has_wide_body_cell = table.cells.iter().any(|c| {
-        c.col_span >= 2
-            && !table
-                .rows
-                .get(c.row)
-                .is_some_and(|row| row.is_header_row)
-    });
-    let (table, orig_buckets) =
-        normalize_undersegmented_coarse_rows(table, orig_buckets, config);
+    let has_wide_body_cell = table
+        .cells
+        .iter()
+        .any(|c| c.col_span >= 2 && !table.rows.get(c.row).is_some_and(|row| row.is_header_row));
+    let (table, orig_buckets) = normalize_undersegmented_coarse_rows(table, orig_buckets, config);
     if table.row_count() > orig_rows {
         if has_wide_body_cell {
             return super::bordered_refine::subdivide_coarse_columns(
@@ -772,9 +761,10 @@ fn is_splittable_row_span_group(table: &Table, start: usize, end: usize) -> bool
     (start..end).all(|r| {
         !table.rows[r].is_header_row
             && table.rows[r].cell_ids.iter().all(|&cid| {
-                table.cells.get(cid.index()).is_some_and(|c| {
-                    c.col_span == 1 && c.row >= start && c.row + c.row_span <= end
-                })
+                table
+                    .cells
+                    .get(cid.index())
+                    .is_some_and(|c| c.col_span == 1 && c.row >= start && c.row + c.row_span <= end)
             })
     })
 }
@@ -802,7 +792,11 @@ fn detect_row_span_group_sub_bands(
                 continue;
             }
             seen.push(cid);
-            if table.cells.get(cid.index()).is_some_and(|cell| cell.row_span > 1) {
+            if table
+                .cells
+                .get(cid.index())
+                .is_some_and(|cell| cell.row_span > 1)
+            {
                 has_row_span = true;
             }
             if let Some(items) = orig_buckets.get(cid.index()) {
@@ -1563,11 +1557,7 @@ fn bands_look_like_wrapped_prose(bands: &[CoarseSubBand]) -> bool {
     for pair in bands.windows(2) {
         let mut continuations = 0usize;
         let mut shared_cols = 0usize;
-        for (upper, lower) in pair[0]
-            .contents_by_col
-            .iter()
-            .zip(&pair[1].contents_by_col)
-        {
+        for (upper, lower) in pair[0].contents_by_col.iter().zip(&pair[1].contents_by_col) {
             if upper.is_empty() || lower.is_empty() {
                 continue;
             }
@@ -2140,7 +2130,8 @@ fn is_replacement_quality_better(
     if !has_monotonic_row_order(rebuilt) {
         return false;
     }
-    let (orig_oversized, orig_max, orig_excess) = collect_line_stats(original, orig_buckets, config);
+    let (orig_oversized, orig_max, orig_excess) =
+        collect_line_stats(original, orig_buckets, config);
     let (new_oversized, new_max, new_excess) = collect_line_stats(rebuilt, rebuilt_buckets, config);
     new_oversized < orig_oversized || new_max < orig_max || new_excess < orig_excess
 }

@@ -81,7 +81,8 @@ fn build_single_hrule_table(
         return None;
     }
     let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols);
-    let group_spans = multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
+    let group_spans =
+        multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
     if grouped.len() < header_rows + 2
         || !passes_table_guardrails(&grouped, &cols, page_width, false)
     {

@@ -385,7 +385,11 @@ pub(super) fn detect_crossed_single_hrule_tables(
         return Vec::new();
     }
     let mut horizontal = collect_candidate_horizontal_rules(lines, used, existing);
-    horizontal.sort_by(|a, b| b.width().total_cmp(&a.width()).then_with(|| b.y.total_cmp(&a.y)));
+    horizontal.sort_by(|a, b| {
+        b.width()
+            .total_cmp(&a.width())
+            .then_with(|| b.y.total_cmp(&a.y))
+    });
     let mut found = Vec::new();
     for h_rule in &horizontal {
         if let Some(candidate) = build_crossed_single_hrule_table(
@@ -440,8 +444,14 @@ fn build_crossed_single_hrule_table(
     }
     crossers.sort_by(|a, b| a.x.total_cmp(&b.x));
     crossers.dedup_by(|a, b| (a.x - b.x).abs() < 2.0);
-    let top_y = crossers.iter().map(|v| v.top).fold(f32::NEG_INFINITY, f32::max);
-    let bot_y = crossers.iter().map(|v| v.bottom).fold(f32::INFINITY, f32::min);
+    let top_y = crossers
+        .iter()
+        .map(|v| v.top)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bot_y = crossers
+        .iter()
+        .map(|v| v.bottom)
+        .fold(f32::INFINITY, f32::min);
     if crossed_hrule_is_superseded(h_rule, horizontal, bot_y, top_y) {
         return None;
     }
@@ -472,7 +482,16 @@ fn build_crossed_single_hrule_table(
         return None;
     }
     finalize_crossed_single_hrule_table(
-        page, h_rule, &crossers, &xs, &inside, &bands, above_count, bbox, spans, rects,
+        page,
+        h_rule,
+        &crossers,
+        &xs,
+        &inside,
+        &bands,
+        above_count,
+        bbox,
+        spans,
+        rects,
     )
 }
 
@@ -581,7 +600,10 @@ fn merge_collinear_vertical_rules(
             }
         })
         .collect();
-    items.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.bottom.total_cmp(&b.bottom)));
+    items.sort_by(|a, b| {
+        a.x.total_cmp(&b.x)
+            .then_with(|| a.bottom.total_cmp(&b.bottom))
+    });
     let mut out: Vec<MergedVRule> = Vec::new();
     for item in items {
         if let Some(last) = out.last_mut()
@@ -629,10 +651,16 @@ fn build_pure_vertical_table(
     existing: &TableBordersCollection,
     found: &[DetectedClusterTable],
 ) -> Option<DetectedClusterTable> {
-    let top_y = group.iter().map(|r| r.top).fold(f32::NEG_INFINITY, f32::max);
+    let top_y = group
+        .iter()
+        .map(|r| r.top)
+        .fold(f32::NEG_INFINITY, f32::max);
     let bottom_y = group.iter().map(|r| r.bottom).fold(f32::INFINITY, f32::min);
     let xs: Vec<f32> = group.iter().map(|r| r.x).collect();
-    if xs.windows(2).any(|w| w[1] - w[0] < 14.0 || w[1] - w[0] > 180.0) {
+    if xs
+        .windows(2)
+        .any(|w| w[1] - w[0] < 14.0 || w[1] - w[0] > 180.0)
+    {
         return None;
     }
     let has_crossing_hrule = horizontal.iter().any(|h| {
@@ -647,8 +675,16 @@ fn build_pure_vertical_table(
     if inside.len() < 6 {
         return None;
     }
-    let left_edge = inside.iter().map(|s| s.bbox.left.0).fold(xs[0] - 2.0, f32::min) - 2.0;
-    let right_edge = inside.iter().map(|s| s.bbox.right.0).fold(*xs.last()? + 2.0, f32::max) + 2.0;
+    let left_edge = inside
+        .iter()
+        .map(|s| s.bbox.left.0)
+        .fold(xs[0] - 2.0, f32::min)
+        - 2.0;
+    let right_edge = inside
+        .iter()
+        .map(|s| s.bbox.right.0)
+        .fold(*xs.last()? + 2.0, f32::max)
+        + 2.0;
     let bbox = BBox::new(left_edge, bottom_y, right_edge, top_y);
     if overlaps_existing_or_detected(bbox, existing, found) {
         return None;
@@ -661,7 +697,10 @@ fn build_pure_vertical_table(
     if bands.len() < 3 || looks_like_chart_candidate(bbox, &bands, &cols, spans, rects) {
         return None;
     }
-    let multi_rows = bands.iter().filter(|b| count_occupied_cols(b, &cols) >= 2).count();
+    let multi_rows = bands
+        .iter()
+        .filter(|b| count_occupied_cols(b, &cols) >= 2)
+        .count();
     if multi_rows * 4 < bands.len() * 3
         || has_prose_wall_column(&bands, &cols)
         || looks_like_newspaper_or_prose_columns(&bands, &cols, bbox)
@@ -670,7 +709,10 @@ fn build_pure_vertical_table(
     }
     let mut table = build_table_from_bands(page, &bands, &cols, None, 0, &[], &[], true)?;
     apply_measured_x_bounds(&mut table, bounds, left_edge, right_edge);
-    let used_line_indices = group.iter().flat_map(|r| r.line_indices.iter().copied()).collect();
+    let used_line_indices = group
+        .iter()
+        .flat_map(|r| r.line_indices.iter().copied())
+        .collect();
     table.verify_topology().then_some(DetectedClusterTable {
         table,
         double_rule_ys: Vec::new(),

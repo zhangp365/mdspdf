@@ -126,8 +126,16 @@ fn build_table_from_header_chain(
         return None;
     }
     let x_coords = header_chain_x_coords(chain);
-    let (y_coords, used_line_indices) =
-        resolve_body_rows_below_header(header_top, header_bottom, left, right, &x_coords, spans, rules, rects)?;
+    let (y_coords, used_line_indices) = resolve_body_rows_below_header(
+        header_top,
+        header_bottom,
+        left,
+        right,
+        &x_coords,
+        spans,
+        rules,
+        rects,
+    )?;
     let bbox = BBox::new(left, *y_coords.last()?, right, header_top);
     if overlaps_existing_or_detected(bbox, existing, detected) {
         return None;
@@ -205,7 +213,15 @@ fn resolve_body_rows_below_header(
             &aligned_rules,
         );
     }
-    collect_shaded_or_gap_body_rows(header_top, header_bottom, left, right, x_coords, spans, rects)
+    collect_shaded_or_gap_body_rows(
+        header_top,
+        header_bottom,
+        left,
+        right,
+        x_coords,
+        spans,
+        rects,
+    )
 }
 
 fn collect_ruled_body_rows(
@@ -237,7 +253,8 @@ fn collect_ruled_body_rows(
         {
             break;
         }
-        let occupied = count_occupied_cols_in_slot(&slot_spans, x_coords, left, right, rule.y, prev_y);
+        let occupied =
+            count_occupied_cols_in_slot(&slot_spans, x_coords, left, right, rule.y, prev_y);
         if occupied < 2 {
             break;
         }
@@ -271,12 +288,7 @@ fn slot_contains_prose_or_note(
         .any(|band| band_crosses_column_boundaries(band, x_coords, left, right))
 }
 
-fn band_crosses_column_boundaries(
-    band: &RowBand,
-    x_coords: &[f32],
-    left: f32,
-    right: f32,
-) -> bool {
+fn band_crosses_column_boundaries(band: &RowBand, x_coords: &[f32], left: f32, right: f32) -> bool {
     let internal = if x_coords.len() > 2 {
         &x_coords[1..x_coords.len() - 1]
     } else {
@@ -364,8 +376,14 @@ fn collect_shaded_or_gap_body_rows(
     let multi_rows = row_bands
         .iter()
         .filter(|b| {
-            count_occupied_cols_in_slot(spans, x_coords, left, right, b.bottom_y - 0.5, b.top_y + 0.5)
-                >= 2
+            count_occupied_cols_in_slot(
+                spans,
+                x_coords,
+                left,
+                right,
+                b.bottom_y - 0.5,
+                b.top_y + 0.5,
+            ) >= 2
         })
         .count();
     let has_body_shading = rects.iter().any(|r| {

@@ -71,9 +71,25 @@ fn filtered_empty_guardrail_flags_dropped_visible_text_but_allows_blank_and_hf_o
 #[test]
 fn single_page_hf_strips_running_furniture_over_full_page_scan_and_preserves_body() {
     let mut spans = vec![
-        make_raw_span("xxiv   Research handbook on freshwater law", 60.0, 742.0, 340.0, 751.0, 9.0, 742.0),
+        make_raw_span(
+            "xxiv   Research handbook on freshwater law",
+            60.0,
+            742.0,
+            340.0,
+            751.0,
+            9.0,
+            742.0,
+        ),
         make_raw_span("US 6,592,066 B1", 240.0, 760.0, 350.0, 773.0, 13.5, 760.0),
-        make_raw_span("Comunicar, v. XVII, 2009; ISSN: 1134-3478", 120.0, 22.0, 420.0, 30.0, 8.0, 22.0),
+        make_raw_span(
+            "Comunicar, v. XVII, 2009; ISSN: 1134-3478",
+            120.0,
+            22.0,
+            420.0,
+            30.0,
+            8.0,
+            22.0,
+        ),
         make_raw_span("Página 6 / 12", 480.0, 22.0, 560.0, 32.0, 11.0, 22.0),
     ];
     for i in 0..10 {
@@ -165,9 +181,30 @@ fn shaded_header_cells_and_horizontal_rules_recover_comparison_table() {
         make_raw_span("典型企业", 800.0, 412.0, 860.0, 424.0, 12.0, 412.0),
     ];
     let rows = [
-        (360.0, "云服务提供商", "以物联网为抓手带动上层应用服务业绩增长", "目前多以提供底层计算资源与应用使能平台为主", "在互联网领域中积累了丰富的技术商业与生态优势经验", "阿里云、腾讯云、百度云、亚马逊等"),
-        (280.0, "通信领域厂商", "获得流量业务收入并战略布局物联网新机遇", "多以连接管理平台及应用使能平台主要功能为主", "在连接管理平台具有绝对优势并拥有全球通用连接能力", "中国电信天翼物联、中国移动、华为云等"),
-        (210.0, "软件系统服务商", "解决内部开发效率与系统集成优化产品服务", "以应用开发平台和行业数字化系统服务内容为主", "擅长软件设计生产管理运维具备丰富行业开发服务经验", "紫光云、广联达筑联、用友网络等"),
+        (
+            360.0,
+            "云服务提供商",
+            "以物联网为抓手带动上层应用服务业绩增长",
+            "目前多以提供底层计算资源与应用使能平台为主",
+            "在互联网领域中积累了丰富的技术商业与生态优势经验",
+            "阿里云、腾讯云、百度云、亚马逊等",
+        ),
+        (
+            280.0,
+            "通信领域厂商",
+            "获得流量业务收入并战略布局物联网新机遇",
+            "多以连接管理平台及应用使能平台主要功能为主",
+            "在连接管理平台具有绝对优势并拥有全球通用连接能力",
+            "中国电信天翼物联、中国移动、华为云等",
+        ),
+        (
+            210.0,
+            "软件系统服务商",
+            "解决内部开发效率与系统集成优化产品服务",
+            "以应用开发平台和行业数字化系统服务内容为主",
+            "擅长软件设计生产管理运维具备丰富行业开发服务经验",
+            "紫光云、广联达筑联、用友网络等",
+        ),
     ];
     for (y, c0, c1, c2, c3, c4) in rows {
         spans.push(make_raw_span(c0, 55.0, y, 140.0, y + 12.0, 12.0, y));
@@ -313,7 +350,9 @@ fn watermarked_ocr_scan_retains_invisible_text_and_emits_ocr_layer_flag() {
     );
     assert!(output.pages[0].has_ocr_text_layer);
     assert!(
-        output.combined_markdown().contains("Invisible OCR body text preserved"),
+        output
+            .combined_markdown()
+            .contains("Invisible OCR body text preserved"),
         "{}",
         output.combined_markdown()
     );
