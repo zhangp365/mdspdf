@@ -157,25 +157,32 @@ def verify_stage5_tables_and_jpeg(work, root, record):
     jpeg_images = work / "jpeg-images"
     img_result = record("pdf jpeg+smask images", "extract-images", jpeg_pdf, "-o", jpeg_images)
     assert len(img_result["images"]) == 1 and img_result["images"][0]["format"] == "png", img_result
-    verify_stage6_partial_delivery(work, record)
+    verify_stage6_partial_delivery(work, record, root)
 
 
-def write_mixed_ocr_pdf(path):
+def write_mixed_ocr_pdf(path, root):
+    # 第 2 页是整页 JPEG 扫描图且无文字层：空白页现被视为可交付，
+    # needs_ocr 拦截必须由真实扫描图页触发（与 m1 集成测试一致）。
+    jpeg_bytes = (root / "tests/fixtures/tiny.jpg").read_bytes()
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /XObject << /Im1 8 0 R >> >> >>",
         pdf_stream(b"", b"BT /F1 12 Tf 72 720 Td (Stage 6 readable page one content for partial delivery check.) Tj ET"),
-        pdf_stream(b"", b""),
+        pdf_stream(b"", b"q 612 0 0 792 0 0 cm /Im1 Do Q"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        pdf_stream(
+            b"/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+            jpeg_bytes,
+        ),
     ]
     write_minimal_pdf(path, objects)
 
 
-def verify_stage6_partial_delivery(work, record):
+def verify_stage6_partial_delivery(work, record, root):
     mixed_pdf = work / "混合 扫描.pdf"
-    write_mixed_ocr_pdf(mixed_pdf)
+    write_mixed_ocr_pdf(mixed_pdf, root)
     blocked = work / "partial-blocked.md"
     denied = record("pdf needs_ocr blocks default", mixed_pdf, "-o", blocked, code=4)
     assert denied["error"]["code"] == "needs_ocr" and not blocked.exists(), denied
