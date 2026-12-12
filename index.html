@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</title>
-  <meta name="description" content="Benchmarked mdspdf across 5 public suites (675 real-world PDFs): 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB peak RAM, and 100% blind-test pass across 3 AI coding agents.">
+  <meta name="description" content="Benchmarked mdspdf across 5 public suites (675 real-world PDFs): 0.879 overall on opendataloader-bench, 0.87s on a 60-page report, 8.25 MiB peak RAM, and 100% blind-test pass across 3 AI coding agents.">
   <meta property="og:type" content="article">
   <meta property="og:title" content="I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try">
-  <meta property="og:description" content="Pure-Rust PDF-to-Markdown &amp; CLI toolkit: 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB RAM, zero Python/JVM, built for AI Agents.">
+  <meta property="og:description" content="Pure-Rust PDF-to-Markdown &amp; CLI toolkit: 0.879 overall on opendataloader-bench, 0.87s on a 60-page report, 8.25 MiB RAM, zero Python/JVM, built for AI Agents.">
   <meta property="og:url" content="https://zhangp365.github.io/mdspdf/">
   <meta property="og:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="12.4 MB Single-Binary Rust PDF Toolkit Benchmarked on 675 Real-World PDFs">
-  <meta name="twitter:description" content="0.879 overall on opendataloader-bench, 0.63s on a 58-page EIA report, 8.25 MiB RAM, and 100% AI Agent blind pass.">
+  <meta name="twitter:description" content="0.879 overall on opendataloader-bench, 0.87s on a 60-page EIA report, 8.25 MiB RAM, and 100% AI Agent blind pass.">
   <meta name="twitter:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css?v=2">
@@ -49,6 +49,8 @@
         <span>675 Real-World PDFs · 5 Public Suites</span>
         <span>·</span>
         <time datetime="2026-12-05">December 5, 2026</time>
+        <span>·</span>
+        <span class="pill">Updated Dec 12, 2026</span>
       </div>
       <h1>I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</h1>
       <p class="hero-lead">
@@ -64,8 +66,8 @@
           <div class="metric-label">Overall on 200-PDF opendataloader-bench</div>
         </div>
         <div class="metric-card">
-          <div class="metric-value blue">0.63 s</div>
-          <div class="metric-label">Full 58-page EIA report (92 pages/sec)</div>
+          <div class="metric-value blue">0.87 s</div>
+          <div class="metric-label">Full 60-page EIA report (69 pages/sec)</div>
         </div>
         <div class="metric-card">
           <div class="metric-value green">8.25 MiB</div>
@@ -81,6 +83,10 @@
 
   <main class="article-wrap">
     <div class="prose">
+      <div class="callout">
+        <div class="callout-title">Update — December 12, 2026</div>
+        <p>All numbers on this page have been updated as of December 12, 2026.</p>
+      </div>
       <p>If you feed PDFs into an LLM or let an AI Agent organize documents, you have probably hit both of these walls:</p>
       <ul>
         <li><strong>Heavy deep-learning suites</strong>: The Python stack and model weights alone eat 2–3 GB. Parsing a 50-page report spins up your fans and takes minutes.</li>
@@ -101,7 +107,7 @@
       <div class="callout">
         <div class="callout-title">Why it feels different from typical PDF tools</div>
         <ol>
-          <li><strong>Reads like plain text, ships as one binary</strong>: 12.4 MB on Windows and 14.8 MB on Linux, statically linked with zero external dependencies. A full 58-page energy report converts in <strong>0.63 seconds</strong> at <strong>8.25 MiB</strong> peak RAM.</li>
+          <li><strong>Reads like plain text, ships as one binary</strong>: 12.4 MB on Windows and 14.8 MB on Linux, statically linked with zero external dependencies. A full 60-page energy report converts in <strong>0.87 seconds</strong> at <strong>8.25 MiB</strong> peak RAM.</li>
           <li><strong>Top-tier open-source rule-based quality</strong>: Scores <strong>0.879</strong> overall on the 200-PDF <code>opendataloader-bench</code>, ranks <strong>#3</strong> in multi-column reading order, and delivers a big jump in complex merged-table fidelity.</li>
           <li><strong>Built from day one as an AI Agent Swiss Army knife</strong>: Works with zero MCP setup and zero bloated SKILL prompts, hitting a <strong>100% delivery rate</strong> across three coding agents in blind tests. Beyond Markdown, it handles merging, splitting, page selection, rotation, AES-256 encryption, image extraction, and Word export.</li>
         </ol>
@@ -146,7 +152,7 @@
         <span class="zoom-hint">Click to zoom</span>
       </div>
       <figcaption>
-        <span>Fig 2. 58-page report runtime, total dependency size, and same-machine 45-PDF showdown vs Java upstream.</span>
+        <span>Fig 2. 60-page report runtime, total dependency size, and same-machine 45-PDF showdown vs Java upstream.</span>
         <span>Click image for full resolution</span>
       </figcaption>
     </figure>
@@ -154,7 +160,7 @@
     <div class="prose">
       <p>What those numbers feel like in practice:</p>
       <ul>
-        <li><strong>Long reports finish in a blink</strong>: A full 58-page U.S. Energy Information Administration (EIA) report packed with data tables took <code>mdspdf</code> <strong>0.63 seconds</strong> (92 pages/sec). On the same benchmark, MarkItDown took 4.5 s, PyMuPDF4LLM took 13.1 s, MinerU took ~1 minute, and Docling took nearly 4 minutes.</li>
+        <li><strong>Long reports finish in a blink</strong>: A full 60-page U.S. Energy Information Administration (EIA) report packed with data tables took <code>mdspdf</code> <strong>0.87 seconds</strong> (69 pages/sec). On the same benchmark, MarkItDown took 4.5 s, PyMuPDF4LLM took 13.1 s, MinerU took ~1 minute, and Docling took nearly 4 minutes.</li>
         <li><strong>Tiny disk and RAM footprint</strong>: One <strong>12.4 MB</strong> binary versus 1.8–2.7 GB model bundles. Across 45 PDFs on the same machine, the Java edition boots a JVM every run (1.44 s median cold start, 675 MiB peak RAM). <code>mdspdf</code> finishes cold start in a median of <strong>89 ms</strong> (<strong>16.2× faster</strong>) with <strong>8.25 MiB</strong> peak process-tree RAM (<strong>98.8% less memory</strong>).</li>
         <li><strong>Rock-solid under concurrency</strong>: Running 3 rounds of 16 parallel mixed tasks (48 jobs total) finishes in 0.44 s on Linux and 3.59 s on Windows, cleaning up temp files and child processes even after a hard kill.</li>
       </ul>
