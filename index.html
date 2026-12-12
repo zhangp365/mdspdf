@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</title>
+  <title>I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</title>
   <meta name="description" content="Benchmarked mdspdf across 5 public suites (675 real-world PDFs): 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB peak RAM, and 100% blind-test pass across 3 AI coding agents.">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try">
+  <meta property="og:title" content="I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try">
   <meta property="og:description" content="Pure-Rust PDF-to-Markdown &amp; CLI toolkit: 0.879 overall on opendataloader-bench, 0.63s on a 58-page report, 8.25 MiB RAM, zero Python/JVM, built for AI Agents.">
   <meta property="og:url" content="https://zhangp365.github.io/mdspdf/">
   <meta property="og:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="11.7 MB Single-Binary Rust PDF Toolkit Benchmarked on 675 Real-World PDFs">
+  <meta name="twitter:title" content="12.4 MB Single-Binary Rust PDF Toolkit Benchmarked on 675 Real-World PDFs">
   <meta name="twitter:description" content="0.879 overall on opendataloader-bench, 0.63s on a 58-page EIA report, 8.25 MiB RAM, and 100% AI Agent blind pass.">
   <meta name="twitter:image" content="https://zhangp365.github.io/mdspdf/assets/01-odl-bench-ranking.png">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -25,7 +25,7 @@
       <a class="brand" href="#">
         <img src="favicon.svg" alt="mdspdf logo" width="28" height="28">
         <span>mdspdf</span>
-        <span class="brand-tag">11.7 MB Rust CLI</span>
+        <span class="brand-tag">12.4 MB Rust CLI</span>
       </a>
       <nav class="nav-links" aria-label="Article sections">
         <a href="#quality">Quality</a>
@@ -50,7 +50,7 @@
         <span>·</span>
         <time datetime="2026-12-05">December 5, 2026</time>
       </div>
-      <h1>I Ran an 11.7 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</h1>
+      <h1>I Ran a 12.4 MB Single-Binary Rust Tool on 675 Real-World PDFs: Why mdspdf Is Worth a Try</h1>
       <p class="hero-lead">
         Google's PDFium, battle-tested <code>qpdf</code>, and a pure-Rust layout engine packed into one standalone binary—zero Python, zero Java, zero model downloads.
       </p>
@@ -88,7 +88,7 @@
       </ul>
       <p>
         <strong><a href="https://github.com/zhangp365/mdspdf" target="_blank" rel="noopener">mdspdf</a></strong> takes a third path:
-        <strong>it packs Google's PDFium, the battle-tested <code>qpdf</code> library, and a custom pure-Rust layout engine (<code>opendataloader-rs</code>) into one 11.7 MB standalone executable.</strong>
+        <strong>it packs Google's PDFium, the battle-tested <code>qpdf</code> library, and a custom pure-Rust layout engine (<code>opendataloader-rs</code>) into one 12.4 MB standalone executable.</strong>
       </p>
       <p>Drop it into your <code>PATH</code> and go—zero Python, zero Java, zero model downloads.</p>
       <p>
@@ -101,7 +101,7 @@
       <div class="callout">
         <div class="callout-title">Why it feels different from typical PDF tools</div>
         <ol>
-          <li><strong>Reads like plain text, ships as one binary</strong>: 11.7 MB on Windows and 14.1 MB on Linux, statically linked with zero external dependencies. A full 58-page energy report converts in <strong>0.63 seconds</strong> at <strong>8.25 MiB</strong> peak RAM.</li>
+          <li><strong>Reads like plain text, ships as one binary</strong>: 12.4 MB on Windows and 14.8 MB on Linux, statically linked with zero external dependencies. A full 58-page energy report converts in <strong>0.63 seconds</strong> at <strong>8.25 MiB</strong> peak RAM.</li>
           <li><strong>Top-tier open-source rule-based quality</strong>: Scores <strong>0.879</strong> overall on the 200-PDF <code>opendataloader-bench</code>, ranks <strong>#3</strong> in multi-column reading order, and delivers a big jump in complex merged-table fidelity.</li>
           <li><strong>Built from day one as an AI Agent Swiss Army knife</strong>: Works with zero MCP setup and zero bloated SKILL prompts, hitting a <strong>100% delivery rate</strong> across three coding agents in blind tests. Beyond Markdown, it handles merging, splitting, page selection, rotation, AES-256 encryption, image extraction, and Word export.</li>
         </ol>
@@ -155,7 +155,7 @@
       <p>What those numbers feel like in practice:</p>
       <ul>
         <li><strong>Long reports finish in a blink</strong>: A full 58-page U.S. Energy Information Administration (EIA) report packed with data tables took <code>mdspdf</code> <strong>0.63 seconds</strong> (92 pages/sec). On the same benchmark, MarkItDown took 4.5 s, PyMuPDF4LLM took 13.1 s, MinerU took ~1 minute, and Docling took nearly 4 minutes.</li>
-        <li><strong>Tiny disk and RAM footprint</strong>: One <strong>11.7 MB</strong> binary versus 1.8–2.7 GB model bundles. Across 45 PDFs on the same machine, the Java edition boots a JVM every run (1.44 s median cold start, 675 MiB peak RAM). <code>mdspdf</code> finishes cold start in <strong>69 ms</strong> (<strong>20.9× faster</strong>) with <strong>8.25 MiB</strong> peak process-tree RAM (<strong>98.8% less memory</strong>).</li>
+        <li><strong>Tiny disk and RAM footprint</strong>: One <strong>12.4 MB</strong> binary versus 1.8–2.7 GB model bundles. Across 45 PDFs on the same machine, the Java edition boots a JVM every run (1.44 s median cold start, 675 MiB peak RAM). <code>mdspdf</code> finishes cold start in a median of <strong>89 ms</strong> (<strong>16.2× faster</strong>) with <strong>8.25 MiB</strong> peak process-tree RAM (<strong>98.8% less memory</strong>).</li>
         <li><strong>Rock-solid under concurrency</strong>: Running 3 rounds of 16 parallel mixed tasks (48 jobs total) finishes in 0.44 s on Linux and 3.59 s on Windows, cleaning up temp files and child processes even after a hard kill.</li>
       </ul>
       <p>If you batch-convert thousands of local files for a knowledge base or run scripts offline on a laptop or modest VPS, that level of snappiness is hard to give up.</p>
@@ -302,7 +302,7 @@
         <div class="panel-card pros">
           <h3>Where It Shines</h3>
           <ol>
-            <li><strong>Blazing fast and drop-in lightweight</strong>: Single 11.7 MB binary, runs fully offline, millisecond startup, tiny memory footprint.</li>
+            <li><strong>Blazing fast and drop-in lightweight</strong>: Single 12.4 MB binary, runs fully offline, millisecond startup, tiny memory footprint.</li>
             <li><strong>Top-tier digital PDF quality</strong>: Handles multi-column layouts, heading trees, standard and complex spanning tables, and clean CJK text reliably.</li>
             <li><strong>Safe and agent-friendly</strong>: Flags scans and outlined-text pages explicitly instead of failing silently, while covering extraction, editing, encryption, image export, and conversion in one CLI.</li>
           </ol>
