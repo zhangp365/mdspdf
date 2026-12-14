@@ -146,6 +146,14 @@ impl Output {
         &self.staged
     }
 
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    pub fn force(&self) -> bool {
+        self.force
+    }
+
     pub fn commit(self) -> Result<PathBuf, OutputError> {
         let len = fs::metadata(&self.staged)?.len();
         if len == 0 {
@@ -218,12 +226,25 @@ fn file_identity(path: &Path) -> io::Result<(u32, u32, u32)> {
 pub struct DirectoryOutput {
     staged: TempDir,
     destination: PathBuf,
+    force: bool,
 }
 
 impl DirectoryOutput {
     pub fn prepare(destination: &Path) -> Result<Self, OutputError> {
+        Self::prepare_with_force(destination, false)
+    }
+
+    pub fn prepare_with_force(destination: &Path, force: bool) -> Result<Self, OutputError> {
         if destination.try_exists()? {
-            return Err(OutputError::OutputExists(destination.to_path_buf()));
+            if !force {
+                return Err(OutputError::OutputExists(destination.to_path_buf()));
+            }
+            let meta = fs::symlink_metadata(destination)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(OutputError::InvalidDestination(
+                    "资源目录目标已存在且非普通目录",
+                ));
+            }
         }
         let parent = resolve_parent(destination)?;
         let dir_name = destination
@@ -236,6 +257,7 @@ impl DirectoryOutput {
         Ok(Self {
             staged,
             destination: resolved,
+            force,
         })
     }
 
@@ -271,6 +293,28 @@ impl DirectoryOutput {
 
     pub fn commit(self) -> Result<PathBuf, OutputError> {
         Self::verify_quota(self.staged.path())?;
+        if self.force && self.destination.try_exists()? {
+            let meta = fs::symlink_metadata(&self.destination)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(OutputError::InvalidDestination(
+                    "资源目录目标已存在且非普通目录",
+                ));
+            }
+            let backup = self
+                .destination
+                .parent()
+                .ok_or(OutputError::InvalidDestination("缺少输出父目录"))?
+                .join(format!("{}bak-{}", staging_prefix('d'), std::process::id()));
+            let _ = fs::remove_dir_all(&backup);
+            rename_directory_noreplace(&self.destination, &backup)?;
+            if let Err(err) = rename_directory_noreplace(self.staged.path(), &self.destination) {
+                let _ = rename_directory_noreplace(&backup, &self.destination);
+                return Err(err);
+            }
+            let _ = fs::remove_dir_all(&backup);
+            let _ = self.staged.keep();
+            return Ok(self.destination);
+        }
         rename_directory_noreplace(self.staged.path(), &self.destination)?;
         let _ = self.staged.keep();
         Ok(self.destination)

@@ -9,7 +9,10 @@ use opendataloader_rs::{
             grid,
         },
     },
-    model::{BBox, LayoutConfig, LayoutNode, PageIndex, StyledSpan, Table},
+    model::{
+        BBox, FillGeometry, FillRule, FilledRect, LayoutConfig, LayoutNode, PageIndex, PaintOrder,
+        PolygonPath, Pt, Rgba, StyledSpan, Table,
+    },
 };
 use support::mock_page::{
     make_horizontal_line, make_raw_document, make_raw_page, make_raw_span, make_vertical_line,
@@ -713,4 +716,189 @@ fn wide_cell_split_uses_glyph_positions_and_keeps_decimal_values() {
             assert_eq!(table.cell_at(r, 2).unwrap().text(), "7.25");
         }
     }
+}
+
+#[test]
+fn collinear_segmented_table_rules_are_not_consumed_as_underlines() {
+    let spans = vec![
+        make_raw_span(
+            "Current forecast: Oct 6",
+            92.0,
+            696.0,
+            260.0,
+            709.0,
+            10.0,
+            698.0,
+        ),
+        bold_raw("2026", 451.0, 696.0, 20.0, 10.0),
+        bold_raw("2027", 500.0, 696.0, 20.0, 10.0),
+        bold_raw("Brent crude oil spot price", 92.0, 679.0, 120.0, 10.0),
+        make_raw_span(
+            "(dollars per gallon)",
+            216.0,
+            679.0,
+            295.0,
+            689.0,
+            10.0,
+            681.0,
+        ),
+        bold_raw("$96", 456.0, 679.0, 15.0, 10.0),
+        bold_raw("$84", 505.0, 679.0, 15.0, 10.0),
+        make_raw_span("Previous forecast", 106.0, 663.0, 175.0, 676.0, 10.0, 665.0),
+        make_raw_span("$91", 456.0, 663.0, 471.0, 676.0, 10.0, 665.0),
+        make_raw_span("$74", 505.0, 663.0, 520.0, 676.0, 10.0, 665.0),
+        make_raw_span("Percentage change", 113.0, 647.0, 189.0, 660.0, 10.0, 649.0),
+        make_raw_span("6%", 459.0, 647.0, 471.0, 660.0, 10.0, 649.0),
+        make_raw_span("14%", 503.0, 647.0, 519.0, 660.0, 10.0, 649.0),
+    ];
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    for y in [695.6, 679.0, 662.9, 646.8] {
+        page.lines.push(make_horizontal_line(86.4, 406.9, y, 1.0));
+        page.lines.push(make_horizontal_line(408.0, 476.3, y, 1.0));
+        page.lines.push(make_horizontal_line(477.5, 524.9, y, 1.0));
+    }
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert_eq!(table.col_count(), 3);
+    assert_eq!(table.row_count(), 4);
+    assert!(table.cell_at(1, 0).unwrap().text().contains("Brent"));
+    assert_eq!(table.cell_at(1, 1).unwrap().text(), "$96");
+    assert_eq!(table.cell_at(3, 2).unwrap().text(), "14%");
+}
+
+#[test]
+fn near_bottom_rule_attaches_truncated_vertical_divider() {
+    let mut spans = vec![
+        bold_raw("2025", 200.0, 745.0, 30.0, 8.0),
+        bold_raw("Year", 520.0, 745.0, 30.0, 8.0),
+        bold_raw("Q1", 160.0, 737.0, 18.0, 8.0),
+        bold_raw("Q2", 240.0, 737.0, 18.0, 8.0),
+        bold_raw("2025", 520.0, 737.0, 22.0, 8.0),
+    ];
+    for i in 0..8 {
+        let y = 720.0 - i as f32 * 10.0;
+        let label = if i == 7 {
+            "Net energy for load"
+        } else {
+            "Natural gas"
+        };
+        spans.push(make_raw_span(label, 28.0, y, 120.0, y + 7.0, 7.0, y));
+        spans.push(make_raw_span("41.0", 160.0, y, 180.0, y + 7.0, 7.0, y));
+        spans.push(make_raw_span("47.9", 240.0, y, 260.0, y + 7.0, 7.0, y));
+        spans.push(make_raw_span("203.7", 520.0, y, 545.0, y + 7.0, 7.0, y));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = vec![
+        make_horizontal_line(18.5, 592.2, 754.2, 0.8),
+        make_horizontal_line(140.7, 592.2, 744.4, 0.8),
+        make_horizontal_line(18.5, 592.2, 736.4, 0.8),
+        make_horizontal_line(18.1, 592.6, 646.0, 0.8),
+        make_vertical_line(140.0, 736.0, 754.0, 0.8),
+        make_vertical_line(501.3, 655.0, 754.0, 0.8),
+    ];
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let table = only_table(&doc.pages[0].nodes);
+    assert!(table.row_count() >= 10, "rows={}", table.row_count());
+    assert!(table.text().contains("Net energy for load"));
+}
+
+#[test]
+fn white_rules_on_white_background_are_filtered_while_dark_header_rules_remain() {
+    let spans = vec![
+        make_raw_span(
+            "(a) Footnote line one.",
+            20.0,
+            160.0,
+            260.0,
+            170.0,
+            8.0,
+            162.0,
+        ),
+        make_raw_span(
+            "(b) Footnote line two.",
+            20.0,
+            145.0,
+            260.0,
+            155.0,
+            8.0,
+            147.0,
+        ),
+        make_raw_span(
+            "(c) Footnote line three.",
+            20.0,
+            130.0,
+            260.0,
+            140.0,
+            8.0,
+            132.0,
+        ),
+    ];
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    for y in [174.0, 158.0, 143.0, 126.0] {
+        let mut line = make_horizontal_line(18.0, 592.0, y, 0.8);
+        line.color = Rgba::WHITE;
+        page.lines.push(line);
+    }
+    for x in [18.0, 592.0] {
+        let mut line = make_vertical_line(x, 126.0, 174.0, 0.8);
+        line.color = Rgba::WHITE;
+        page.lines.push(line);
+    }
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::Table(_)))
+    );
+}
+
+#[test]
+fn stacked_bar_and_area_polygon_charts_with_currency_ticks_are_not_tables() {
+    let mut spans = vec![
+        make_raw_span("$1.20", 300.0, 200.0, 326.0, 208.0, 8.0, 201.0),
+        make_raw_span("$0.80", 300.0, 180.0, 326.0, 188.0, 8.0, 181.0),
+        make_raw_span("$0.40", 300.0, 160.0, 326.0, 168.0, 8.0, 161.0),
+        make_raw_span("$0.00", 300.0, 140.0, 326.0, 148.0, 8.0, 141.0),
+        make_raw_span("-$0.40", 296.0, 120.0, 326.0, 128.0, 8.0, 121.0),
+        make_raw_span("0.81", 390.0, 192.0, 412.0, 200.0, 8.0, 193.0),
+        make_raw_span("-0.35", 418.0, 120.0, 438.0, 128.0, 8.0, 121.0),
+        make_raw_span("2024", 340.0, 102.0, 360.0, 110.0, 8.0, 103.0),
+        make_raw_span("2025", 365.0, 102.0, 385.0, 110.0, 8.0, 103.0),
+        make_raw_span("2026", 390.0, 102.0, 410.0, 110.0, 8.0, 103.0),
+        make_raw_span("2027", 418.0, 102.0, 438.0, 110.0, 8.0, 103.0),
+    ];
+    let mut page = make_raw_page(0, 612.0, 792.0, std::mem::take(&mut spans));
+    for y in [204.0, 184.0, 164.0, 144.0, 124.0, 114.0] {
+        page.lines.push(make_horizontal_line(332.0, 442.0, y, 0.5));
+    }
+    for x in [332.0, 387.0, 442.0] {
+        page.lines.push(make_vertical_line(x, 114.0, 204.0, 0.5));
+    }
+    for (idx, x) in [342.0, 368.0, 394.0, 420.0].into_iter().enumerate() {
+        let bbox = BBox::new(x, 130.0, x + 11.0, 144.0 + idx as f32 * 4.0);
+        page.rects.push(FilledRect {
+            bbox,
+            fill_color: Rgba::new(1, 56, 82, 255),
+            paint_order: PaintOrder(idx as u32),
+            is_exact_rect: false,
+            color_uncertain: false,
+            geometry: FillGeometry::Polygon(PolygonPath {
+                subpaths: vec![vec![
+                    (Pt(bbox.left.0), Pt(bbox.bottom.0)),
+                    (Pt(bbox.right.0), Pt(bbox.bottom.0)),
+                    (Pt(bbox.right.0), Pt(bbox.top.0)),
+                ]],
+                fill_rule: FillRule::Winding,
+            }),
+            is_clipped_non_rect: false,
+        });
+    }
+    let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n, LayoutNode::Table(_)))
+    );
 }

@@ -101,16 +101,13 @@ pub(super) fn run_convert(
 ) -> Result<()> {
     let extracted = readable_pages(task, info, extractor, report, warnings)?;
     let processed = extracted.iter().map(|p| p.page).collect::<Vec<_>>();
-    let media = if matches!(
-        task.spec,
-        TaskSpec::ConvertPdf {
-            target: PdfTarget::Docx,
-            ..
-        }
-    ) {
-        Some(docx_media(task, pdf, &processed, report, warnings)?)
-    } else {
-        None
+    let media_plan = media_extraction_plan(&task.spec);
+    let media = match &media_plan {
+        Some((subdir, link_prefix)) => Some((
+            link_prefix.as_str(),
+            extract_page_media(task, pdf, &processed, subdir, report, warnings)?,
+        )),
+        None => None,
     };
     let plain = matches!(
         task.spec,
@@ -127,20 +124,8 @@ pub(super) fn run_convert(
         } else {
             page.markdown.trim().to_owned()
         };
-        if !plain && let Some(media) = &media {
-            for image in media.iter().filter(|i| {
-                i["pages"]
-                    .as_array()
-                    .is_some_and(|p| p.contains(&json!(page.page)))
-            }) {
-                if !page_body.is_empty() {
-                    page_body.push_str("\n\n");
-                }
-                page_body.push_str(&format!(
-                    "![](media/{})",
-                    image["file"].as_str().context("无效图片名")?
-                ));
-            }
+        if !plain && let Some((prefix, items)) = &media {
+            append_page_image_links(&mut page_body, page.page, prefix, items)?;
         }
         if page_body.is_empty() {
             continue;
@@ -156,6 +141,54 @@ pub(super) fn run_convert(
     Ok(())
 }
 
+fn media_extraction_plan(spec: &TaskSpec) -> Option<(&'static str, String)> {
+    match spec {
+        TaskSpec::ConvertPdf {
+            target: PdfTarget::Docx | PdfTarget::Html,
+            ..
+        } => Some(("media", "media".to_owned())),
+        TaskSpec::ConvertPdf {
+            target: PdfTarget::Gfm {
+                assets_dir: Some(dir_name),
+            },
+            ..
+        } => Some(("assets", dir_name.clone())),
+        _ => None,
+    }
+}
+
+fn append_page_image_links(
+    page_body: &mut String,
+    page: u32,
+    prefix: &str,
+    media: &[Value],
+) -> Result<()> {
+    for image in media.iter().filter(|i| {
+        i["pages"]
+            .as_array()
+            .is_some_and(|p| p.contains(&json!(page)))
+    }) {
+        if !page_body.is_empty() {
+            page_body.push_str("\n\n");
+        }
+        let file = image["file"].as_str().context("无效图片名")?;
+        page_body.push_str(&format_image_link(prefix, file));
+    }
+    Ok(())
+}
+
+fn format_image_link(prefix: &str, file: &str) -> String {
+    let target = format!("{prefix}/{file}");
+    if target
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>'))
+    {
+        format!("![](<{target}>)")
+    } else {
+        format!("![]({target})")
+    }
+}
+
 pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<()> {
     let output = task.output.as_deref().context("缺少输出路径")?;
     let report = if let Some(bytes) = &task.decrypted {
@@ -167,10 +200,11 @@ pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<
     Ok(())
 }
 
-fn docx_media(
+fn extract_page_media(
     task: &Job,
     pdf: &dyn PdfEngine,
     processed: &[u32],
+    subdir: &str,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<Vec<Value>> {
@@ -178,7 +212,7 @@ fn docx_media(
         .iter()
         .map(|p| PageNumber::try_from(*p).expect("一基页码"))
         .collect::<Vec<_>>();
-    let output = task.workspace.join("media");
+    let output = task.workspace.join(subdir);
     fs::create_dir(&output)?;
     let manifest = images::extract(task, pdf, &pages, &output, warnings)?;
     warnings.retain(|w| w["code"] != "no_images");
@@ -189,6 +223,9 @@ fn docx_media(
     let mut media = Vec::new();
     for image in manifest["images"].as_array().context("无效图片清单")? {
         if image["width"].as_u64().unwrap_or(0) < 16 || image["height"].as_u64().unwrap_or(0) < 16 {
+            if let Some(file) = image["file"].as_str() {
+                let _ = fs::remove_file(output.join(file));
+            }
             skipped.push(
                 json!({"file":image["file"], "pages":image["pages"],"reason":"decorative_image"}),
             );
@@ -196,14 +233,27 @@ fn docx_media(
             media.push(image.clone());
         }
     }
-    if !media.is_empty() {
+    if media.is_empty() {
+        let _ = fs::remove_dir_all(&output);
+    } else {
         warnings.push(json!({"code":"image_position_approximate"}));
     }
     let occurrences = media
         .iter()
         .map(|i| i["pages"].as_array().map_or(0, Vec::len))
         .sum::<usize>();
-    report["images"] = json!({"embedded":media.len(),"occurrences":occurrences,"skipped":skipped});
+    if matches!(
+        task.spec,
+        TaskSpec::ConvertPdf {
+            target: PdfTarget::Docx,
+            ..
+        }
+    ) || !media.is_empty()
+        || !skipped.is_empty()
+    {
+        report["images"] =
+            json!({"embedded":media.len(),"occurrences":occurrences,"skipped":skipped});
+    }
     Ok(media)
 }
 

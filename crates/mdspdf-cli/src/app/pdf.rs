@@ -6,6 +6,7 @@ pub(super) fn run_pdf_pipeline(
     inputs: &[PathBuf],
     output: &Path,
     task_dir: &Path,
+    assets_dir_name: Option<&str>,
     pandoc: Option<&dyn DocumentConverter>,
     deadline: Budget,
 ) -> Result<Value, Failure> {
@@ -22,7 +23,7 @@ pub(super) fn run_pdf_pipeline(
     };
     let mut report = work(
         &Request::Task(Task {
-            spec: task_spec(args, route)?,
+            spec: task_spec(args, route, assets_dir_name)?,
             inputs: worker_inputs,
             originals: inputs.to_vec(),
             output: Some(worker_output.to_owned()),

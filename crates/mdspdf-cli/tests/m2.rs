@@ -555,6 +555,69 @@ fn pdf_docx_checks_pandoc_before_extraction() {
     assert!(!output.exists());
 }
 
+#[test]
+fn pdf_to_markdown_extracts_images_to_assets_and_respects_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let image_pdf = dir.path().join("images.pdf");
+    images::readable_fixture(&image_pdf);
+    let md_out = dir.path().join("report.md");
+    let assets_dir = dir.path().join("report_assets");
+
+    let result = report(
+        &[image_pdf.as_os_str(), "-o".as_ref(), md_out.as_os_str()],
+        0,
+    );
+    assert_eq!(result["images"]["embedded"], 6);
+    assert_eq!(result["images"]["occurrences"], 7);
+    assert!(result["images"]["directory"].as_str().is_some());
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "image_position_approximate")
+    );
+    assert!(assets_dir.is_dir());
+    let md_text = fs::read_to_string(&md_out).unwrap();
+    assert!(md_text.contains("![](report_assets/"));
+    let asset_count = fs::read_dir(&assets_dir).unwrap().count();
+    assert_eq!(asset_count, 6);
+
+    let conflict = report(
+        &[image_pdf.as_os_str(), "-o".as_ref(), md_out.as_os_str()],
+        2,
+    );
+    assert_eq!(conflict["error"]["code"], "output_exists");
+    fs::remove_file(&md_out).unwrap();
+    let dir_conflict = report(
+        &[image_pdf.as_os_str(), "-o".as_ref(), md_out.as_os_str()],
+        2,
+    );
+    assert_eq!(dir_conflict["error"]["code"], "output_exists");
+    assert!(!md_out.exists());
+    fs::write(assets_dir.join("stale.png"), b"old").unwrap();
+    report(
+        &[
+            image_pdf.as_os_str(),
+            "-o".as_ref(),
+            md_out.as_os_str(),
+            "--force".as_ref(),
+        ],
+        0,
+    );
+    assert!(!assets_dir.join("stale.png").exists());
+    assert_eq!(fs::read_dir(&assets_dir).unwrap().count(), 6);
+
+    let text_only = dir.path().join("text.pdf");
+    pdf(&text_only, 1, false);
+    let text_md = dir.path().join("text.md");
+    report(
+        &[text_only.as_os_str(), "-o".as_ref(), text_md.as_os_str()],
+        0,
+    );
+    assert!(!dir.path().join("text_assets").exists());
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn real_terminal_signal_cancels_transaction() {

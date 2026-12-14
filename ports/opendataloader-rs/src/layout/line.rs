@@ -78,17 +78,18 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
     if lines.is_empty() || spans.is_empty() {
         return used;
     }
+    let rules: Vec<Option<HorizontalRule>> =
+        lines.iter().map(HorizontalRule::from_vector_line).collect();
+    let mut underline_candidates: Vec<Vec<usize>> = vec![Vec::new(); lines.len()];
     let mut strike_matches = Vec::new();
-    let mut underline_matches = Vec::new();
-    for (line_idx, line) in lines.iter().enumerate() {
-        let Some(rule) = HorizontalRule::from_vector_line(line) else {
+    for (line_idx, rule_opt) in rules.iter().enumerate() {
+        let Some(rule) = *rule_opt else {
             continue;
         };
         if protected.get(line_idx).copied().unwrap_or(false) {
             continue;
         }
         strike_matches.clear();
-        underline_matches.clear();
         for (idx, span) in spans.iter().enumerate() {
             if span.is_empty() || span.is_whitespace_only() {
                 continue;
@@ -97,7 +98,7 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
                 strike_matches.push(idx);
             }
             if is_underline_rule(rule, span) {
-                underline_matches.push(idx);
+                underline_candidates[line_idx].push(idx);
             }
         }
         if detect_strikethrough && is_valid_decoration_match(rule, spans, &strike_matches) {
@@ -106,14 +107,89 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
                 spans[idx].is_strikethrough = true;
             }
         }
-        if is_valid_decoration_match(rule, spans, &underline_matches) {
+    }
+    let underline_valid: Vec<bool> = rules
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            r.is_some_and(|rule| is_valid_decoration_match(rule, spans, &underline_candidates[i]))
+        })
+        .collect();
+    let table_rule_protected = find_collinear_table_rule_segments(&rules, &underline_valid);
+    for (line_idx, is_valid) in underline_valid.into_iter().enumerate() {
+        if is_valid && !table_rule_protected[line_idx] {
             used[line_idx] = true;
-            for &idx in &underline_matches {
+            for &idx in &underline_candidates[line_idx] {
                 spans[idx].is_underlined = true;
             }
         }
     }
     used
+}
+
+fn find_collinear_table_rule_segments(
+    rules: &[Option<HorizontalRule>],
+    underline_valid: &[bool],
+) -> Vec<bool> {
+    let mut indexed: Vec<(usize, HorizontalRule)> = rules
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, r)| {
+            (*r).filter(|rule| rule.thickness <= MAX_RULE_THICKNESS)
+                .map(|rule| (idx, rule))
+        })
+        .collect();
+    let mut protected = vec![false; rules.len()];
+    if indexed.len() < 2 {
+        return protected;
+    }
+    indexed.sort_by(|a, b| {
+        b.1.center_y
+            .total_cmp(&a.1.center_y)
+            .then_with(|| a.1.left.total_cmp(&b.1.left))
+    });
+    let mut pos = 0;
+    while pos < indexed.len() {
+        let mut end = pos + 1;
+        let base_y = indexed[pos].1.center_y;
+        while end < indexed.len() && (indexed[end].1.center_y - base_y).abs() <= 1.2 {
+            end += 1;
+        }
+        mark_collinear_row_chains(&mut indexed[pos..end], underline_valid, &mut protected);
+        pos = end;
+    }
+    protected
+}
+
+fn mark_collinear_row_chains(
+    row: &mut [(usize, HorizontalRule)],
+    underline_valid: &[bool],
+    protected: &mut [bool],
+) {
+    if row.len() < 2 {
+        return;
+    }
+    row.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
+    let mut start = 0;
+    while start < row.len() {
+        let mut end = start + 1;
+        let mut max_right = row[start].1.right;
+        let mut distinct_advance = 1usize;
+        while end < row.len() && row[end].1.left <= max_right + 4.0 {
+            if row[end].1.right > max_right + 1.0 {
+                distinct_advance += 1;
+            }
+            max_right = max_right.max(row[end].1.right);
+            end += 1;
+        }
+        let chain = &row[start..end];
+        if distinct_advance >= 2 && chain.iter().any(|&(idx, _)| !underline_valid[idx]) {
+            for &(idx, _) in chain {
+                protected[idx] = true;
+            }
+        }
+        start = end;
+    }
 }
 
 pub fn is_strikethrough_line(line: &VectorLine, span: &StyledSpan) -> bool {

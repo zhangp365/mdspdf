@@ -3296,7 +3296,9 @@ fn looks_like_chart_candidate(
     page_spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> bool {
-    if chart_guard::has_chart_bar_rects(bbox, rects) {
+    if chart_guard::has_chart_bar_rects(bbox, rects)
+        || chart_guard::has_chart_area_polygons(bbox, rects)
+    {
         return true;
     }
     if chart_guard::has_nearby_figure_caption(bbox, page_spans) {

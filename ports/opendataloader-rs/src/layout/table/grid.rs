@@ -573,7 +573,7 @@ fn is_parallel_double_rule(a: &AxisSegment, b: &AxisSegment) -> bool {
 
 fn build_connected_components(
     h_lines: Vec<AxisSegment>,
-    v_lines: Vec<AxisSegment>,
+    mut v_lines: Vec<AxisSegment>,
     spans: &[StyledSpan],
 ) -> Vec<GridComponent> {
     let h_count = h_lines.len();
@@ -590,6 +590,7 @@ fn build_connected_components(
         }
     }
     connect_close_segment_endpoints(&h_lines, &v_lines, &mut uf);
+    attach_near_bottom_rules(&h_lines, &mut v_lines, &mut uf, &mut intersections, spans);
 
     let mut groups: Vec<Option<GridComponent>> = (0..total).map(|_| None).collect();
     for (hi, h) in h_lines.into_iter().enumerate() {
@@ -613,6 +614,126 @@ fn build_connected_components(
         .collect();
     merge_vertically_aligned_open_components(&mut components, spans);
     components
+}
+
+fn attach_near_bottom_rules(
+    h_lines: &[AxisSegment],
+    v_lines: &mut [AxisSegment],
+    uf: &mut UnionFind,
+    intersections: &mut Vec<(usize, GridVertex)>,
+    spans: &[StyledSpan],
+) {
+    const MAX_BOTTOM_RULE_GAP: f32 = 16.0;
+    const MIN_LONG_V_LEN: f32 = 40.0;
+    const MIN_BOTTOM_RULE_LEN: f32 = 100.0;
+    let h_count = h_lines.len();
+    if h_count < 2 || v_lines.is_empty() {
+        return;
+    }
+    let mut comp_v_roots = vec![false; h_count + v_lines.len()];
+    for vi in 0..v_lines.len() {
+        let root = uf.find(h_count + vi);
+        comp_v_roots[root] = true;
+    }
+    for (hi, h) in h_lines.iter().enumerate() {
+        if h.len() < MIN_BOTTOM_RULE_LEN || comp_v_roots[uf.find(hi)] {
+            continue;
+        }
+        let mut candidate_root: Option<usize> = None;
+        let mut matching_vs: Vec<usize> = Vec::new();
+        for (vi, v) in v_lines.iter().enumerate() {
+            let gap = v.lo - h.axis;
+            if v.len() < MIN_LONG_V_LEN
+                || gap <= 0.0
+                || gap > MAX_BOTTOM_RULE_GAP
+                || v.axis <= h.lo + 2.0
+                || v.axis >= h.hi - 2.0
+            {
+                continue;
+            }
+            let root = uf.find(h_count + vi);
+            if root_aligns_with_bottom_rule(root, h, h_lines, v_lines, uf) {
+                if candidate_root.is_none() || candidate_root == Some(root) {
+                    candidate_root = Some(root);
+                    matching_vs.push(vi);
+                }
+            }
+        }
+        if let Some(root) = candidate_root
+            && !matching_vs.is_empty()
+            && !bottom_gap_has_caption(h, &matching_vs, v_lines, spans)
+        {
+            for vi in matching_vs {
+                v_lines[vi].lo = h.axis;
+                let r = h.half_thickness().max(v_lines[vi].half_thickness());
+                intersections.push((hi, GridVertex::new(v_lines[vi].axis, h.axis, r)));
+                uf.union(hi, h_count + vi);
+            }
+            let new_root = uf.find(hi);
+            comp_v_roots[new_root] = true;
+            comp_v_roots[root] = true;
+        }
+    }
+}
+
+fn root_aligns_with_bottom_rule(
+    root: usize,
+    bottom_h: &AxisSegment,
+    h_lines: &[AxisSegment],
+    v_lines: &[AxisSegment],
+    uf: &mut UnionFind,
+) -> bool {
+    let h_count = h_lines.len();
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_h_y = f32::INFINITY;
+    for (i, h) in h_lines.iter().enumerate() {
+        if uf.find(i) == root {
+            min_x = min_x.min(h.lo);
+            max_x = max_x.max(h.hi);
+            min_h_y = min_h_y.min(h.axis);
+        }
+    }
+    if !min_x.is_finite()
+        || (min_x - bottom_h.lo).abs() > 3.0
+        || (max_x - bottom_h.hi).abs() > 3.0
+        || min_h_y <= bottom_h.axis + 20.0
+    {
+        return false;
+    }
+    for (vi, v) in v_lines.iter().enumerate() {
+        if uf.find(h_count + vi) == root && v.lo < bottom_h.axis - 1.5 {
+            return false;
+        }
+    }
+    true
+}
+
+fn bottom_gap_has_caption(
+    bottom_h: &AxisSegment,
+    matching_vs: &[usize],
+    v_lines: &[AxisSegment],
+    spans: &[StyledSpan],
+) -> bool {
+    let top_y = matching_vs
+        .iter()
+        .map(|&vi| v_lines[vi].lo)
+        .fold(f32::INFINITY, f32::min);
+    let mut text = String::new();
+    for s in spans {
+        let (cx, cy) = s.bbox.center();
+        if cx.0 >= bottom_h.lo - 2.0
+            && cx.0 <= bottom_h.hi + 2.0
+            && cy.0 >= bottom_h.axis
+            && cy.0 <= top_y + 1.0
+        {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(s.text.trim());
+        }
+    }
+    !text.is_empty() && crate::layout::caption::is_caption_or_note_text(text.trim())
 }
 
 fn merge_vertically_aligned_open_components(

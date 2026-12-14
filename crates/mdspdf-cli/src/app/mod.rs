@@ -180,12 +180,13 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
             &inputs,
             staged.work_path(),
             task_dir.path(),
+            staged.assets_dir_name.as_deref(),
             pandoc.as_ref().map(|p| p as &dyn DocumentConverter),
             deadline,
         )?
     };
     deadline.check().map_err(|e| process_error(e.into()))?;
-    commit_output(staged, &mut report)?;
+    commit_output(staged, task_dir.path(), &mut report)?;
     Ok(report)
 }
 
@@ -282,7 +283,11 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
     }))
 }
 
-fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
+fn task_spec(
+    args: &Args,
+    route: &Route,
+    assets_dir_name: Option<&str>,
+) -> Result<TaskSpec, Failure> {
     Ok(match route.operation {
         Operation::Info => TaskSpec::Info,
         Operation::Validate => TaskSpec::Validate,
@@ -303,8 +308,11 @@ fn task_spec(args: &Args, route: &Route) -> Result<TaskSpec, Failure> {
             allow_partial: args.allow_partial,
             target: match route.target {
                 Some(Format::Docx) => PdfTarget::Docx,
+                Some(Format::Html) => PdfTarget::Html,
                 Some(Format::Txt) => PdfTarget::Text,
-                _ => PdfTarget::Gfm,
+                _ => PdfTarget::Gfm {
+                    assets_dir: assets_dir_name.map(str::to_owned),
+                },
             },
         },
         Operation::Baseline => TaskSpec::Baseline,

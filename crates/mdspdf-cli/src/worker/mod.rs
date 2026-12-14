@@ -34,7 +34,8 @@ pub enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum PdfTarget {
-    Gfm,
+    Gfm { assets_dir: Option<String> },
+    Html,
     Text,
     Docx,
 }

@@ -5,6 +5,7 @@ pub(super) struct StagedOutput {
     pub(super) dir: Option<DirectoryOutput>,
     pub(super) temp_path: PathBuf,
     pub(super) to_stdout: bool,
+    pub(super) assets_dir_name: Option<String>,
 }
 
 impl StagedOutput {
@@ -51,12 +52,33 @@ pub(super) fn prepare_staged_output(
     } else {
         None
     };
+    let assets_dir_name = if route.operation == Operation::Convert
+        && route.source == Some(Format::Pdf)
+        && matches!(route.target, Some(Format::Gfm | Format::Markdown))
+    {
+        file.as_ref()
+            .map(|f| markdown_assets_dir_name(f.destination()))
+    } else {
+        None
+    };
     Ok(StagedOutput {
         file,
         dir,
         temp_path: task_dir.join("artifact"),
         to_stdout,
+        assets_dir_name,
     })
+}
+
+fn markdown_assets_dir_name(destination: &Path) -> String {
+    match destination
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+    {
+        Some(stem) => format!("{stem}_assets"),
+        None => "assets".to_owned(),
+    }
 }
 
 pub(super) fn snapshot_inputs(
@@ -73,7 +95,11 @@ pub(super) fn snapshot_inputs(
     Ok(snapshots)
 }
 
-pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<(), Failure> {
+pub(super) fn commit_output(
+    staged: StagedOutput,
+    task_dir: &Path,
+    report: &mut Value,
+) -> Result<(), Failure> {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("MDSPDF_TEST_FAIL_COMMIT").is_some() {
         return Err(Failure::from_code(
@@ -85,7 +111,30 @@ pub(super) fn commit_output(staged: StagedOutput, report: &mut Value) -> Result<
         let bytes = fs::metadata(file_output.path())
             .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?
             .len();
-        let path = file_output.commit().map_err(map_commit_error)?;
+        let mut committed_assets = None;
+        if let Some(assets_name) = staged.assets_dir_name.as_deref() {
+            let source_assets = task_dir.join("assets");
+            if source_assets.is_dir() {
+                committed_assets = commit_sidecar_assets(
+                    &source_assets,
+                    file_output.destination(),
+                    assets_name,
+                    file_output.force(),
+                )?;
+            }
+        }
+        let path = match file_output.commit() {
+            Ok(path) => path,
+            Err(err) => {
+                if let Some((assets_path, false)) = committed_assets {
+                    let _ = fs::remove_dir_all(assets_path);
+                }
+                return Err(map_commit_error(err));
+            }
+        };
+        if let Some((assets_path, _)) = committed_assets {
+            report["images"]["directory"] = json!(assets_path);
+        }
         report["outputs"] = json!([path]);
         report["output_bytes"] = json!(bytes);
     } else if let Some(dir_output) = staged.dir {
@@ -155,4 +204,33 @@ pub(super) fn map_commit_error(err: OutputError) -> Failure {
         OutputError::EmptyOutput => Failure::from_code(ErrorCode::EngineFailed, err.to_string()),
         _ => Failure::from_code(ErrorCode::OutputWriteFailed, err.to_string()),
     }
+}
+
+fn commit_sidecar_assets(
+    source_dir: &Path,
+    output_file: &Path,
+    assets_name: &str,
+    force: bool,
+) -> Result<Option<(PathBuf, bool)>, Failure> {
+    let entries: Vec<_> = fs::read_dir(source_dir)
+        .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let parent = output_file
+        .parent()
+        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "缺少输出父目录"))?;
+    let target = parent.join(assets_name);
+    let existed = target.try_exists().unwrap_or(false);
+    let staged_dir =
+        DirectoryOutput::prepare_with_force(&target, force).map_err(map_prepare_error)?;
+    for entry in entries {
+        let file_name = entry.file_name();
+        fs::copy(entry.path(), staged_dir.path().join(file_name))
+            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    }
+    let committed = staged_dir.commit().map_err(map_commit_error)?;
+    Ok(Some((committed, existed)))
 }

@@ -46,34 +46,92 @@ pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> boo
     if table_w <= 0.0 || rects.is_empty() {
         return false;
     }
+    let top_pad = if table_bbox.height().0 < 60.0 {
+        70.0
+    } else {
+        30.0
+    };
     let expanded = BBox::new(
         table_bbox.left.0 - 8.0,
         table_bbox.bottom.0 - 30.0,
         table_bbox.right.0 + 8.0,
-        table_bbox.top.0 + 30.0,
+        table_bbox.top.0 + top_pad,
     );
-    let mut bar_xs: Vec<f32> = Vec::new();
+    let mut stacks: Vec<(f32, f32, f32, bool)> = Vec::new();
     for rect in rects {
         if rect.color_uncertain
             || rect.fill_color.is_transparent()
             || is_near_white(rect.fill_color)
+            || is_light_neutral_gray(rect.fill_color)
         {
             continue;
         }
         let w = rect.bbox.width().0;
         let h = rect.bbox.height().0;
-        if w < 3.0 || w > table_w * 0.18 || h < 18.0 || h <= w * 1.1 {
-            continue;
-        }
-        if !rect.bbox.overlaps(expanded) {
+        if w < 3.0 || w > table_w * 0.22 || h < 3.0 || !rect.bbox.overlaps(expanded) {
             continue;
         }
         let cx = rect.bbox.center().0.0;
-        if !bar_xs.iter().any(|&x| (x - cx).abs() < w.max(6.0)) {
-            bar_xs.push(cx);
+        if let Some(slot) = stacks.iter_mut().find(|s| (s.0 - cx).abs() < w.max(6.0)) {
+            slot.1 = slot.1.max(w);
+            slot.2 += h;
+            slot.3 = true;
+        } else {
+            stacks.push((cx, w, h, false));
         }
     }
-    bar_xs.len() >= 3
+    stacks
+        .iter()
+        .filter(|&&(_, w, total_h, stacked)| {
+            (total_h >= 18.0 && total_h > w * 1.1) || (stacked && total_h >= 14.0)
+        })
+        .count()
+        >= 3
+}
+
+pub(crate) fn has_chart_area_polygons(table_bbox: BBox, rects: &[FilledRect]) -> bool {
+    let table_area = table_bbox.area();
+    if table_area <= 0.0 || rects.is_empty() {
+        return false;
+    }
+    let top_pad = if table_bbox.height().0 < 60.0 {
+        70.0
+    } else {
+        12.0
+    };
+    let probe = BBox::new(
+        table_bbox.left.0 - 8.0,
+        table_bbox.bottom.0 - 12.0,
+        table_bbox.right.0 + 8.0,
+        table_bbox.top.0 + top_pad,
+    );
+    let mut distinct_boxes: Vec<BBox> = Vec::new();
+    for rect in rects {
+        if rect.is_exact_rect
+            || rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || is_near_white(rect.fill_color)
+            || is_light_neutral_gray(rect.fill_color)
+        {
+            continue;
+        }
+        let w = rect.bbox.width().0;
+        let h = rect.bbox.height().0;
+        if w < 8.0 || h < 6.0 || !rect.bbox.overlaps(probe) {
+            continue;
+        }
+        if rect.bbox.area() >= table_area * 0.7 && table_bbox.intersection_percent(rect.bbox) > 0.85
+        {
+            continue;
+        }
+        if !distinct_boxes.iter().any(|b| b.is_close_to(rect.bbox, 2.0)) {
+            distinct_boxes.push(rect.bbox);
+            if distinct_boxes.len() >= 3 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn has_nearby_figure_caption(target: BBox, spans: &[StyledSpan]) -> bool {
@@ -202,7 +260,10 @@ fn looks_like_tick_token(text: &str) -> bool {
         }
         if ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch) {
             has_digit = true;
-        } else if !matches!(ch, '.' | ',' | '-' | '−' | '+' | '%' | 'e' | 'E' | '^') {
+        } else if !matches!(
+            ch,
+            '.' | ',' | '-' | '−' | '+' | '%' | 'e' | 'E' | '^' | '$' | '€' | '£' | '¥'
+        ) {
             return false;
         }
     }
@@ -309,4 +370,10 @@ fn mark_hit_cells(
 
 fn is_near_white(color: Rgba) -> bool {
     color.r >= 248 && color.g >= 248 && color.b >= 248
+}
+
+fn is_light_neutral_gray(color: Rgba) -> bool {
+    let min_c = color.r.min(color.g).min(color.b);
+    let max_c = color.r.max(color.g).max(color.b);
+    min_c >= 224 && max_c.saturating_sub(min_c) <= 8
 }

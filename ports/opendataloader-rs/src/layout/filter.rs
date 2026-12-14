@@ -82,11 +82,13 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     if config.filter_backgrounds {
         filter_backgrounds(page_box, &mut line_arts);
     }
+    let mut lines = raw.lines.clone();
+    filter_invisible_lines(&mut lines, &raw.rects);
     FilteredPage {
         page: raw.index,
         page_box,
         spans,
-        lines: raw.lines.clone(),
+        lines,
         rects: raw.rects.clone(),
         line_arts,
         images,
@@ -977,5 +979,31 @@ pub fn filter_backgrounds(page_box: BBox, line_arts: &mut Vec<BBox>) {
         let w = bbox.width().0;
         let h = bbox.height().0;
         !((w > 0.5 * pw && h > 0.1 * ph) || (w > 0.1 * pw && h > 0.5 * ph))
+    });
+}
+
+fn filter_invisible_lines(lines: &mut Vec<VectorLine>, rects: &[FilledRect]) {
+    if lines.is_empty() {
+        return;
+    }
+    lines.retain(|line| {
+        if line.color.is_transparent() {
+            return false;
+        }
+        if contrast_ratio(line.color, Rgba::WHITE) >= MIN_CONTRAST_RATIO {
+            return true;
+        }
+        let lb = line.bbox();
+        let probe = BBox::new(
+            lb.left.0 - 1.0,
+            lb.bottom.0 - 1.0,
+            lb.right.0 + 1.0,
+            lb.top.0 + 1.0,
+        );
+        rects.iter().any(|rect| {
+            !rect.fill_color.is_transparent()
+                && contrast_ratio(rect.fill_color, line.color) >= MIN_CONTRAST_RATIO
+                && rect.bbox.overlaps(probe)
+        })
     });
 }
