@@ -1,8 +1,8 @@
 use opendataloader_rs::model::{
     BBox, FillGeometry, FilledRect, FontFlags, FontSize, HeaderFooter, HeaderFooterKind, Heading,
     HeadingLevel, ImageBox, ImageNode, LayoutNode, LineArtNode, LineOrientation, LinkAnnot,
-    PageIndex, PageStats, PaintOrder, Paragraph, Pt, RawDocument, RawPage, Rgba, RotationDeg,
-    StyledSpan, TextFormat, TextLine, TextRenderMode, TextSpan, VectorLine,
+    LooseBBox, PageIndex, PageStats, PaintOrder, Paragraph, Pt, RawDocument, RawPage, Rgba,
+    RotationDeg, StyledSpan, TextFormat, TextLine, TextRenderMode, TextSpan, VectorLine,
 };
 
 pub fn make_styled_span(
@@ -14,9 +14,11 @@ pub fn make_styled_span(
     font_size: f32,
     baseline: f32,
 ) -> StyledSpan {
+    let bbox = BBox::new(left, bottom, right, top);
     StyledSpan {
         text: text.to_string(),
-        bbox: BBox::new(left, bottom, right, top),
+        bbox,
+        loose_bbox: LooseBBox::new(bbox),
         baseline: Pt(baseline),
         font_name: "Helvetica".to_string(),
         font_size: FontSize::new(font_size),

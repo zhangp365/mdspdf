@@ -22,6 +22,8 @@ const FAUX_BOLD_MIN_OFFSET_PT: f32 = 0.05;
 const FAUX_BOLD_MAX_OFFSET_RATIO: f32 = 0.15;
 const POLYGON_BOUNDARY_EPS_SQ: f32 = 0.25;
 const RECT_PARTIAL_OUTSIDE_RATIO: f32 = 0.1;
+const OVERLAID_WHITE_MIN_Y_OVERLAP_RATIO: f32 = 0.45;
+const OVERLAID_WHITE_MIN_X_COVERAGE_RATIO: f32 = 0.35;
 const REPLACEMENT_CHAR: char = '\u{FFFD}';
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -447,6 +449,7 @@ fn union_styled_spans(first: &mut StyledSpan, second: &StyledSpan) {
     }
     first.text.push_str(&second.text);
     first.bbox = first.bbox.union(second.bbox);
+    first.loose_bbox = first.loose_bbox.union(second.loose_bbox);
     first.followed_by_space = second.followed_by_space;
     first.ends_with_pdf_hyphen = second.ends_with_pdf_hyphen;
 }
@@ -611,7 +614,127 @@ pub fn filter_hidden_text(
         }
         filter_single_span_visibility(span, rects, images, remove_hidden, &mut kept);
     }
+    if !ocr_only_page {
+        filter_overlaid_white_spans(&mut kept, rects, images, remove_hidden);
+    }
     *spans = kept;
+}
+
+fn filter_overlaid_white_spans(
+    spans: &mut Vec<StyledSpan>,
+    rects: &[FilledRect],
+    images: &[ImageBox],
+    remove_hidden: bool,
+) {
+    let has_white_candidate = spans.iter().any(|span| {
+        !span.is_hidden
+            && !span.is_whitespace_only()
+            && !has_visible_contrast(span, Rgba::WHITE)
+    });
+    if !has_white_candidate {
+        return;
+    }
+    let visible_indices: Vec<usize> = spans
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, span)| {
+            (!span.is_hidden
+                && !span.is_whitespace_only()
+                && has_visible_contrast(span, Rgba::WHITE))
+            .then_some(idx)
+        })
+        .collect();
+    if visible_indices.is_empty() {
+        return;
+    }
+    let mut hidden_indices = Vec::new();
+    for (idx, span) in spans.iter().enumerate() {
+        if span.is_hidden
+            || span.is_whitespace_only()
+            || has_visible_contrast(span, Rgba::WHITE)
+            || has_supporting_backdrop(span, rects, images)
+        {
+            continue;
+        }
+        if is_overlaid_by_visible_text(span, spans, &visible_indices) {
+            hidden_indices.push(idx);
+        }
+    }
+    if hidden_indices.is_empty() {
+        return;
+    }
+    for idx in hidden_indices {
+        spans[idx].is_hidden = true;
+    }
+    if remove_hidden {
+        spans.retain(|span| !span.is_hidden);
+    }
+}
+
+fn has_supporting_backdrop(span: &StyledSpan, rects: &[FilledRect], images: &[ImageBox]) -> bool {
+    let under_image = images.iter().any(|image| {
+        image.paint_order <= span.paint_order && image.bbox.contains_center_of(span.bbox)
+    });
+    if under_image {
+        return true;
+    }
+    rects.iter().any(|rect| {
+        rect.paint_order <= span.paint_order
+            && rect.bbox.overlaps(span.bbox)
+            && !rect.fill_color.is_transparent()
+            && (rect.color_uncertain || has_visible_contrast(span, rect.fill_color))
+    })
+}
+
+fn is_overlaid_by_visible_text(
+    candidate: &StyledSpan,
+    spans: &[StyledSpan],
+    visible_indices: &[usize],
+) -> bool {
+    let cand_w = candidate.bbox.width().0;
+    let cand_h = candidate.bbox.height().0;
+    if cand_w <= 1e-3 || cand_h <= 1e-3 {
+        return false;
+    }
+    let cand_trimmed = candidate.text.trim();
+    let mut x_intervals: Vec<(f32, f32)> = Vec::new();
+    for &other_idx in visible_indices {
+        let other = &spans[other_idx];
+        if other.text.trim() == cand_trimmed {
+            continue;
+        }
+        let y_ov = candidate.bbox.top.0.min(other.bbox.top.0)
+            - candidate.bbox.bottom.0.max(other.bbox.bottom.0);
+        let min_h = cand_h.min(other.bbox.height().0).max(1e-3);
+        if y_ov < min_h * OVERLAID_WHITE_MIN_Y_OVERLAP_RATIO {
+            continue;
+        }
+        let x0 = candidate.bbox.left.0.max(other.bbox.left.0);
+        let x1 = candidate.bbox.right.0.min(other.bbox.right.0);
+        if x1 > x0 {
+            x_intervals.push((x0, x1));
+        }
+    }
+    covered_interval_length(&mut x_intervals) >= cand_w * OVERLAID_WHITE_MIN_X_COVERAGE_RATIO
+}
+
+fn covered_interval_length(intervals: &mut [(f32, f32)]) -> f32 {
+    if intervals.is_empty() {
+        return 0.0;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut total = 0.0;
+    let (mut cur_start, mut cur_end) = intervals[0];
+    for &(start, end) in intervals.iter().skip(1) {
+        if start <= cur_end {
+            cur_end = cur_end.max(end);
+        } else {
+            total += cur_end - cur_start;
+            cur_start = start;
+            cur_end = end;
+        }
+    }
+    total + (cur_end - cur_start)
 }
 
 fn filter_single_span_visibility(

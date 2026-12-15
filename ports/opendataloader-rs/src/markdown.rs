@@ -512,7 +512,6 @@ struct MarkdownRenderer<'a> {
     config: &'a MarkdownConfig,
     writer: IndentingWriter,
     table_nesting: usize,
-    in_header_cell: bool,
     open_ordered_delimiter: Option<char>,
 }
 
@@ -522,9 +521,12 @@ impl<'a> MarkdownRenderer<'a> {
             config,
             writer: IndentingWriter::new(),
             table_nesting: 0,
-            in_header_cell: false,
             open_ordered_delimiter: None,
         }
+    }
+
+    fn allow_inline_emphasis(&self) -> bool {
+        self.config.emit_inline_emphasis && self.table_nesting == 0
     }
 
     fn finish(self) -> String {
@@ -695,7 +697,7 @@ impl<'a> MarkdownRenderer<'a> {
         let uniform_bold = is_uniformly_bold(&heading.paragraph.lines);
         let opts = InlineRenderOpts {
             allow_links: self.config.include_links,
-            allow_emphasis: self.config.emit_inline_emphasis,
+            allow_emphasis: self.allow_inline_emphasis(),
             allow_bold: !uniform_bold,
             in_gfm_table: self.table_nesting > 0,
             keep_line_breaks: false,
@@ -731,11 +733,10 @@ impl<'a> MarkdownRenderer<'a> {
             self.writer.write_str(&fenced);
             return true;
         }
-        let suppress_bold = self.in_header_cell && is_uniformly_bold(&para.lines);
         let opts = InlineRenderOpts {
             allow_links: self.config.include_links,
-            allow_emphasis: self.config.emit_inline_emphasis,
-            allow_bold: !suppress_bold,
+            allow_emphasis: self.allow_inline_emphasis(),
+            allow_bold: true,
             in_gfm_table: self.table_nesting > 0,
             keep_line_breaks: self.config.keep_line_breaks,
             skip_leading_chars: 0,
@@ -843,7 +844,7 @@ impl<'a> MarkdownRenderer<'a> {
             !in_table && (is_native_ordered || list.numbering_style == NumberingStyle::Unordered);
         let opts = InlineRenderOpts {
             allow_links: self.config.include_links,
-            allow_emphasis: self.config.emit_inline_emphasis,
+            allow_emphasis: self.allow_inline_emphasis(),
             allow_bold: true,
             in_gfm_table: in_table,
             keep_line_breaks: self.config.keep_line_breaks,
@@ -1527,7 +1528,6 @@ fn render_gfm_table_with_config(table: &Table, config: &MarkdownConfig) -> Strin
 fn format_gfm_cell(cell: &TableCell, config: &MarkdownConfig) -> String {
     let mut renderer = MarkdownRenderer::new(config);
     renderer.table_nesting = 1;
-    renderer.in_header_cell = cell.is_header();
     renderer.write_block_slice(&cell.contents, true);
     let rendered = renderer.finish();
     if rendered.trim().is_empty() {

@@ -257,7 +257,10 @@ pub fn should_insert_space_between_spans(
     let (Some(left), Some(right)) = (prev_char, next_char) else {
         return had_explicit_space || gap > font_size * space_ratio;
     };
-    if is_numeric_glue(prev, left, right) && !had_explicit_space && gap <= font_size * 0.25 {
+    if !had_explicit_space
+        && (is_tightly_adjacent_by_advance(prev, next, left, right, gap, font_size)
+            || is_numeric_glue(prev, next, left, right, gap, font_size))
+    {
         return false;
     }
     let left_cjk = is_cjk_like(left);
@@ -277,20 +280,98 @@ pub fn should_insert_space_between_spans(
     had_explicit_space || gap > font_size * space_ratio
 }
 
-fn is_numeric_glue(prev: &StyledSpan, left: char, right: char) -> bool {
-    if (is_digit_like(left) && right == '.') || (left == '.' && is_digit_like(right)) {
-        return true;
+fn is_tightly_adjacent_by_advance(
+    prev: &StyledSpan,
+    next: &StyledSpan,
+    left: char,
+    right: char,
+    tight_gap: f32,
+    font_size: f32,
+) -> bool {
+    if !has_similar_font_size(prev, next, font_size) || tight_gap > font_size * 0.55 {
+        return false;
     }
-    if matches!(left, '-' | '\u{2212}') && is_digit_like(right) {
-        let trimmed = prev.text.trim();
-        return trimmed.chars().count() == 1
-            || trimmed
-                .chars()
-                .rev()
-                .nth(1)
-                .is_some_and(|ch| !ch.is_alphanumeric());
+    let has_distinct_loose = prev.loose_bbox.inner() != prev.bbox
+        || next.loose_bbox.inner() != next.bbox;
+    if !has_distinct_loose {
+        return false;
+    }
+    let loose_gap = prev.loose_bbox.horizontal_gap_to(next.loose_bbox);
+    if loose_gap > font_size * 0.08 {
+        return false;
+    }
+    is_numeric_pair(prev, left, right) || is_narrow_word_pair(left, right)
+}
+
+fn is_numeric_glue(
+    prev: &StyledSpan,
+    next: &StyledSpan,
+    left: char,
+    right: char,
+    gap: f32,
+    font_size: f32,
+) -> bool {
+    if !has_similar_font_size(prev, next, font_size) {
+        return false;
+    }
+    if (is_digit_like(left) && right == '.') || (left == '.' && is_digit_like(right)) {
+        return gap <= font_size * 0.42;
+    }
+    if (is_digit_like(left) && right == ',') || (left == ',' && is_digit_like(right)) {
+        return gap <= font_size * 0.32;
+    }
+    if is_digit_like(left) && matches!(right, '%' | '‰') {
+        return gap <= font_size * 0.30;
+    }
+    if is_digit_like(left) && is_digit_like(right) {
+        let limit = if matches!(left, '1' | '１') || matches!(right, '1' | '１') {
+            0.28
+        } else {
+            0.22
+        };
+        return gap <= font_size * limit;
+    }
+    if is_unary_minus_digit(prev, left, right) {
+        return gap <= font_size * 0.30;
     }
     false
+}
+
+fn has_similar_font_size(prev: &StyledSpan, next: &StyledSpan, font_size: f32) -> bool {
+    (prev.font_size.0 - next.font_size.0).abs() <= font_size.max(1.0) * 0.18
+}
+
+fn is_numeric_pair(prev: &StyledSpan, left: char, right: char) -> bool {
+    (is_digit_like(left) && (is_digit_like(right) || matches!(right, '.' | ',' | '%' | '‰')))
+        || (matches!(left, '.' | ',') && is_digit_like(right))
+        || is_unary_minus_digit(prev, left, right)
+}
+
+fn is_unary_minus_digit(prev: &StyledSpan, left: char, right: char) -> bool {
+    if !matches!(left, '-' | '\u{2212}') || !is_digit_like(right) {
+        return false;
+    }
+    let trimmed = prev.text.trim();
+    trimmed.chars().count() == 1
+        || trimmed
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|ch| !ch.is_alphanumeric())
+}
+
+fn is_narrow_word_pair(left: char, right: char) -> bool {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric();
+    let is_inline_sep = |ch: char| matches!(ch, '.' | '/' | ':');
+    let is_narrow = |ch: char| {
+        matches!(
+            ch,
+            '1' | 'i' | 'l' | 'I' | 'j' | 'f' | 't' | 'r'
+        )
+    };
+    (is_word(left) && is_word(right) && (is_narrow(left) || is_narrow(right)))
+        || (is_word(left) && is_inline_sep(right))
+        || (is_inline_sep(left) && is_word(right))
 }
 
 pub fn join_lines_text(lines: &[TextLine]) -> String {

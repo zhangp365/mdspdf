@@ -964,10 +964,42 @@ impl SemanticLevel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LooseBBox(pub BBox);
+
+impl LooseBBox {
+    pub const fn new(bbox: BBox) -> Self {
+        Self(bbox)
+    }
+
+    pub const fn inner(self) -> BBox {
+        self.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            other
+        } else if other.is_empty() {
+            self
+        } else {
+            Self(self.0.union(other.0))
+        }
+    }
+
+    pub fn horizontal_gap_to(self, next: Self) -> f32 {
+        next.0.left.0 - self.0.right.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyledSpan {
     pub text: String,
     pub bbox: BBox,
+    pub loose_bbox: LooseBBox,
     pub baseline: Pt,
     pub font_name: String,
     pub font_size: FontSize,
@@ -1005,9 +1037,15 @@ impl StyledSpan {
         } else {
             span.bbox
         };
+        let loose_bbox = if span.loose_bbox.is_empty() {
+            LooseBBox::new(bbox)
+        } else {
+            LooseBBox::new(span.loose_bbox)
+        };
         Self {
             text: span.text.clone(),
             bbox,
+            loose_bbox,
             baseline: span.origin.1,
             font_name: span.font_name.clone(),
             font_size: span.font_size,
@@ -1038,6 +1076,7 @@ impl StyledSpan {
         Self {
             text: " ".to_string(),
             bbox,
+            loose_bbox: LooseBBox::new(bbox),
             baseline: template.baseline,
             font_name: template.font_name.clone(),
             font_size: template.font_size,
@@ -1154,6 +1193,7 @@ impl StyledSpan {
             Vec::new()
         };
         let bbox = self.sliced_bbox(start, end, &glyph_boxes);
+        let loose_bbox = self.sliced_loose_bbox(start, end, count, bbox);
         let slice_text = &self.text[byte_start..byte_end];
         let ends_with_pdf_hyphen = self.ends_with_pdf_hyphen
             && (end == count
@@ -1165,6 +1205,7 @@ impl StyledSpan {
         Some(Self {
             text: slice_text.to_string(),
             bbox,
+            loose_bbox,
             baseline: self.baseline,
             font_name: self.font_name.clone(),
             font_size: self.font_size,
@@ -1217,6 +1258,36 @@ impl StyledSpan {
             }
         }
         merged.unwrap_or(self.bbox)
+    }
+
+    fn sliced_loose_bbox(&self, start: usize, end: usize, count: usize, tight: BBox) -> LooseBBox {
+        if self.loose_bbox.is_empty() {
+            return LooseBBox::new(tight);
+        }
+        if start == 0 && end == count {
+            return self.loose_bbox;
+        }
+        let is_horizontal_ltr = self.rotation.0.to_radians().cos() >= 0.7;
+        if !is_horizontal_ltr {
+            return LooseBBox::new(tight);
+        }
+        let orig = self.loose_bbox.inner();
+        let left = if start == 0 {
+            orig.left.0.min(tight.left.0)
+        } else {
+            tight.left.0
+        };
+        let right = if end == count {
+            orig.right.0.max(tight.right.0)
+        } else {
+            tight.right.0
+        };
+        LooseBBox::new(BBox::new(
+            left,
+            orig.bottom.0.min(tight.bottom.0),
+            right,
+            orig.top.0.max(tight.top.0),
+        ))
     }
 
     pub fn symbol_boundary_x(&self, idx: usize) -> Option<f32> {

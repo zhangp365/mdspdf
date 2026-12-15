@@ -2086,8 +2086,8 @@ fn is_light_neutral_gray(color: crate::model::Rgba) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        FillGeometry, FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, TextFormat,
-        TextRenderMode,
+        FillGeometry, FontSize, LooseBBox, PageIndex, PaintOrder, Pt, Rgba, RotationDeg,
+        TextFormat, TextRenderMode,
     };
 
     fn make_span(
@@ -2098,9 +2098,11 @@ mod tests {
         size: f32,
         text: &str,
     ) -> StyledSpan {
+        let bbox = BBox::new(left, bottom, right, top);
         StyledSpan {
             text: text.to_string(),
-            bbox: BBox::new(left, bottom, right, top),
+            bbox,
+            loose_bbox: LooseBBox::new(bbox),
             baseline: Pt(bottom + 2.0),
             font_name: "Arial-BoldMT".to_string(),
             font_size: FontSize(size),

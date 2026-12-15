@@ -683,14 +683,16 @@ fn looks_like_toc_wrap_prefix(prev: &TextLine, next: &TextLine) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        BBox, FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, StyledSpan, TextFormat,
-        TextRenderMode,
+        BBox, FontSize, LooseBBox, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, StyledSpan,
+        TextFormat, TextRenderMode,
     };
 
     fn make_line(y: f32, text: &str) -> LayoutNode {
+        let bbox = BBox::new(60.0, y, 360.0, y + 12.0);
         let span = StyledSpan {
             text: text.to_string(),
-            bbox: BBox::new(60.0, y, 360.0, y + 12.0),
+            bbox,
+            loose_bbox: LooseBBox::new(bbox),
             baseline: Pt(y + 2.0),
             font_name: "Arial".to_string(),
             font_size: FontSize(11.0),
