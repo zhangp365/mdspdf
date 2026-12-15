@@ -780,6 +780,45 @@ pub struct ExportImagePayload<'a> {
     pub is_vector_figure: bool,
 }
 
+/// Pixels detached from PDFium; safe to move to an encoder thread.
+pub struct OwnedExportImagePayload {
+    pub page: PageIndex,
+    pub width: u32,
+    pub height: u32,
+    pub format: ExportedPixelFormat,
+    pub data: Vec<u8>,
+    pub fingerprint: ImageFingerprint,
+    pub is_vector_figure: bool,
+}
+
+impl OwnedExportImagePayload {
+    pub fn as_borrowed(&self) -> ExportImagePayload<'_> {
+        ExportImagePayload {
+            page: self.page,
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            data: &self.data,
+            fingerprint: self.fingerprint,
+            is_vector_figure: self.is_vector_figure,
+        }
+    }
+}
+
+impl ExportImagePayload<'_> {
+    pub fn into_owned(self) -> OwnedExportImagePayload {
+        OwnedExportImagePayload {
+            page: self.page,
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            data: self.data.to_vec(),
+            fingerprint: self.fingerprint,
+            is_vector_figure: self.is_vector_figure,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetWriteResult {
     pub file_name: String,
@@ -792,6 +831,13 @@ pub trait ImageAssetSink {
         &mut self,
         payload: ExportImagePayload<'_>,
     ) -> Result<AssetWriteResult, ExtractError>;
+
+    fn write_owned_image(
+        &mut self,
+        payload: OwnedExportImagePayload,
+    ) -> Result<AssetWriteResult, ExtractError> {
+        self.write_image(payload.as_borrowed())
+    }
 
     fn record_skipped(&mut self, _page: PageIndex, _reason: &str) {}
 }

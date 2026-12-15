@@ -17,6 +17,23 @@ pub(crate) fn looks_like_chart_plot_grid(
     if table.is_one_cell_table() || table.row_count() == 0 || table.col_count() == 0 {
         return false;
     }
+    if table.col_count() >= 3 && table.row_count() >= 3 {
+        let mut rows = vec![false; table.row_count()];
+        let mut checks = 0;
+        for span in spans.iter().filter(|s| is_checkmark_cell(&s.text)) {
+            if let Some(cell) = table
+                .cells
+                .iter()
+                .find(|c| c.bbox.contains_center_of(span.bbox))
+            {
+                checks += 1;
+                rows[cell.row] = true;
+            }
+        }
+        if checks >= 3 && rows.iter().filter(|&&hit| hit).count() >= 2 {
+            return false;
+        }
+    }
     let has_x_ticks = has_x_axis_ticks(table, spans);
     let has_y_ticks = has_y_axis_ticks(table, spans);
     let has_axis_ticks = has_x_ticks || has_y_ticks;
@@ -27,7 +44,7 @@ pub(crate) fn looks_like_chart_plot_grid(
         && (profile.occupied_ratio < 0.6
             || profile.empty_cols >= 1
             || profile.empty_rows >= 1
-            || has_fig_cap
+            || profile.all_numeric
             || profile.split_ratio >= 0.25
             || profile.inside_line_arts >= 1)
     {
@@ -42,6 +59,14 @@ pub(crate) fn looks_like_chart_plot_grid(
     }
     (has_chart_bar_rects(table.bbox, rects) || has_chart_area_polygons(table.bbox, rects))
         && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+pub(crate) fn is_checkmark_cell(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| matches!(c, '√' | '✓' | '✔' | '☑' | '✗' | '✘'))
 }
 
 pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
@@ -250,6 +275,10 @@ pub(crate) fn has_chart_area_polygons(table_bbox: BBox, rects: &[FilledRect]) ->
         let w = rect.bbox.width().0;
         let h = rect.bbox.height().0;
         if w < 8.0 || h < 6.0 || !rect.bbox.overlaps(probe) {
+            continue;
+        }
+        // Filled check marks and other glyph-sized paths are cell content, not areas.
+        if w < table_bbox.width().0 * 0.18 && h < table_bbox.height().0 * 0.25 {
             continue;
         }
         if rect.bbox.area() >= table_area * 0.7 && table_bbox.intersection_percent(rect.bbox) > 0.85
@@ -515,6 +544,48 @@ struct GridContentProfile {
     text_area_ratio: f32,
     inside_line_arts: usize,
     all_numeric: bool,
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::model::{FillGeometry, PaintOrder};
+
+    #[test]
+    fn small_filled_checkmarks_are_not_area_chart_polygons() {
+        let table = BBox::new(0.0, 0.0, 400.0, 200.0);
+        let make = |bbox| FilledRect {
+            bbox,
+            fill_color: Rgba::BLACK,
+            paint_order: PaintOrder::default(),
+            is_exact_rect: false,
+            is_clipped_non_rect: false,
+            color_uncertain: false,
+            geometry: FillGeometry::OpaqueApprox,
+        };
+        let checks: Vec<_> = (0..6)
+            .map(|i| {
+                make(BBox::new(
+                    40.0 + i as f32 * 50.0,
+                    50.0,
+                    55.0 + i as f32 * 50.0,
+                    65.0,
+                ))
+            })
+            .collect();
+        assert!(!has_chart_area_polygons(table, &checks));
+        let areas: Vec<_> = (0..3)
+            .map(|i| {
+                make(BBox::new(
+                    30.0 + i as f32 * 80.0,
+                    30.0,
+                    120.0 + i as f32 * 80.0,
+                    150.0,
+                ))
+            })
+            .collect();
+        assert!(has_chart_area_polygons(table, &areas));
+    }
 }
 
 fn inspect_grid_content(

@@ -30,6 +30,33 @@ pub fn process_captions(contents: &mut [LayoutNode]) {
             }
         }
     }
+    // Figure extraction already classified these captions before heading/list
+    // inference. Their containing visual now has its final document node ID.
+    if contents
+        .iter()
+        .any(|n| matches!(n, LayoutNode::Caption(c) if c.linked_content_id.is_none()))
+    {
+        let figures: Vec<_> = contents
+            .iter()
+            .filter_map(|n| match n {
+                LayoutNode::LineArt(a) if a.is_figure => Some((a.page, a.bbox, a.id)),
+                _ => None,
+            })
+            .collect();
+        for node in contents.iter_mut() {
+            if let LayoutNode::Caption(c) = node
+                && c.linked_content_id.is_none()
+            {
+                c.linked_content_id = figures
+                    .iter()
+                    .filter(|(page, bbox, _)| {
+                        *page == c.page && bbox.contains_center_of(c.paragraph.bbox)
+                    })
+                    .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
+                    .and_then(|(_, _, id)| *id);
+            }
+        }
+    }
     let mut target: Option<VisualTarget> = None;
     let mut last_text_idx: Option<usize> = None;
     for idx in 0..contents.len() {

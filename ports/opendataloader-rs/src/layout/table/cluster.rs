@@ -3397,6 +3397,31 @@ fn looks_like_chart_candidate(
     page_spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> bool {
+    // Header/bottom shading can resemble three horizontal bars, especially on
+    // sparse comparison matrices. Repeated check cells with labelled rows are
+    // stronger table evidence than those fills.
+    if cols.len() >= 3 && bands.len() >= 3 && bands[0].runs.len() >= 3 {
+        let mut checks = 0;
+        let mut check_rows = 0;
+        for band in bands.iter().skip(1) {
+            let row_checks = band
+                .runs
+                .iter()
+                .filter(|r| chart_guard::is_checkmark_cell(&r.text))
+                .count();
+            let has_label = band
+                .runs
+                .iter()
+                .any(|r| r.text.chars().any(char::is_alphabetic));
+            if row_checks > 0 && has_label {
+                checks += row_checks;
+                check_rows += 1;
+            }
+        }
+        if checks >= 3 && check_rows >= 2 {
+            return false;
+        }
+    }
     if chart_guard::has_chart_bar_rects(bbox, rects)
         || chart_guard::has_chart_area_polygons(bbox, rects)
     {

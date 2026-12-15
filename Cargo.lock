@@ -403,6 +403,7 @@ dependencies = [
  "opendataloader-rs",
  "png",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

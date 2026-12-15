@@ -13,6 +13,159 @@ use support::mock_page::{
 };
 
 #[test]
+fn sparse_checkmark_matrix_survives_header_and_footer_shading() {
+    let mut spans = Vec::new();
+    for (i, text) in ["Market", "Forward", "Swap", "Loan"].iter().enumerate() {
+        let x = 90.0 + i as f32 * 100.0;
+        spans.push(make_raw_span(text, x, 590.0, x + 70.0, 602.0, 10.0, 590.0));
+    }
+    for (i, text) in ["Beijing", "Shanghai", "Shenzhen", "EU-ETS"]
+        .iter()
+        .enumerate()
+    {
+        let y = 560.0 - i as f32 * 30.0;
+        spans.push(make_raw_span(text, 90.0, y, 150.0, y + 12.0, 10.0, y));
+        let x = 190.0 + (i % 3) as f32 * 100.0;
+        spans.push(make_raw_span("√", x, y, x + 12.0, y + 12.0, 10.0, y));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    for y in [610.0, 580.0, 550.0, 520.0, 490.0, 460.0] {
+        page.lines.push(make_horizontal_line(80.0, 490.0, y, 0.5));
+    }
+    for (left, bottom, right, top) in [
+        (80.0, 580.0, 490.0, 610.0),
+        (80.0, 460.0, 490.0, 490.0),
+        (80.0, 620.0, 400.0, 640.0),
+    ] {
+        page.rects.push(make_filled_rect(
+            left,
+            bottom,
+            right,
+            top,
+            Rgba::new(50, 80, 220, 255),
+        ));
+    }
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![page]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Table(t) if t.row_count() >= 5)),
+        "{:?}",
+        doc.pages[0].nodes
+    );
+    let md = render_document(&doc, &MarkdownConfig::default()).combined_markdown();
+    assert!(md.contains("Beijing") && md.contains("√"), "{md}");
+}
+
+#[test]
+fn chinese_prose_inside_a_decorated_frame_stays_text() {
+    let lines = [
+        "中国碳衍生品创新实践分布在各地方试点交易所，市场仍在不断发展。",
+        "各地已经分别推出不同类型的金融产品，为企业提供更多风险管理选择。",
+        "相关服务尚未全面开展，未来仍需完善市场制度并加强基础设施建设。",
+    ];
+    let spans = lines
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let y = 600.0 - i as f32 * 18.0;
+            make_raw_span(text, 90.0, y, 510.0, y + 12.0, 11.0, y)
+        })
+        .collect();
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    page.lines = vec![
+        make_horizontal_line(75.0, 530.0, 625.0, 1.0),
+        make_horizontal_line(75.0, 530.0, 500.0, 1.0),
+        make_vertical_line(75.0, 500.0, 625.0, 1.0),
+        make_vertical_line(530.0, 500.0, 625.0, 1.0),
+    ];
+    page.line_arts = vec![
+        BBox::new(90.0, 510.0, 170.0, 550.0),
+        BBox::new(180.0, 510.0, 260.0, 550.0),
+        BBox::new(270.0, 510.0, 350.0, 550.0),
+    ];
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![page]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        !doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure))
+    );
+    let md = render_document(&doc, &MarkdownConfig::default()).combined_markdown();
+    for line in lines {
+        assert!(md.contains(line), "{md}");
+    }
+}
+
+#[test]
+fn a_real_table_next_to_chart_ticks_and_a_figure_caption_is_preserved() {
+    let mut spans = vec![make_raw_span(
+        "Figure 17: Key indicators",
+        140.0,
+        610.0,
+        400.0,
+        622.0,
+        11.0,
+        610.0,
+    )];
+    for (row, (a, b)) in [
+        ("Indicator", "Value"),
+        ("GDP", "6.4"),
+        ("Profit", "15.9"),
+        ("Revenue", "5.5"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 575.0 - row as f32 * 30.0;
+        spans.push(make_raw_span(a, 155.0, y, 225.0, y + 12.0, 10.0, y));
+        spans.push(make_raw_span(b, 320.0, y, 370.0, y + 12.0, 10.0, y));
+    }
+    // These are the right-axis ticks of an adjacent chart, not table evidence.
+    for (i, tick) in ["100", "50", "0"].iter().enumerate() {
+        let y = 560.0 - i as f32 * 30.0;
+        spans.push(make_raw_span(tick, 105.0, y, 125.0, y + 10.0, 9.0, y));
+    }
+    let mut page = make_raw_page(0, 612.0, 792.0, spans);
+    for y in [600.0, 570.0, 540.0, 510.0, 480.0] {
+        page.lines.push(make_horizontal_line(140.0, 440.0, y, 0.5));
+    }
+    for x in [140.0, 290.0, 440.0] {
+        page.lines.push(make_vertical_line(x, 480.0, 600.0, 0.5));
+    }
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![page]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Table(t) if t.row_count() >= 4)),
+        "{:?}",
+        doc.pages[0].nodes
+    );
+    let md = render_document(&doc, &MarkdownConfig::default()).combined_markdown();
+    assert!(md.contains("GDP") && md.contains("Profit"), "{md}");
+}
+
+#[test]
 fn card_framed_vector_chart_becomes_figure_with_title_only_and_absorbs_ticks_and_logo() {
     let mut title = make_raw_span(
         "WTI crude oil price and NYMEX futures",

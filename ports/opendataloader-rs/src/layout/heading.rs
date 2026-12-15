@@ -285,10 +285,10 @@ fn collect_node_statistics(
                 *non_table_chars += lines_non_ws_chars(&heading.paragraph.lines);
                 stats.add_lines(&heading.paragraph.lines);
             }
-            LayoutNode::Caption(caption) => {
-                *non_table_chars += lines_non_ws_chars(&caption.paragraph.lines);
-                stats.add_lines(&caption.paragraph.lines);
-            }
+            // Figure caption typography describes the visual, not the body or
+            // section headings. In particular, numbered bold captions must not
+            // make an actual section heading appear ordinary.
+            LayoutNode::Caption(_) => {}
             LayoutNode::List(list) => {
                 for item in &list.items {
                     *non_table_chars += lines_non_ws_chars(&item.lines);

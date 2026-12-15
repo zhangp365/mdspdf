@@ -50,8 +50,17 @@ fn node(n: &LayoutNode) -> Value {
             v["html"] = json!(layout::table::render_html_table(t));
             ("table", None)
         }
-        LayoutNode::Image(_) => ("image", None),
-        LayoutNode::LineArt(_) => ("line_art", None),
+        LayoutNode::Image(image) => {
+            v["pixel_size"] = json!([image.image.pixel_width, image.image.pixel_height]);
+            v["asset_file"] = json!(image.asset_file);
+            ("image", None)
+        }
+        LayoutNode::LineArt(art) => {
+            v["is_figure"] = json!(art.is_figure);
+            v["alt_text"] = json!(art.alt_text);
+            v["asset_file"] = json!(art.asset_file);
+            ("line_art", None)
+        }
     };
     v["kind"] = json!(kind);
     if let Some(ls) = lines {
@@ -63,7 +72,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "Usage: layout-probe INPUT.pdf OUTPUT_DIR [all|PAGES] [default|cluster] [merge|nomerge]"
+            "Usage: layout-probe INPUT.pdf OUTPUT_DIR [all|PAGES] [default|cluster] [merge|nomerge] [figures]"
         );
         std::process::exit(2);
     }
@@ -82,6 +91,10 @@ fn main() {
     let extract_ms = now.elapsed().as_secs_f64() * 1000.;
     let mut config = LayoutConfig::default();
     config.threads = 1;
+    if args.get(6).is_some_and(|s| s == "figures") {
+        config.detect_vector_figures = true;
+        config.filter_repeated_logos = true;
+    }
     if args.get(4).is_some_and(|s| s == "cluster") {
         config.table_method = TableMethod::Cluster;
     }

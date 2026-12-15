@@ -2,14 +2,16 @@ use super::{
     ffi,
     geom::PageGeometry,
     handles::{Bitmap, Document, Page},
-    objects::{PageImageHandle, collect_page_image_handles, fnv1a_bytes, fnv1a_u32},
+    objects::{PageImageHandle, collect_page_image_handles},
 };
 use crate::model::{
-    AssetExportConfig, BBox, ExportImagePayload, ExportedPixelFormat, ExtractError, ImageAssetSink,
-    ImageBox, ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode, PageIndex,
+    AssetExportConfig, BBox, ExportedPixelFormat, ExtractError, ImageAssetSink, ImageBox,
+    ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode, OwnedExportImagePayload,
+    PageIndex,
 };
 use std::{
     ffi::{c_int, c_ulong, c_void},
+    hash::{DefaultHasher, Hasher},
     ptr::NonNull,
 };
 
@@ -210,7 +212,7 @@ fn export_image_node(
         return Ok(());
     }
     node.asset_file = Some(write_exported_image(
-        sink, page_index, width, height, format, &pixels, false,
+        sink, page_index, width, height, format, pixels, false,
     )?);
     Ok(())
 }
@@ -245,7 +247,7 @@ fn try_export_raw_jpeg(
         img.pixel_width,
         img.pixel_height,
         ExportedPixelFormat::Jpeg,
-        &jpeg,
+        jpeg,
         false,
     )
     .map(Some)
@@ -333,7 +335,7 @@ fn export_figure_node(
         return Ok(());
     };
     node.asset_file = Some(write_exported_image(
-        sink, page_index, width, height, format, &pixels, true,
+        sink, page_index, width, height, format, pixels, true,
     )?);
     Ok(())
 }
@@ -394,11 +396,11 @@ fn write_exported_image(
     width: u32,
     height: u32,
     format: ExportedPixelFormat,
-    data: &[u8],
+    data: Vec<u8>,
     is_vector_figure: bool,
 ) -> Result<String, ExtractError> {
-    let fingerprint = payload_fingerprint(format, width, height, data);
-    let written = sink.write_image(ExportImagePayload {
+    let fingerprint = payload_fingerprint(format, width, height, &data);
+    let written = sink.write_owned_image(OwnedExportImagePayload {
         page,
         width,
         height,
@@ -666,32 +668,57 @@ fn decode_bitmap_pixels(
         ExportedPixelFormat::Rgb8
     };
     let out_channels = if keep_alpha { 4 } else { 3 };
-    let mut dst = Vec::with_capacity(width as usize * height as usize * out_channels);
-    for y in 0..height as usize {
-        let row = &src[y * stride..y * stride + width as usize * channels];
+    let row_bytes = width as usize * out_channels;
+    let mut dst = vec![0; row_bytes.checked_mul(height as usize)?];
+    convert_bitmap_rows(src, &mut dst, width as usize, stride, format, keep_alpha);
+    Some((width, height, out_fmt, dst))
+}
+
+fn convert_bitmap_rows(
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+    stride: usize,
+    format: c_int,
+    keep_alpha: bool,
+) {
+    let out_channels = if keep_alpha { 4 } else { 3 };
+    for (source, target) in src
+        .chunks_exact(stride)
+        .zip(dst.chunks_exact_mut(width * out_channels))
+    {
         match format {
             ffi::FPDF_BITMAP_GRAY => {
-                for &g in row {
-                    dst.extend_from_slice(&[g, g, g]);
+                for (&gray, rgb) in source[..width].iter().zip(target.chunks_exact_mut(3)) {
+                    rgb.copy_from_slice(&[gray, gray, gray]);
                 }
             }
             ffi::FPDF_BITMAP_BGR => {
-                for px in row.chunks_exact(3) {
-                    dst.extend_from_slice(&[px[2], px[1], px[0]]);
+                for (bgr, rgb) in source[..width * 3]
+                    .chunks_exact(3)
+                    .zip(target.chunks_exact_mut(3))
+                {
+                    rgb.copy_from_slice(&[bgr[2], bgr[1], bgr[0]]);
                 }
             }
-            ffi::FPDF_BITMAP_BGRX | ffi::FPDF_BITMAP_BGRA => {
-                for px in row.chunks_exact(4) {
-                    dst.extend_from_slice(&[px[2], px[1], px[0]]);
-                    if keep_alpha {
-                        dst.push(px[3]);
-                    }
+            _ if keep_alpha => {
+                for (bgra, rgba) in source[..width * 4]
+                    .chunks_exact(4)
+                    .zip(target.chunks_exact_mut(4))
+                {
+                    rgba.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
                 }
             }
-            _ => return None,
+            _ => {
+                for (bgra, rgb) in source[..width * 4]
+                    .chunks_exact(4)
+                    .zip(target.chunks_exact_mut(3))
+                {
+                    rgb.copy_from_slice(&[bgra[2], bgra[1], bgra[0]]);
+                }
+            }
         }
     }
-    Some((width, height, out_fmt, dst))
 }
 
 fn has_non_opaque_alpha(src: &[u8], width: usize, height: usize, stride: usize) -> bool {
@@ -715,16 +742,39 @@ fn payload_fingerprint(
         ExportedPixelFormat::Rgb8 => 2,
         ExportedPixelFormat::Rgba8 => 3,
     };
-    let mut hash = fnv1a_bytes(data);
-    hash = fnv1a_u32(hash, tag);
-    hash = fnv1a_u32(hash, width);
-    hash = fnv1a_u32(hash, height);
-    ImageFingerprint::new(hash)
+    // Document-local identity only; process bytes in blocks rather than a serial
+    // multiply for every byte of a multi-megabyte rendered figure.
+    let mut hash = DefaultHasher::new();
+    hash.write_u32(tag);
+    hash.write_u32(width);
+    hash.write_u32(height);
+    hash.write(data);
+    ImageFingerprint::new(hash.finish())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixel_conversion_ignores_stride_padding_and_preserves_alpha() {
+        let src = [3, 2, 1, 0, 6, 5, 4, 200, 77, 88, 99, 100];
+        let mut rgba = [0; 8];
+        convert_bitmap_rows(&src, &mut rgba, 2, 12, ffi::FPDF_BITMAP_BGRA, true);
+        assert_eq!(rgba, [1, 2, 3, 0, 4, 5, 6, 200]);
+        let mut rgb = [0; 6];
+        convert_bitmap_rows(&src, &mut rgb, 2, 12, ffi::FPDF_BITMAP_BGRX, false);
+        assert_eq!(rgb, [1, 2, 3, 4, 5, 6]);
+        convert_bitmap_rows(
+            &[12, 34, 77, 88],
+            &mut rgb,
+            2,
+            4,
+            ffi::FPDF_BITMAP_GRAY,
+            false,
+        );
+        assert_eq!(rgb, [12, 12, 12, 34, 34, 34]);
+    }
 
     fn fake_jpeg(components: u8, adobe_transform: Option<u8>) -> Vec<u8> {
         let mut out = vec![0xff, 0xd8];

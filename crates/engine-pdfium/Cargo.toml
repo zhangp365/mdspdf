@@ -10,3 +10,6 @@ mdspdf-core = { path = "../mdspdf-core" }
 opendataloader-rs = { path = "../../ports/opendataloader-rs" }
 png = "0.18"
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

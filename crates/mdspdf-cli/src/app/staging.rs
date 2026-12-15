@@ -228,8 +228,14 @@ fn commit_sidecar_assets(
         DirectoryOutput::prepare_with_force(&target, force).map_err(map_prepare_error)?;
     for entry in entries {
         let file_name = entry.file_name();
-        fs::copy(entry.path(), staged_dir.path().join(file_name))
-            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+        let source = entry.path();
+        let destination = staged_dir.path().join(file_name);
+        // These are private conversion intermediates. Moving within a volume
+        // avoids writing every asset twice; cross-volume stages retain copying.
+        if fs::rename(&source, &destination).is_err() {
+            fs::copy(&source, &destination)
+                .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+        }
     }
     let committed = staged_dir.commit().map_err(map_commit_error)?;
     Ok(Some((committed, existed)))

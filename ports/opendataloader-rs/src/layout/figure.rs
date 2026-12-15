@@ -1,14 +1,20 @@
 use crate::{
     layout::{
+        caption,
         filter::FilteredPage,
+        line,
         table::{TableExtractionHints, chart_guard},
     },
     model::{
-        BBox, Bounded, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
-        LineArtNode, LineOrientation, RawPage, StyledSpan, VectorLine, is_pdf_whitespace,
+        BBox, Bounded, Caption, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
+        LineArtNode, LineOrientation, Paragraph, RawPage, StyledSpan, VectorLine,
+        is_pdf_whitespace,
     },
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 const MIN_CORE_WIDTH: f32 = 55.0;
 const MIN_CORE_HEIGHT: f32 = 40.0;
@@ -37,6 +43,26 @@ struct VerifiedCore {
     bbox: BBox,
 }
 
+/// Only validated regions may take ownership of text and drawing primitives.
+struct AcceptedFigureRegion {
+    bbox: BBox,
+    alt_text: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct SpanId(usize);
+
+#[derive(Clone, Copy)]
+struct CaptionLineId(usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FigureTextRole {
+    Outside,
+    Label,
+    Caption,
+    Prose,
+}
+
 pub(crate) fn extract_page_vector_figures(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
@@ -50,7 +76,7 @@ pub(crate) fn extract_page_vector_figures(
     }
     let all_spans = collect_all_available_spans(&filtered.spans, table_nodes);
     let frames = collect_candidate_frames(filtered, &all_spans, table_boxes, hints);
-    let seeds = collect_plot_seeds(
+    let mut seeds = collect_plot_seeds(
         filtered,
         used_lines,
         &all_spans,
@@ -61,26 +87,161 @@ pub(crate) fn extract_page_vector_figures(
     if seeds.is_empty() && frames.is_empty() {
         return Vec::new();
     }
-    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds);
+    let protected_paragraphs = protected_prose_regions(&group_spans_into_column_lines(
+        filtered.page_box,
+        &all_spans,
+    ));
+    // A rejected coarse grid or compound path may bridge prose and a real plot.
+    // Discard that bridge, retaining the plot's independent bars/curves/axes.
+    seeds = split_coarse_seeds(seeds, &protected_paragraphs, filtered, &all_spans);
+    if seeds.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds, &protected_paragraphs);
     if cores.is_empty() && frames.is_empty() {
         return Vec::new();
     }
-    let figure_boxes = build_figure_boxes(filtered, &all_spans, table_boxes, &frames, &cores);
+    let figure_boxes = build_figure_boxes(
+        filtered,
+        &all_spans,
+        table_boxes,
+        &frames,
+        &cores,
+        &protected_paragraphs,
+    );
     if figure_boxes.is_empty() {
         return Vec::new();
     }
-    consume_figures_and_build_nodes(filtered, used_lines, table_nodes, &all_spans, &figure_boxes)
+    // Expansion can reach a paragraph even when the initial plot core was safe.
+    // Validate again before mutating spans or table extraction results.
+    let accepted: Vec<_> = figure_boxes
+        .into_iter()
+        .filter(|&bbox| !has_prose_paragraphs(bbox, &all_spans, 2))
+        .map(|bbox| AcceptedFigureRegion {
+            bbox,
+            alt_text: extract_figure_title(bbox, &all_spans),
+        })
+        .collect();
+    drop(all_spans);
+    consume_figures_and_build_nodes(filtered, used_lines, table_nodes, accepted, config)
 }
 
-fn collect_all_available_spans(
-    remaining: &[StyledSpan],
+fn collect_all_available_spans<'a>(
+    remaining: &'a [StyledSpan],
     table_nodes: &[LayoutNode],
-) -> Vec<StyledSpan> {
-    let mut all = remaining.to_vec();
+) -> Cow<'a, [StyledSpan]> {
+    let mut recovered = Vec::new();
     for node in table_nodes {
-        collect_node_spans(node, &mut all);
+        collect_node_spans(node, &mut recovered);
     }
-    all
+    if recovered.is_empty() {
+        Cow::Borrowed(remaining)
+    } else {
+        recovered.extend_from_slice(remaining);
+        Cow::Owned(recovered)
+    }
+}
+
+fn split_coarse_seeds(
+    seeds: Vec<PlotSeed>,
+    prose: &[BBox],
+    filtered: &FilteredPage,
+    spans: &[StyledSpan],
+) -> Vec<PlotSeed> {
+    if prose.is_empty() {
+        return seeds;
+    }
+    let mut result = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        if !(seed.is_rejected_grid || seed.is_line_art)
+            || !prose
+                .iter()
+                .any(|p| p.intersection_percent(seed.bbox) > 0.65)
+        {
+            result.push(seed);
+            continue;
+        }
+        let mut pieces = vec![seed.bbox];
+        for &paragraph in prose {
+            let cut = expand_bbox(paragraph, 2.0, 2.0, 2.0, 2.0);
+            let mut next = Vec::new();
+            for piece in pieces {
+                let Some(overlap) = piece.intersect(cut) else {
+                    next.push(piece);
+                    continue;
+                };
+                for (l, b, r, t) in [
+                    (piece.left.0, piece.bottom.0, overlap.left.0, piece.top.0),
+                    (overlap.right.0, piece.bottom.0, piece.right.0, piece.top.0),
+                    (
+                        overlap.left.0,
+                        piece.bottom.0,
+                        overlap.right.0,
+                        overlap.bottom.0,
+                    ),
+                    (overlap.left.0, overlap.top.0, overlap.right.0, piece.top.0),
+                ] {
+                    if r - l >= MIN_CORE_WIDTH && t - b >= MIN_CORE_HEIGHT {
+                        next.push(BBox::new(l, b, r, t));
+                    }
+                }
+            }
+            pieces = next;
+        }
+        for bbox in pieces {
+            if has_local_plot_evidence(bbox, filtered, spans) {
+                result.push(PlotSeed { bbox, ..seed });
+            }
+        }
+    }
+    result
+}
+
+fn has_local_plot_evidence(region: BBox, filtered: &FilteredPage, spans: &[StyledSpan]) -> bool {
+    let ticks = spans
+        .iter()
+        .filter(|s| {
+            region.contains_center_of(s.bbox) && chart_guard::looks_like_tick_token(s.text.trim())
+        })
+        .take(3)
+        .count();
+    let fills = filtered
+        .rects
+        .iter()
+        .filter(|r| {
+            !r.fill_color.is_transparent()
+                && !is_near_white(r.fill_color)
+                && r.bbox.width().0 >= 8.0
+                && r.bbox.height().0 >= 5.0
+                && r.bbox.area() < region.area() * 0.6
+                && r.bbox.intersection_percent(region) > 0.7
+        })
+        .take(5)
+        .count();
+    let rules = filtered
+        .lines
+        .iter()
+        .filter(|l| l.length().0 >= 40.0 && l.bbox().intersection_percent(region) > 0.8)
+        .take(5)
+        .count();
+    let curve = filtered.chart_line_arts.iter().any(|b| {
+        (b.width().0 >= 25.0 || b.height().0 >= 25.0) && b.intersection_percent(region) > 0.7
+    });
+    if ticks >= 3 && (fills >= 3 || rules >= 3 || curve) {
+        return true;
+    }
+    // Diagrams such as board positions have no numeric axes. Require both a
+    // dense grid and coloured visual content with an explicit figure caption.
+    rules >= 5
+        && filtered.rects.iter().any(|r| {
+            !r.fill_color.is_transparent()
+                && !is_near_white(r.fill_color)
+                && r.bbox.overlap_area(region) >= region.area() * 0.2
+        })
+        && spans.iter().any(|s| {
+            caption::is_figure_caption_text(s.text.trim())
+                && expand_bbox(region, 10.0, 26.0, 10.0, 26.0).contains_center_of(s.bbox)
+        })
 }
 
 fn collect_node_spans(node: &LayoutNode, out: &mut Vec<StyledSpan>) {
@@ -493,8 +654,9 @@ fn cluster_and_verify_cores(
     filtered: &FilteredPage,
     all_spans: &[StyledSpan],
     seeds: &[PlotSeed],
+    prose: &[BBox],
 ) -> Vec<VerifiedCore> {
-    let clusters = cluster_seeds(seeds, SEED_CLUSTER_PAD);
+    let clusters = cluster_seeds(seeds, SEED_CLUSTER_PAD, prose);
     let page_area = filtered.page_box.area().max(1.0);
     let mut cores = Vec::new();
     for cluster in clusters {
@@ -545,7 +707,7 @@ fn cluster_and_verify_cores(
     cores
 }
 
-fn cluster_seeds(seeds: &[PlotSeed], pad: f32) -> Vec<Vec<usize>> {
+fn cluster_seeds(seeds: &[PlotSeed], pad: f32, prose: &[BBox]) -> Vec<Vec<usize>> {
     let mut visited = vec![false; seeds.len()];
     let mut clusters = Vec::new();
     for start in 0..seeds.len() {
@@ -554,6 +716,7 @@ fn cluster_seeds(seeds: &[PlotSeed], pad: f32) -> Vec<Vec<usize>> {
         }
         visited[start] = true;
         let mut queue = vec![start];
+        let mut cluster_box = seeds[start].bbox;
         let mut cursor = 0;
         while cursor < queue.len() {
             let cur = queue[cursor];
@@ -561,7 +724,12 @@ fn cluster_seeds(seeds: &[PlotSeed], pad: f32) -> Vec<Vec<usize>> {
             let expanded = expand_bbox(seeds[cur].bbox, pad, pad, pad, pad);
             for (other, seed) in seeds.iter().enumerate() {
                 if !visited[other] && expanded.overlaps(seed.bbox) {
+                    let union = cluster_box.union(seed.bbox);
+                    if prose.iter().any(|p| p.intersection_percent(union) > 0.25) {
+                        continue;
+                    }
                     visited[other] = true;
+                    cluster_box = union;
                     queue.push(other);
                 }
             }
@@ -615,11 +783,106 @@ fn text_area_ratio(bbox: BBox, spans: &[StyledSpan]) -> f32 {
     (text_area / area).clamp(0.0, 1.0)
 }
 
-fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) -> bool {
-    let lines = group_spans_into_lines(region, spans);
+fn is_cjk_character(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
+fn narrow_prose_regions(lines: &[GroupedLine]) -> Vec<BBox> {
+    struct ProseRun {
+        bbox: BBox,
+        baseline: f32,
+        font_size: f32,
+        lines: usize,
+        chars: usize,
+        punctuation: bool,
+    }
+    let mut runs: Vec<ProseRun> = Vec::new();
     let mut in_note_block = false;
     let mut prev_note_y = 0.0_f32;
-    let mut prose_count = 0usize;
+    for line in lines {
+        let trimmed = line.text.trim();
+        if is_source_or_note_line(trimmed) {
+            in_note_block = true;
+            prev_note_y = line.baseline;
+            continue;
+        }
+        if in_note_block && (prev_note_y - line.baseline).abs() <= 16.0 {
+            prev_note_y = line.baseline;
+            continue;
+        }
+        in_note_block = false;
+        if line.is_bold || trimmed.is_ascii() {
+            continue;
+        }
+        let char_count = trimmed.chars().count();
+        let cjk = trimmed.chars().filter(|&c| is_cjk_character(c)).count();
+        if !line.is_bold
+            && cjk >= 6
+            && cjk * 2 >= char_count
+            && line.bbox.width().0 >= line.font_size * 5.0
+            && !caption::is_figure_caption_text(trimmed)
+        {
+            let punctuation = trimmed.contains(['，', '。', '；', '！', '？']);
+            if let Some(run) = runs.iter_mut().find(|r| {
+                let gap = r.baseline - line.baseline;
+                gap > 0.0
+                    && gap <= line.font_size.max(r.font_size) * 2.2
+                    && (r.bbox.left.0 - line.bbox.left.0).abs() <= line.font_size * 1.2
+                    && (r.font_size - line.font_size).abs() <= 1.2
+            }) {
+                run.baseline = line.baseline;
+                run.bbox = run.bbox.union(line.bbox);
+                run.lines += 1;
+                run.chars += cjk;
+                run.punctuation |= punctuation;
+            } else {
+                runs.push(ProseRun {
+                    bbox: line.bbox,
+                    baseline: line.baseline,
+                    font_size: line.font_size,
+                    lines: 1,
+                    chars: cjk,
+                    punctuation,
+                });
+            }
+        }
+    }
+    runs.into_iter()
+        .filter(|r| r.lines >= 3 && r.chars >= 30 && r.punctuation)
+        .map(|r| r.bbox)
+        .collect()
+}
+
+fn protected_prose_regions(lines: &[GroupedLine]) -> Vec<BBox> {
+    let mut regions = narrow_prose_regions(lines);
+    let mut note_baseline = None;
+    for line in lines {
+        let text = line.text.trim();
+        if is_source_or_note_line(text)
+            || note_baseline.is_some_and(|y: f32| (y - line.baseline).abs() <= 16.0)
+        {
+            note_baseline = Some(line.baseline);
+            continue;
+        }
+        note_baseline = None;
+        if (!line.is_bold || is_prose_sentence(text))
+            && line.bbox.width().0 >= line.font_size * 12.0
+            && is_body_prose(text)
+        {
+            regions.push(line.bbox);
+        }
+    }
+    regions
+}
+
+fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) -> bool {
+    let lines = group_spans_into_column_lines(region, spans);
+    if !narrow_prose_regions(&lines).is_empty() {
+        return true;
+    }
+    let mut in_note_block = false;
+    let mut prev_note_y = 0.0;
+    let mut prose_count = 0;
     for line in &lines {
         let trimmed = line.text.trim();
         if is_source_or_note_line(trimmed) {
@@ -632,12 +895,10 @@ fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) ->
             continue;
         }
         in_note_block = false;
-        if trimmed.len() < 48 {
-            continue;
-        }
-        let alpha = trimmed.chars().filter(|c| c.is_alphabetic()).count();
-        let spaces = trimmed.chars().filter(|&c| c == ' ').count();
-        if alpha * 10 >= trimmed.chars().count() * 6 && spaces >= 6 {
+        if (!line.is_bold || is_prose_sentence(trimmed))
+            && line.bbox.width().0 >= line.font_size * 12.0
+            && is_body_prose(trimmed)
+        {
             prose_count += 1;
             if prose_count >= min_lines {
                 return true;
@@ -653,6 +914,7 @@ fn build_figure_boxes(
     table_boxes: &[BBox],
     frames: &[BBox],
     cores: &[VerifiedCore],
+    prose: &[BBox],
 ) -> Vec<BBox> {
     let mut ordered_frames = frames.to_vec();
     ordered_frames.sort_by(|a, b| b.area().total_cmp(&a.area()));
@@ -704,7 +966,21 @@ fn build_figure_boxes(
             .enumerate()
             .filter_map(|(pi, &b)| (pi != result.len() + idx).then_some(b))
             .collect();
-        let expanded = expand_frameless_figure(group, filtered, all_spans, table_boxes, &peers);
+        let mut expanded = expand_frameless_figure(group, filtered, all_spans, table_boxes, &peers);
+        for p in prose {
+            if !p.overlaps(expanded) {
+                continue;
+            }
+            if p.right.0 <= group.left.0 + 1.0 {
+                expanded.left.0 = expanded.left.0.max((p.right.0 + 2.0).min(group.left.0));
+            } else if p.left.0 >= group.right.0 - 1.0 {
+                expanded.right.0 = expanded.right.0.min((p.left.0 - 2.0).max(group.right.0));
+            } else if p.top.0 <= group.bottom.0 + 1.0 {
+                expanded.bottom.0 = expanded.bottom.0.max((p.top.0 + 2.0).min(group.bottom.0));
+            } else if p.bottom.0 >= group.top.0 - 1.0 {
+                expanded.top.0 = expanded.top.0.min((p.bottom.0 - 2.0).max(group.top.0));
+            }
+        }
         if !result
             .iter()
             .any(|b| expanded.intersection_percent(*b) > 0.5)
@@ -1086,6 +1362,7 @@ fn absorb_top_figure_lines(
             || gap > 28.0
             || line.bbox.width().0 >= page_w * 0.85
             || is_prose_sentence(trimmed)
+            || (!line.is_bold && is_body_prose(trimmed))
             || is_trailing_prose_fragment(trimmed)
             || prev_font.is_some_and(|p| line.font_size >= p * 1.22)
             || (absorbed_top == 0
@@ -1137,6 +1414,7 @@ fn absorb_bottom_figure_lines(
             || is_copyright_stamp(trimmed)
             || is_source_or_note_line(trimmed)
             || is_prose_sentence(trimmed)
+            || (!line.is_bold && is_body_prose(trimmed))
             || trimmed.len() > 110
             || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
         {
@@ -1247,12 +1525,50 @@ fn consume_figures_and_build_nodes(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     table_nodes: &mut Vec<LayoutNode>,
-    all_spans: &[StyledSpan],
-    figure_boxes: &[BBox],
+    regions: Vec<AcceptedFigureRegion>,
+    config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let figure_boxes: Vec<_> = regions.iter().map(|r| r.bbox).collect();
+    let mut roles = vec![FigureTextRole::Outside; filtered.spans.len()];
+    let mut caption_lines: Vec<Vec<StyledSpan>> = Vec::new();
+    let mut caption_owners = vec![None; filtered.spans.len()];
+    for line in group_spans_into_column_lines(filtered.page_box, &filtered.spans) {
+        let role = if caption::is_figure_caption_text(line.text.trim())
+            || is_source_or_note_line(line.text.trim())
+        {
+            FigureTextRole::Caption
+        } else if (!line.is_bold || is_prose_sentence(line.text.trim()))
+            && is_body_prose(line.text.trim())
+        {
+            FigureTextRole::Prose
+        } else {
+            FigureTextRole::Label
+        };
+        let mut caption_id = None;
+        for (idx, span) in filtered.spans.iter().enumerate() {
+            let id = SpanId(idx);
+            if line.bbox.contains_center_of(span.bbox)
+                && figure_boxes
+                    .iter()
+                    .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(span.bbox))
+            {
+                roles[id.0] = role;
+                if role == FigureTextRole::Caption {
+                    let owner = *caption_id.get_or_insert_with(|| {
+                        let owner = CaptionLineId(caption_lines.len());
+                        caption_lines.push(Vec::new());
+                        owner
+                    });
+                    caption_owners[id.0] = Some(owner);
+                }
+            }
+        }
+    }
     let mut nodes = Vec::with_capacity(figure_boxes.len());
-    for &bbox in figure_boxes {
-        let alt_text = extract_figure_title(bbox, all_spans);
+    for AcceptedFigureRegion { bbox, alt_text } in regions {
         nodes.push(LayoutNode::LineArt(LineArtNode {
             id: None,
             page: filtered.page,
@@ -1263,11 +1579,30 @@ fn consume_figures_and_build_nodes(
             asset_file: None,
         }));
     }
-    filtered.spans.retain(|span| {
-        !figure_boxes
-            .iter()
-            .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(span.bbox))
-    });
+    filtered.spans = std::mem::take(&mut filtered.spans)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, span)| {
+            if let Some(owner) = caption_owners[idx] {
+                caption_lines[owner.0].push(span);
+                None
+            } else if roles[idx] == FigureTextRole::Label {
+                None
+            } else {
+                Some(span)
+            }
+        })
+        .collect();
+    // Caption font/numbering must not influence body heading and list inference.
+    for mut spans in caption_lines {
+        spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let lines = line::process_text_lines(filtered.page, spans, &[], &[], config);
+        if let Some(paragraph) = Paragraph::from_lines(lines) {
+            nodes.push(LayoutNode::Caption(Caption::from_paragraph(
+                paragraph, None,
+            )));
+        }
+    }
     filtered.images.retain(|img| {
         !figure_boxes.iter().any(|&fb| {
             img.bbox
@@ -1284,6 +1619,9 @@ fn consume_figures_and_build_nodes(
                 > 0.70
         }),
         other => {
+            if matches!(other, LayoutNode::Caption(_)) || is_body_prose(&other.text()) {
+                return true;
+            }
             let b = other.bbox();
             !figure_boxes
                 .iter()
@@ -1302,6 +1640,24 @@ fn consume_figures_and_build_nodes(
         }
     }
     nodes
+}
+
+fn is_body_prose(text: &str) -> bool {
+    let text = text.trim();
+    if caption::is_figure_caption_text(text) || is_source_or_note_line(text) {
+        return false;
+    }
+    let chars = text.chars().count();
+    let cjk = text
+        .chars()
+        .filter(|&c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
+        .count();
+    let alpha = text.chars().filter(|c| c.is_alphabetic()).count();
+    let spaces = text.chars().filter(|c| c.is_whitespace()).count();
+    // Chinese prose has no word spaces. Count characters rather than UTF-8 bytes.
+    (cjk * 2 >= chars
+        && (cjk >= 36 || (cjk >= 18 && text.contains(['，', '。', '；', '！', '？']))))
+        || (chars >= 48 && alpha * 10 >= chars * 6 && spaces >= 6)
 }
 
 struct GroupedLine {
@@ -1437,6 +1793,7 @@ fn extract_figure_title(region: BBox, spans: &[StyledSpan]) -> Option<String> {
                 && trimmed.chars().count() >= 3
                 && !chart_guard::looks_like_tick_token(trimmed)
                 && !is_source_or_note_line(trimmed)
+                && !caption::is_figure_caption_text(trimmed)
         })
         .collect();
     let first = candidates.first()?;
@@ -1675,7 +2032,23 @@ fn expand_bbox(bbox: BBox, left: f32, bottom: f32, right: f32, top: f32) -> BBox
 }
 
 fn is_source_or_note_line(text: &str) -> bool {
-    let lower = text.trim_start().to_ascii_lowercase();
+    let text = text.trim_start();
+    if [
+        "资料来源",
+        "数据来源",
+        "来源：",
+        "来源:",
+        "注：",
+        "注:",
+        "备注：",
+        "备注:",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
     lower.starts_with("data source:")
         || lower.starts_with("source:")
         || lower.starts_with("sources:")
@@ -1713,7 +2086,8 @@ fn is_light_neutral_gray(color: crate::model::Rgba) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
+        FillGeometry, FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, TextFormat,
+        TextRenderMode,
     };
 
     fn make_span(
@@ -1839,6 +2213,332 @@ mod tests {
             links: Vec::new(),
             replacement_char_ratio: 0.0,
         }
+    }
+
+    #[test]
+    fn a_chart_below_chinese_body_keeps_its_caption_without_absorbing_the_body() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.spans.drain(..5);
+        filtered.spans.push(make_span(
+            100.0,
+            420.0,
+            500.0,
+            432.0,
+            10.0,
+            "图23：中国企业投资交易数量",
+        ));
+        for (i, text) in [
+            "受全球疫情及市场变化影响，企业投资数量相比往年明显下降，",
+            "随着市场逐步恢复，企业投资热度回升，交易数量再次增加。",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 446.0 + i as f32 * 14.0;
+            let mut span = make_span(100.0, y, 390.0, y + 10.0, 9.0, text);
+            span.is_bold = false;
+            filtered.spans.push(span);
+        }
+        let mut used = vec![false; filtered.lines.len()];
+        let config = LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        };
+        let figures = extract_page_vector_figures(
+            &mut filtered,
+            &mut used,
+            &mut Vec::new(),
+            &[],
+            &TableExtractionHints::default(),
+            &config,
+        );
+        assert!(
+            figures
+                .iter()
+                .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure))
+        );
+        assert!(
+            figures.iter().any(
+                |n| matches!(n, LayoutNode::Caption(c) if c.paragraph.text().contains("图23"))
+            )
+        );
+        assert_eq!(
+            filtered
+                .spans
+                .iter()
+                .filter(|s| s.text.contains("企业投资"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn prose_barriers_preserve_a_neighbouring_histogram_and_an_unticked_grid_diagram() {
+        for numeric_axes in [true, false] {
+            let mut filtered = make_three_panel_line_chart_page();
+            filtered.lines.clear();
+            filtered.chart_line_arts.clear();
+            filtered.spans.clear();
+            for (i, text) in [
+                "Quantum dots can be designed with much higher prescribed",
+                "diffusion coefficients by adjusting their hydrodynamic radius",
+                "through modification of their surface layer and particle size.",
+                "Different particle colours identify their diffusion coefficients.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 380.0 - i as f32 * 14.0;
+                let mut span = make_span(80.0, y, 220.0, y + 10.0, 9.0, text);
+                span.is_bold = false;
+                filtered.spans.push(span);
+            }
+            let rect = |bbox| FilledRect {
+                bbox,
+                fill_color: Rgba::new(180, 40, 130, 255),
+                paint_order: PaintOrder::default(),
+                is_exact_rect: true,
+                color_uncertain: false,
+                is_clipped_non_rect: false,
+                geometry: FillGeometry::ExactRect,
+            };
+            if numeric_axes {
+                for (i, text) in ["10", "20", "30"].iter().enumerate() {
+                    let x = 250.0 + i as f32 * 40.0;
+                    filtered
+                        .spans
+                        .push(make_span(x, 405.0, x + 12.0, 415.0, 8.0, text));
+                    filtered
+                        .rects
+                        .push(rect(BBox::new(x, 300.0, x + 20.0, 390.0)));
+                }
+            } else {
+                filtered
+                    .rects
+                    .push(rect(BBox::new(250.0, 260.0, 390.0, 380.0)));
+                for i in 0..=6 {
+                    filtered
+                        .lines
+                        .push(make_hgrid(250.0, 390.0, 260.0 + i as f32 * 20.0, false));
+                }
+                filtered
+                    .spans
+                    .push(make_span(250.0, 240.0, 390.0, 250.0, 9.0, "图2：棋盘位置"));
+            }
+            let hints = TableExtractionHints {
+                rejected_chart_boxes: vec![BBox::new(60.0, 230.0, 410.0, 430.0)],
+                ..Default::default()
+            };
+            let config = LayoutConfig {
+                detect_vector_figures: true,
+                ..Default::default()
+            };
+            let mut used = vec![false; filtered.lines.len()];
+            let figures = extract_page_vector_figures(
+                &mut filtered,
+                &mut used,
+                &mut Vec::new(),
+                &[],
+                &hints,
+                &config,
+            );
+            assert!(
+                figures.iter().any(
+                    |n| matches!(n, LayoutNode::LineArt(a) if a.is_figure && a.bbox.left.0 >= 220.0)
+                ),
+                "numeric_axes={numeric_axes}"
+            );
+            assert!(
+                filtered
+                    .spans
+                    .iter()
+                    .any(|s| s.text.starts_with("through modification"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_plot_beside_wrapped_prose_survives_a_coarse_grid_bridge() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.lines.clear();
+        filtered.chart_line_arts.clear();
+        filtered.spans = [
+            "荷花种类繁多，花色",
+            "丰富且形态各异，可",
+            "应用于园林水景中，",
+            "并营造自然景观效果。",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let y = 380.0 - i as f32 * 14.0;
+            let mut span = make_span(100.0, y, 190.0, y + 10.0, 9.0, text);
+            span.is_bold = false;
+            span
+        })
+        .collect();
+        for (i, text) in ["10", "20", "30"].iter().enumerate() {
+            let x = 244.0 + i as f32 * 40.0;
+            filtered
+                .spans
+                .push(make_span(x, 405.0, x + 12.0, 415.0, 8.0, text));
+            filtered.rects.push(FilledRect {
+                bbox: BBox::new(x - 4.0, 320.0, x + 20.0, 380.0 + i as f32 * 10.0),
+                fill_color: Rgba::new(30, 120, 200, 255),
+                paint_order: PaintOrder::default(),
+                is_exact_rect: true,
+                color_uncertain: false,
+                is_clipped_non_rect: false,
+                geometry: FillGeometry::ExactRect,
+            });
+        }
+        let hints = TableExtractionHints {
+            rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 400.0, 430.0)],
+            ..Default::default()
+        };
+        let mut cfg = LayoutConfig::default();
+        cfg.detect_vector_figures = true;
+        let figures =
+            extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
+        assert!(
+            figures.iter().any(
+                |n| matches!(n,LayoutNode::LineArt(a) if a.is_figure && a.bbox.left.0 >=190.0)
+            )
+        );
+        assert!(
+            filtered
+                .spans
+                .iter()
+                .any(|s| s.text == "应用于园林水景中，")
+        );
+    }
+
+    #[test]
+    fn wrapped_chinese_sidebar_is_not_a_plot_even_when_each_line_is_short() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.lines.clear();
+        filtered.chart_line_arts.clear();
+        filtered.spans = [
+            "荷花种类繁多，花色",
+            "丰富且形态各异，可",
+            "应用于园林水景中，",
+            "并营造自然景观效果。",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let y = 380.0 - i as f32 * 14.0;
+            let mut span = make_span(100.0, y, 190.0, y + 10.0, 9.0, text);
+            span.is_bold = false;
+            span
+        })
+        .collect();
+        let hints = TableExtractionHints {
+            rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 220.0, 410.0)],
+            ..Default::default()
+        };
+        let mut cfg = LayoutConfig::default();
+        cfg.detect_vector_figures = true;
+        let figures =
+            extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
+        assert!(figures.is_empty());
+        assert_eq!(filtered.spans.len(), 4);
+    }
+
+    #[test]
+    fn extracted_caption_preserves_spaces_between_pdf_spans() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.spans = vec![
+            make_span(100.0, 420.0, 135.0, 432.0, 10.0, "Figure"),
+            make_span(143.0, 420.0, 153.0, 432.0, 10.0, "1:"),
+            make_span(161.0, 420.0, 240.0, 432.0, 10.0, "Energy demand"),
+        ];
+        let mut used = vec![false; filtered.lines.len()];
+        let nodes = consume_figures_and_build_nodes(
+            &mut filtered,
+            &mut used,
+            &mut Vec::new(),
+            vec![AcceptedFigureRegion {
+                bbox: BBox::new(70.0, 200.0, 400.0, 450.0),
+                alt_text: None,
+            }],
+            &LayoutConfig::default(),
+        );
+        let text = nodes
+            .iter()
+            .find_map(|n| {
+                if let LayoutNode::Caption(_) = n {
+                    Some(n.text())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(text, "Figure 1: Energy demand");
+    }
+
+    #[test]
+    fn figure_caption_and_chinese_source_are_kept_as_text() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.spans = vec![
+            make_span(100.0, 420.0, 350.0, 432.0, 10.0, "图1：区域能源需求"),
+            make_span(100.0, 210.0, 350.0, 222.0, 8.0, "资料来源：统计年鉴"),
+            make_span(100.0, 300.0, 125.0, 312.0, 8.0, "100"),
+        ];
+        let bbox = BBox::new(70.0, 200.0, 400.0, 450.0);
+        let alt_text = extract_figure_title(bbox, &filtered.spans);
+        assert!(alt_text.is_none());
+        let mut used = vec![false; filtered.lines.len()];
+        let nodes = consume_figures_and_build_nodes(
+            &mut filtered,
+            &mut used,
+            &mut Vec::new(),
+            vec![AcceptedFigureRegion { bbox, alt_text }],
+            &LayoutConfig::default(),
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|n| matches!(n, LayoutNode::Caption(_)))
+                .map(LayoutNode::text)
+                .collect::<Vec<_>>(),
+            vec!["图1：区域能源需求", "资料来源：统计年鉴"]
+        );
+        let mut pages = vec![nodes];
+        crate::layout::assign_document_node_ids(&mut pages);
+        caption::process_captions(&mut pages[0]);
+        let figure_id = pages[0].iter().find_map(|n| {
+            if let LayoutNode::LineArt(a) = n {
+                a.id
+            } else {
+                None
+            }
+        });
+        assert!(
+            pages[0]
+                .iter()
+                .all(|n| !matches!(n, LayoutNode::Caption(c) if c.linked_content_id != figure_id))
+        );
+    }
+
+    #[test]
+    fn a_long_bold_chart_title_is_not_a_body_paragraph() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.spans[2].text =
+            "Organization for Economic Cooperation and Development (OECD)".into();
+        filtered.spans[3].text = "commercial inventories of crude oil and other liquids".into();
+        let mut used = vec![false; filtered.lines.len()];
+        let mut config = LayoutConfig::default();
+        config.detect_vector_figures = true;
+        let figures = extract_page_vector_figures(
+            &mut filtered,
+            &mut used,
+            &mut Vec::new(),
+            &[],
+            &TableExtractionHints::default(),
+            &config,
+        );
+        assert_eq!(figures.len(), 1);
     }
 
     #[test]

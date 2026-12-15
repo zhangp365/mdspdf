@@ -535,7 +535,7 @@ fn prune_tables_inside_framed_charts(
         return;
     }
     let mut idx = collection.len();
-    while idx > 0 {
+    while idx > start_idx {
         idx -= 1;
         let tb = collection.entries()[idx].table.bbox;
         if let Some(&frame) = framed_charts

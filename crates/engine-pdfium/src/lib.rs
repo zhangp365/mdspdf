@@ -1,4 +1,6 @@
 use anyhow::Result;
+mod encoding;
+use encoding::{Completion, EncodeTask, EncodingQueue};
 use mdspdf_core::{
     BaselineReport, ErrorCode, ExportedImageSummary, ExtractedDocument, ExtractedPage, Failure,
     ImageExportOptions, PageNumber, TextExtractor, versions,
@@ -7,14 +9,13 @@ use opendataloader_rs::{
     DocumentOutput, MarkdownConfig,
     model::{
         AssetExportConfig, AssetWriteResult, ExportImagePayload, ExportedPixelFormat, ExtractError,
-        ImageAssetSink, ImageFingerprint, LayoutConfig, PageIndex,
+        ImageAssetSink, ImageFingerprint, LayoutConfig, OwnedExportImagePayload, PageIndex,
     },
 };
 use serde_json::json;
 use std::{
     collections::HashMap,
-    fs::{self, File},
-    io::BufWriter,
+    fs,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -45,7 +46,7 @@ impl TextExtractor for PdfiumEngine {
     ) -> Result<ExtractedDocument> {
         let indices = to_page_indices(pages);
         let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options.link_prefix);
-        let mut sink = FileAssetSink::new(options);
+        let mut sink = FileAssetSink::new(options, pages.len() > 1);
         let output = opendataloader_rs::extract_file_with_assets(
             input,
             Some(&indices),
@@ -55,6 +56,7 @@ impl TextExtractor for PdfiumEngine {
             &mut sink,
         )
         .map_err(|err| map_asset_error(err, &sink))?;
+        sink.finish().map_err(|err| map_asset_error(err, &sink))?;
         Ok(ExtractedDocument {
             pages: to_extracted_pages(output),
             images: sink.into_summary(),
@@ -69,7 +71,7 @@ impl TextExtractor for PdfiumEngine {
     ) -> Result<ExtractedDocument> {
         let indices = to_page_indices(pages);
         let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options.link_prefix);
-        let mut sink = FileAssetSink::new(options);
+        let mut sink = FileAssetSink::new(options, pages.len() > 1);
         let output = opendataloader_rs::extract_bytes_with_assets(
             input,
             Some(&indices),
@@ -79,6 +81,7 @@ impl TextExtractor for PdfiumEngine {
             &mut sink,
         )
         .map_err(|err| map_asset_error(err, &sink))?;
+        sink.finish().map_err(|err| map_asset_error(err, &sink))?;
         Ok(ExtractedDocument {
             pages: to_extracted_pages(output),
             images: sink.into_summary(),
@@ -131,10 +134,12 @@ struct FileAssetSink {
     dedup: HashMap<ImageFingerprint, AssetWriteResult>,
     skipped: Vec<serde_json::Value>,
     quota_exceeded: bool,
+    encoding_enabled: bool,
+    encodings: Option<EncodingQueue>,
 }
 
 impl FileAssetSink {
-    fn new(options: &ImageExportOptions<'_>) -> Self {
+    fn new(options: &ImageExportOptions<'_>, encoding_enabled: bool) -> Self {
         Self {
             output_dir: options.output_dir.to_path_buf(),
             max_bytes: options.max_bytes,
@@ -147,6 +152,8 @@ impl FileAssetSink {
             dedup: HashMap::new(),
             skipped: Vec::new(),
             quota_exceeded: false,
+            encoding_enabled,
+            encodings: None,
         }
     }
 
@@ -165,6 +172,61 @@ impl FileAssetSink {
             skipped: self.skipped,
         }
     }
+
+    fn account_completion(&mut self, completed: Completion) -> Result<(), ExtractError> {
+        let size = completed.result?;
+        self.written_bytes = self.written_bytes.saturating_add(size);
+        if self.written_bytes > self.max_bytes {
+            let _ = fs::remove_file(completed.path);
+            self.quota_exceeded = true;
+            return Err(ExtractError::Asset("image byte quota exceeded".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Result<(), ExtractError> {
+        while let Some(done) = self.encodings.as_mut().and_then(EncodingQueue::poll) {
+            self.account_completion(done)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), ExtractError> {
+        let mut error = None;
+        while self.encodings.as_ref().is_some_and(EncodingQueue::pending) {
+            match self.encodings.as_mut().expect("encoder").wait() {
+                Ok(done) => {
+                    if let Err(err) = self.account_completion(done) {
+                        error.get_or_insert(err);
+                    }
+                }
+                Err(err) => {
+                    error.get_or_insert(err);
+                    break;
+                }
+            }
+        }
+        self.encodings.take(); // Join before publishing Markdown or releasing the stage.
+        error.map_or(Ok(()), Err)
+    }
+
+    fn encode_png(&mut self, task: EncodeTask) -> Result<(), ExtractError> {
+        if !self.encoding_enabled
+            || (self.encodings.is_none() && task.image.data.len() < 64 * 1024)
+            || EncodingQueue::oversized(&task)
+        {
+            self.finish()?;
+            return self.account_completion(EncodingQueue::synchronous(task));
+        }
+        if self.encodings.is_none() {
+            self.encodings = Some(EncodingQueue::new()?);
+        }
+        while !self.encodings.as_ref().expect("encoder").fits(&task) {
+            let done = self.encodings.as_mut().expect("encoder").wait()?;
+            self.account_completion(done)?;
+        }
+        self.encodings.as_mut().expect("encoder").submit(task)
+    }
 }
 
 impl ImageAssetSink for FileAssetSink {
@@ -172,6 +234,14 @@ impl ImageAssetSink for FileAssetSink {
         &mut self,
         payload: ExportImagePayload<'_>,
     ) -> Result<AssetWriteResult, ExtractError> {
+        self.write_owned_image(payload.into_owned())
+    }
+
+    fn write_owned_image(
+        &mut self,
+        payload: OwnedExportImagePayload,
+    ) -> Result<AssetWriteResult, ExtractError> {
+        self.poll()?;
         if let Some(existing) = self.dedup.get(&payload.fingerprint) {
             self.occurrences += 1;
             if payload.is_vector_figure {
@@ -189,47 +259,37 @@ impl ImageAssetSink for FileAssetSink {
         };
         let file_name = self.next_file_name(payload.page, ext);
         let path = self.output_dir.join(&file_name);
-        match payload.format {
-            ExportedPixelFormat::Jpeg => {
-                fs::write(&path, payload.data)?;
-            }
-            ExportedPixelFormat::Rgb8 => {
-                write_png(
-                    &path,
-                    payload.width,
-                    payload.height,
-                    png::ColorType::Rgb,
-                    payload.data,
-                )?;
-            }
-            ExportedPixelFormat::Rgba8 => {
-                write_png(
-                    &path,
-                    payload.width,
-                    payload.height,
-                    png::ColorType::Rgba,
-                    payload.data,
-                )?;
-            }
-        }
-        let size = fs::metadata(&path)?.len();
-        self.written_bytes = self.written_bytes.saturating_add(size);
-        if self.written_bytes > self.max_bytes {
-            let _ = fs::remove_file(&path);
-            self.quota_exceeded = true;
-            return Err(ExtractError::Asset("image byte quota exceeded".to_owned()));
-        }
-        self.written_files += 1;
-        self.occurrences += 1;
-        if payload.is_vector_figure {
-            self.vector_figures += 1;
-        }
         let result = AssetWriteResult {
             file_name,
             width: payload.width,
             height: payload.height,
         };
-        self.dedup.insert(payload.fingerprint, result.clone());
+        let fingerprint = payload.fingerprint;
+        let is_vector_figure = payload.is_vector_figure;
+        match payload.format {
+            ExportedPixelFormat::Jpeg => {
+                fs::write(&path, &payload.data)?;
+                let size = fs::metadata(&path)?.len();
+                self.written_bytes = self.written_bytes.saturating_add(size);
+                if self.written_bytes > self.max_bytes {
+                    let _ = fs::remove_file(&path);
+                    self.quota_exceeded = true;
+                    return Err(ExtractError::Asset("image byte quota exceeded".to_owned()));
+                }
+            }
+            ExportedPixelFormat::Rgb8 | ExportedPixelFormat::Rgba8 => {
+                self.encode_png(EncodeTask {
+                    path,
+                    image: payload,
+                })?;
+            }
+        }
+        self.written_files += 1;
+        self.occurrences += 1;
+        if is_vector_figure {
+            self.vector_figures += 1;
+        }
+        self.dedup.insert(fingerprint, result.clone());
         Ok(result)
     }
 
@@ -239,29 +299,6 @@ impl ImageAssetSink for FileAssetSink {
             "reason": reason,
         }));
     }
-}
-
-fn write_png(
-    path: &Path,
-    width: u32,
-    height: u32,
-    color: png::ColorType,
-    pixels: &[u8],
-) -> Result<(), ExtractError> {
-    let file = File::create(path)?;
-    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
-    encoder.set_color(color);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder
-        .write_header()
-        .map_err(|e| ExtractError::Asset(e.to_string()))?;
-    writer
-        .write_image_data(pixels)
-        .map_err(|e| ExtractError::Asset(e.to_string()))?;
-    writer
-        .finish()
-        .map_err(|e| ExtractError::Asset(e.to_string()))?;
-    Ok(())
 }
 
 fn to_page_indices(pages: &[PageNumber]) -> Vec<PageIndex> {
@@ -299,5 +336,144 @@ fn to_baseline_report(output: DocumentOutput, elapsed_ms: u128) -> BaselineRepor
         pages_needing_ocr,
         has_encoding_issues: output.has_encoding_issues,
         markdown: Some(markdown),
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+    use std::io::BufReader;
+
+    fn image(page: u32, key: u64, alpha: bool) -> OwnedExportImagePayload {
+        let channels = if alpha { 4 } else { 3 };
+        let mut data = vec![0; 256 * 256 * channels];
+        for (i, p) in data.chunks_exact_mut(channels).enumerate() {
+            p[0] = i as u8;
+            p[1] = (i / 256) as u8;
+            p[2] = 123;
+            if alpha {
+                p[3] = (i % 128) as u8;
+            }
+        }
+        OwnedExportImagePayload {
+            page: PageIndex::from_zero_based(page),
+            width: 256,
+            height: 256,
+            format: if alpha {
+                ExportedPixelFormat::Rgba8
+            } else {
+                ExportedPixelFormat::Rgb8
+            },
+            data,
+            fingerprint: ImageFingerprint::new(key),
+            is_vector_figure: true,
+        }
+    }
+
+    #[test]
+    fn queued_assets_keep_names_dedup_and_lossless_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = ImageExportOptions {
+            output_dir: dir.path(),
+            link_prefix: "assets",
+            max_bytes: u64::MAX,
+            max_files: 10,
+        };
+        let mut sink = FileAssetSink::new(&options, true);
+        let a = sink.write_owned_image(image(0, 1, false)).unwrap();
+        let duplicate = sink.write_owned_image(image(2, 1, false)).unwrap();
+        let b = sink.write_owned_image(image(1, 2, true)).unwrap();
+        assert_eq!(a, duplicate);
+        assert_eq!(a.file_name, "p0001-01.png");
+        assert_eq!(b.file_name, "p0002-01.png");
+        sink.finish().unwrap();
+        for (asset, original) in [(a, image(0, 1, false)), (b, image(1, 2, true))] {
+            let mut reader = png::Decoder::new(BufReader::new(
+                fs::File::open(dir.path().join(asset.file_name)).unwrap(),
+            ))
+            .read_info()
+            .unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut pixels).unwrap();
+            assert_eq!(pixels, original.data);
+        }
+        let summary = sink.into_summary();
+        assert_eq!(
+            (
+                summary.embedded,
+                summary.occurrences,
+                summary.vector_figures
+            ),
+            (2, 3, 3)
+        );
+    }
+
+    #[test]
+    fn an_oversized_task_drains_the_queue_and_uses_synchronous_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = ImageExportOptions {
+            output_dir: dir.path(),
+            link_prefix: "assets",
+            max_bytes: u64::MAX,
+            max_files: 10,
+        };
+        let mut sink = FileAssetSink::new(&options, true);
+        sink.write_owned_image(image(0, 1, false)).unwrap();
+        let mut large = image(1, 2, false);
+        large.width = 2500;
+        large.height = 2300;
+        large.data = vec![127; large.width as usize * large.height as usize * 3];
+        sink.write_owned_image(large).unwrap();
+        assert!(sink.encodings.is_none());
+        sink.finish().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn deferred_byte_quota_failure_is_reported_before_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = ImageExportOptions {
+            output_dir: dir.path(),
+            link_prefix: "assets",
+            max_bytes: 1,
+            max_files: 10,
+        };
+        let mut sink = FileAssetSink::new(&options, true);
+        sink.write_owned_image(image(0, 1, false)).unwrap();
+        assert!(sink.finish().is_err());
+        assert!(sink.quota_exceeded);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn encoder_io_failure_is_joined_and_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let options = ImageExportOptions {
+            output_dir: &missing,
+            link_prefix: "assets",
+            max_bytes: u64::MAX,
+            max_files: 10,
+        };
+        let mut sink = FileAssetSink::new(&options, true);
+        sink.write_owned_image(image(0, 1, false)).unwrap();
+        assert!(sink.finish().is_err());
+        assert!(sink.encodings.is_none());
+    }
+
+    #[test]
+    fn reserved_assets_already_count_toward_file_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = ImageExportOptions {
+            output_dir: dir.path(),
+            link_prefix: "assets",
+            max_bytes: u64::MAX,
+            max_files: 1,
+        };
+        let mut sink = FileAssetSink::new(&options, true);
+        sink.write_owned_image(image(0, 1, false)).unwrap();
+        assert!(sink.write_owned_image(image(1, 2, false)).is_err());
+        assert!(sink.quota_exceeded);
+        sink.finish().unwrap();
     }
 }
