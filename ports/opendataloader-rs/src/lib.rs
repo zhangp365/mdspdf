@@ -11,7 +11,10 @@ pub use markdown::{
     render_page, render_table,
 };
 
-use model::{ExtractError, LayoutConfig, PageIndex, PdfPrimitiveSource, RawDocument};
+use model::{
+    AssetExportConfig, ExtractError, ImageAssetSink, LayoutConfig, PageIndex, PdfPrimitiveSource,
+    RawDocument,
+};
 use std::path::Path;
 
 pub fn analyze_and_render(
@@ -101,4 +104,28 @@ pub fn extract_bytes_with_config(
         layout_config,
         md_config,
     )
+}
+
+#[cfg(feature = "pdfium")]
+pub fn extract_file_with_assets(
+    path: &Path,
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+    asset_config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<DocumentOutput, ExtractError> {
+    pdfium::extract_file_with_assets(path, pages, layout_config, md_config, asset_config, sink)
+}
+
+#[cfg(feature = "pdfium")]
+pub fn extract_bytes_with_assets(
+    bytes: &[u8],
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+    asset_config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<DocumentOutput, ExtractError> {
+    pdfium::extract_bytes_with_assets(bytes, pages, layout_config, md_config, asset_config, sink)
 }

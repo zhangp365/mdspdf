@@ -95,20 +95,37 @@ pub(super) fn run_convert(
     task: &Job,
     info: &PdfInspection,
     extractor: &dyn TextExtractor,
-    pdf: &dyn PdfEngine,
+    _pdf: &dyn PdfEngine,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
-    let extracted = readable_pages(task, info, extractor, report, warnings)?;
-    let processed = extracted.iter().map(|p| p.page).collect::<Vec<_>>();
     let media_plan = media_extraction_plan(&task.spec);
-    let media = match &media_plan {
-        Some((subdir, link_prefix)) => Some((
-            link_prefix.as_str(),
-            extract_page_media(task, pdf, &processed, subdir, report, warnings)?,
-        )),
-        None => None,
+    let (extracted, image_summary) = match &media_plan {
+        Some((subdir, link_prefix)) => {
+            let output_dir = task.workspace.join(subdir);
+            fs::create_dir(&output_dir)?;
+            let doc = extract_pages_with_images(
+                task,
+                info,
+                extractor,
+                &output_dir,
+                link_prefix,
+                report,
+                warnings,
+            )?;
+            if doc.images.embedded == 0 {
+                let _ = fs::remove_dir_all(&output_dir);
+            }
+            (doc.pages, Some(doc.images))
+        }
+        None => (
+            readable_pages(task, info, extractor, report, warnings)?,
+            None,
+        ),
     };
+    if let Some(summary) = image_summary {
+        record_image_summary(&task.spec, &summary, report);
+    }
     let plain = matches!(
         task.spec,
         TaskSpec::ExtractText { .. }
@@ -119,14 +136,11 @@ pub(super) fn run_convert(
     );
     let mut markdown = String::new();
     for page in extracted.into_iter().filter(|p| !p.needs_ocr) {
-        let mut page_body = if plain {
+        let page_body = if plain {
             text::plain_text(&page.markdown)
         } else {
             page.markdown.trim().to_owned()
         };
-        if !plain && let Some((prefix, items)) = &media {
-            append_page_image_links(&mut page_body, page.page, prefix, items)?;
-        }
         if page_body.is_empty() {
             continue;
         }
@@ -157,35 +171,25 @@ fn media_extraction_plan(spec: &TaskSpec) -> Option<(&'static str, String)> {
     }
 }
 
-fn append_page_image_links(
-    page_body: &mut String,
-    page: u32,
-    prefix: &str,
-    media: &[Value],
-) -> Result<()> {
-    for image in media.iter().filter(|i| {
-        i["pages"]
-            .as_array()
-            .is_some_and(|p| p.contains(&json!(page)))
-    }) {
-        if !page_body.is_empty() {
-            page_body.push_str("\n\n");
+fn record_image_summary(
+    spec: &TaskSpec,
+    summary: &mdspdf_core::ExportedImageSummary,
+    report: &mut Value,
+) {
+    let is_docx = matches!(
+        spec,
+        TaskSpec::ConvertPdf {
+            target: PdfTarget::Docx,
+            ..
         }
-        let file = image["file"].as_str().context("无效图片名")?;
-        page_body.push_str(&format_image_link(prefix, file));
-    }
-    Ok(())
-}
-
-fn format_image_link(prefix: &str, file: &str) -> String {
-    let target = format!("{prefix}/{file}");
-    if target
-        .chars()
-        .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>'))
-    {
-        format!("![](<{target}>)")
-    } else {
-        format!("![]({target})")
+    );
+    if is_docx || summary.embedded > 0 || !summary.skipped.is_empty() {
+        report["images"] = json!({
+            "embedded": summary.embedded,
+            "occurrences": summary.occurrences,
+            "vector_figures": summary.vector_figures,
+            "skipped": summary.skipped,
+        });
     }
 }
 
@@ -200,61 +204,30 @@ pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<
     Ok(())
 }
 
-fn extract_page_media(
+fn extract_pages_with_images(
     task: &Job,
-    pdf: &dyn PdfEngine,
-    processed: &[u32],
-    subdir: &str,
+    info: &PdfInspection,
+    extractor: &dyn TextExtractor,
+    output_dir: &Path,
+    link_prefix: &str,
     report: &mut Value,
     warnings: &mut Vec<Value>,
-) -> Result<Vec<Value>> {
-    let pages = processed
-        .iter()
-        .map(|p| PageNumber::try_from(*p).expect("一基页码"))
-        .collect::<Vec<_>>();
-    let output = task.workspace.join(subdir);
-    fs::create_dir(&output)?;
-    let manifest = images::extract(task, pdf, &pages, &output, warnings)?;
-    warnings.retain(|w| w["code"] != "no_images");
-    let mut skipped = manifest["skipped_images"]
-        .as_array()
-        .context("无效图片清单")?
-        .clone();
-    let mut media = Vec::new();
-    for image in manifest["images"].as_array().context("无效图片清单")? {
-        if image["width"].as_u64().unwrap_or(0) < 16 || image["height"].as_u64().unwrap_or(0) < 16 {
-            if let Some(file) = image["file"].as_str() {
-                let _ = fs::remove_file(output.join(file));
-            }
-            skipped.push(
-                json!({"file":image["file"], "pages":image["pages"],"reason":"decorative_image"}),
-            );
-        } else {
-            media.push(image.clone());
-        }
-    }
-    if media.is_empty() {
-        let _ = fs::remove_dir_all(&output);
-    } else {
-        warnings.push(json!({"code":"image_position_approximate"}));
-    }
-    let occurrences = media
-        .iter()
-        .map(|i| i["pages"].as_array().map_or(0, Vec::len))
-        .sum::<usize>();
-    if matches!(
-        task.spec,
-        TaskSpec::ConvertPdf {
-            target: PdfTarget::Docx,
-            ..
-        }
-    ) || !media.is_empty()
-        || !skipped.is_empty()
-    {
-        report["images"] =
-            json!({"embedded":media.len(),"occurrences":occurrences,"skipped":skipped});
-    }
-    Ok(media)
+) -> Result<mdspdf_core::ExtractedDocument> {
+    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
+    let options = mdspdf_core::ImageExportOptions {
+        output_dir,
+        link_prefix,
+        max_bytes: mdspdf_core::MAX_OUTPUT_BYTES,
+        max_files: mdspdf_core::MAX_OUTPUT_FILES,
+    };
+    let doc = task
+        .extract_with_images(extractor, &pages, &options)
+        .map_err(map_extract_error)?;
+    let pages = finalize_readable_pages(task, doc.pages, report, warnings)?;
+    Ok(mdspdf_core::ExtractedDocument {
+        pages,
+        images: doc.images,
+    })
 }
 
 fn readable_pages(
@@ -265,9 +238,24 @@ fn readable_pages(
     warnings: &mut Vec<Value>,
 ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
     let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
-    let extracted = task
-        .extract(extractor, &pages)
-        .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, format!("{e:#}")))?;
+    let extracted = task.extract(extractor, &pages).map_err(map_extract_error)?;
+    finalize_readable_pages(task, extracted, report, warnings)
+}
+
+fn map_extract_error(err: anyhow::Error) -> anyhow::Error {
+    if err.downcast_ref::<Failure>().is_some() {
+        err
+    } else {
+        Failure::from_code(ErrorCode::InvalidInput, format!("{err:#}")).into()
+    }
+}
+
+fn finalize_readable_pages(
+    task: &Job,
+    extracted: Vec<mdspdf_core::ExtractedPage>,
+    report: &mut Value,
+    warnings: &mut Vec<Value>,
+) -> Result<Vec<mdspdf_core::ExtractedPage>> {
     let skipped = extracted
         .iter()
         .filter(|p| p.needs_ocr)

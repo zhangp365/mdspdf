@@ -112,6 +112,8 @@ fn single_page_hf_strips_running_furniture_over_full_page_scan_and_preserves_bod
         area_ratio: 1.0,
         has_transparency: false,
         paint_order: PaintOrder::default(),
+        object_slot: None,
+        fingerprint: None,
     });
     let output = analyze_and_render(
         &make_raw_document(vec![page]),
@@ -306,6 +308,8 @@ fn watermarked_ocr_scan_retains_invisible_text_and_emits_ocr_layer_flag() {
         area_ratio: 1.0,
         has_transparency: false,
         paint_order: PaintOrder::default(),
+        object_slot: None,
+        fingerprint: None,
     };
     let stats = evaluate_page_stats(
         page_box,

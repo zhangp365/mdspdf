@@ -698,6 +698,17 @@ fn parse_dotted_numeric_heading(trimmed: &str) -> Option<HeadingNumberInfo> {
 
 fn parse_chinese_heading_depth(trimmed: &str) -> Option<u8> {
     const CN_NUMS: &str = "一二三四五六七八九十百千万零〇0123456789";
+    if let Some(rest) = trimmed.strip_prefix("附录") {
+        let rest = rest.trim_start();
+        let num_bytes: usize = rest
+            .chars()
+            .take_while(|&c| CN_NUMS.contains(c))
+            .map(char::len_utf8)
+            .sum();
+        if num_bytes > 0 {
+            return Some(1);
+        }
+    }
     if let Some(rest) = trimmed.strip_prefix('第') {
         let num_bytes: usize = rest
             .chars()

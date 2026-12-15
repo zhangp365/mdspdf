@@ -164,6 +164,18 @@ impl Job {
             extractor.extract(&self.inputs[0], pages)
         }
     }
+    fn extract_with_images(
+        &self,
+        extractor: &dyn TextExtractor,
+        pages: &[PageNumber],
+        options: &mdspdf_core::ImageExportOptions<'_>,
+    ) -> Result<mdspdf_core::ExtractedDocument> {
+        if let Some(bytes) = &self.decrypted {
+            extractor.extract_memory_with_images(bytes.as_ref(), pages, options)
+        } else {
+            extractor.extract_with_images(&self.inputs[0], pages, options)
+        }
+    }
 }
 
 pub fn execute(path: &Path) -> Result<()> {

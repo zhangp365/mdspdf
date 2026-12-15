@@ -122,7 +122,11 @@ fn table_border_processor_splits_text_across_cells_and_places_image() {
                 area_ratio: 0.01,
                 has_transparency: false,
                 paint_order: PaintOrder::default(),
+                object_slot: None,
+                fingerprint: None,
             },
+            alt_text: None,
+            asset_file: None,
         }),
     ];
     let out = process_table_borders(items, &mut col, &make_ctx(0, &config, false));

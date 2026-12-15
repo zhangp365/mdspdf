@@ -1,10 +1,10 @@
 pub mod bordered;
 mod bordered_refine;
-mod chart_guard;
+pub(crate) mod chart_guard;
 pub mod cluster;
 pub mod grid;
 
-use crate::layout::filter::FilteredPage;
+use crate::layout::{figure, filter::FilteredPage};
 pub use crate::markdown::{render_gfm_table, render_html_table};
 use crate::model::{
     BBox, CellId, ImageNode, LayoutConfig, LayoutNode, RotationDeg, StyledSpan, Table, TableMethod,
@@ -326,14 +326,28 @@ fn best_row_for_bbox(table: &Table, y_top: usize, y_bottom: usize, bbox: BBox) -
     best_row
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct TableExtractionHints {
+    pub rejected_chart_boxes: Vec<BBox>,
+    pub one_cell_frames: Vec<BBox>,
+}
+
 pub fn extract_page_tables(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
-    let mut collection = build_table_collection(filtered, used_lines, config);
+    extract_page_tables_with_hints(filtered, used_lines, config).0
+}
+
+pub fn extract_page_tables_with_hints(
+    filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    config: &LayoutConfig,
+) -> (Vec<LayoutNode>, TableExtractionHints) {
+    let (mut collection, hints) = build_table_collection_with_hints(filtered, used_lines, config);
     if collection.is_empty() {
-        return Vec::new();
+        return (Vec::new(), hints);
     }
     let items = pack_filtered_items(filtered);
     let ctx = bordered::TableProcessContext {
@@ -351,7 +365,7 @@ pub fn extract_page_tables(
     }
     mark_table_interior_lines(&output.emitted_nodes, &filtered.lines, used_lines);
     unpack_remaining_items(output.remaining_items, filtered);
-    output.emitted_nodes
+    (output.emitted_nodes, hints)
 }
 
 /// Filled form outlines can pass through the loose font boxes of field labels.
@@ -387,6 +401,13 @@ fn detect_filtered_page_grids(
     filtered: &FilteredPage,
     used_lines: &[bool],
 ) -> Vec<grid::DetectedGrid> {
+    detect_filtered_page_grids_with_rejected(filtered, used_lines).0
+}
+
+fn detect_filtered_page_grids_with_rejected(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+) -> (Vec<grid::DetectedGrid>, Vec<BBox>) {
     let grid_result = grid::detect_page_grids_with_spans(
         filtered.page,
         filtered.page_box,
@@ -394,18 +415,21 @@ fn detect_filtered_page_grids(
         used_lines,
         &filtered.spans,
     );
-    grid_result
-        .grids
-        .into_iter()
-        .filter(|g| {
-            !chart_guard::looks_like_chart_plot_grid(
-                &g.table,
-                &filtered.spans,
-                &filtered.rects,
-                &filtered.line_arts,
-            )
-        })
-        .collect()
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for g in grid_result.grids {
+        if chart_guard::looks_like_chart_plot_grid(
+            &g.table,
+            &filtered.spans,
+            &filtered.rects,
+            &filtered.chart_line_arts,
+        ) {
+            rejected.push(g.table.bbox);
+        } else {
+            accepted.push(g);
+        }
+    }
+    (accepted, rejected)
 }
 
 fn push_detected_grid(collection: &mut TableBordersCollection, grid: grid::DetectedGrid) {
@@ -417,12 +441,13 @@ fn push_detected_grid(collection: &mut TableBordersCollection, grid: grid::Detec
     });
 }
 
-fn build_table_collection(
+fn build_table_collection_with_hints(
     filtered: &FilteredPage,
     used_lines: &[bool],
     config: &LayoutConfig,
-) -> TableBordersCollection {
-    let filtered_grids = detect_filtered_page_grids(filtered, used_lines);
+) -> (TableBordersCollection, TableExtractionHints) {
+    let (filtered_grids, rejected_chart_boxes) =
+        detect_filtered_page_grids_with_rejected(filtered, used_lines);
     let mut collection = TableBordersCollection::new();
     let mut vertical = cluster::detect_vertical_rule_tables(
         filtered.page,
@@ -440,19 +465,123 @@ fn build_table_collection(
     });
     push_cluster_tables(&mut collection, vertical, true);
     let mut one_cell_grids = Vec::new();
+    let mut one_cell_frames = Vec::new();
     for grid in filtered_grids {
         if grid.table.is_one_cell_table() {
+            one_cell_frames.push(grid.table.bbox);
             one_cell_grids.push(grid);
         } else {
             push_detected_grid(&mut collection, grid);
         }
     }
+    let framed_chart_boxes = collect_framed_chart_boxes(filtered, &one_cell_frames);
+    let mut rejected_chart_boxes = rejected_chart_boxes;
+    let guarded_count = collection.len();
     collect_ruled_and_shaded_tables(filtered, used_lines, &mut collection);
     collect_borderless_tables(filtered, config, &mut collection);
+    prune_tables_inside_framed_charts(
+        &mut collection,
+        guarded_count,
+        &framed_chart_boxes,
+        &mut rejected_chart_boxes,
+    );
+    prune_chart_like_cluster_tables(
+        filtered,
+        guarded_count,
+        &mut collection,
+        &mut rejected_chart_boxes,
+    );
     for grid in one_cell_grids {
         push_detected_grid(&mut collection, grid);
     }
-    collection
+    (
+        collection,
+        TableExtractionHints {
+            rejected_chart_boxes,
+            one_cell_frames,
+        },
+    )
+}
+
+fn collect_framed_chart_boxes(filtered: &FilteredPage, one_cell_frames: &[BBox]) -> Vec<BBox> {
+    let mut candidates: Vec<BBox> = one_cell_frames.to_vec();
+    for frame in figure::detect_rect_frames(&filtered.lines) {
+        if !candidates.iter().any(|b| b.is_close_to(frame, 3.0)) {
+            candidates.push(frame);
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|&frame| {
+            chart_guard::is_framed_chart_region(
+                frame,
+                &filtered.spans,
+                &filtered.rects,
+                &filtered.chart_line_arts,
+                &filtered.lines,
+                &filtered.images,
+            )
+        })
+        .collect()
+}
+
+fn prune_tables_inside_framed_charts(
+    collection: &mut TableBordersCollection,
+    start_idx: usize,
+    framed_charts: &[BBox],
+    rejected_chart_boxes: &mut Vec<BBox>,
+) {
+    if framed_charts.is_empty() || collection.len() <= start_idx {
+        return;
+    }
+    let mut idx = collection.len();
+    while idx > 0 {
+        idx -= 1;
+        let tb = collection.entries()[idx].table.bbox;
+        if let Some(&frame) = framed_charts
+            .iter()
+            .find(|&&f| tb.intersection_percent(f) > 0.55)
+        {
+            collection.remove(idx);
+            if !rejected_chart_boxes
+                .iter()
+                .any(|b| b.is_close_to(frame, 3.0))
+            {
+                rejected_chart_boxes.push(frame);
+            }
+        }
+    }
+}
+
+fn prune_chart_like_cluster_tables(
+    filtered: &FilteredPage,
+    start_idx: usize,
+    collection: &mut TableBordersCollection,
+    rejected_chart_boxes: &mut Vec<BBox>,
+) {
+    if collection.len() <= start_idx {
+        return;
+    }
+    let mut idx = collection.len();
+    while idx > start_idx {
+        idx -= 1;
+        let is_chart = chart_guard::looks_like_chart_plot_grid(
+            &collection.entries()[idx].table,
+            &filtered.spans,
+            &filtered.rects,
+            &filtered.chart_line_arts,
+        );
+        if is_chart {
+            let bbox = collection.entries()[idx].table.bbox;
+            collection.remove(idx);
+            if !rejected_chart_boxes
+                .iter()
+                .any(|b| b.is_close_to(bbox, 3.0))
+            {
+                rejected_chart_boxes.push(bbox);
+            }
+        }
+    }
 }
 
 fn collect_ruled_and_shaded_tables(
@@ -560,6 +689,8 @@ fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputI
             id: None,
             page,
             image,
+            alt_text: None,
+            asset_file: None,
         })
     }));
     items.extend(line_arts.into_iter().map(bordered::TableInputItem::LineArt));

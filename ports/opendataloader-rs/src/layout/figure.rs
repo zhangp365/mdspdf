@@ -1,0 +1,1872 @@
+use crate::{
+    layout::{
+        filter::FilteredPage,
+        table::{TableExtractionHints, chart_guard},
+    },
+    model::{
+        BBox, Bounded, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
+        LineArtNode, LineOrientation, RawPage, StyledSpan, VectorLine, is_pdf_whitespace,
+    },
+};
+use std::collections::{HashMap, HashSet};
+
+const MIN_CORE_WIDTH: f32 = 55.0;
+const MIN_CORE_HEIGHT: f32 = 40.0;
+const SEED_CLUSTER_PAD: f32 = 12.0;
+const MIN_FRAME_WIDTH: f32 = 140.0;
+const MIN_FRAME_HEIGHT: f32 = 95.0;
+const MAX_FIGURE_PAGE_RATIO: f32 = 0.88;
+const MAX_ALT_TEXT_CHARS: usize = 200;
+const MAX_LOGO_AREA_RATIO: f32 = 0.04;
+const MAX_LOGO_WIDTH_PT: f32 = 140.0;
+const MAX_LOGO_HEIGHT_PT: f32 = 100.0;
+const MIN_LOGO_REPEAT_PAGES: usize = 3;
+
+#[derive(Clone, Copy)]
+struct PlotSeed {
+    bbox: BBox,
+    is_rejected_grid: bool,
+    is_line_art: bool,
+    is_colored_rect: bool,
+    is_grid_line: bool,
+    is_dashed_grid: bool,
+}
+
+#[derive(Clone, Copy)]
+struct VerifiedCore {
+    bbox: BBox,
+}
+
+pub(crate) fn extract_page_vector_figures(
+    filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    table_nodes: &mut Vec<LayoutNode>,
+    table_boxes: &[BBox],
+    hints: &TableExtractionHints,
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
+    if !config.detect_vector_figures {
+        return Vec::new();
+    }
+    let all_spans = collect_all_available_spans(&filtered.spans, table_nodes);
+    let frames = collect_candidate_frames(filtered, &all_spans, table_boxes, hints);
+    let seeds = collect_plot_seeds(
+        filtered,
+        used_lines,
+        &all_spans,
+        table_boxes,
+        hints,
+        &frames,
+    );
+    if seeds.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds);
+    if cores.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let figure_boxes = build_figure_boxes(filtered, &all_spans, table_boxes, &frames, &cores);
+    if figure_boxes.is_empty() {
+        return Vec::new();
+    }
+    consume_figures_and_build_nodes(filtered, used_lines, table_nodes, &all_spans, &figure_boxes)
+}
+
+fn collect_all_available_spans(
+    remaining: &[StyledSpan],
+    table_nodes: &[LayoutNode],
+) -> Vec<StyledSpan> {
+    let mut all = remaining.to_vec();
+    for node in table_nodes {
+        collect_node_spans(node, &mut all);
+    }
+    all
+}
+
+fn collect_node_spans(node: &LayoutNode, out: &mut Vec<StyledSpan>) {
+    match node {
+        LayoutNode::TextLine(line) => out.extend(line.spans.iter().cloned()),
+        LayoutNode::Paragraph(para) => {
+            for line in &para.lines {
+                out.extend(line.spans.iter().cloned());
+            }
+        }
+        LayoutNode::Heading(h) => {
+            for line in &h.paragraph.lines {
+                out.extend(line.spans.iter().cloned());
+            }
+        }
+        LayoutNode::Caption(c) => {
+            for line in &c.paragraph.lines {
+                out.extend(line.spans.iter().cloned());
+            }
+        }
+        LayoutNode::List(list) => {
+            for item in &list.items {
+                for line in &item.lines {
+                    out.extend(line.spans.iter().cloned());
+                }
+                for child in &item.contents {
+                    collect_node_spans(child, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn prune_document_images(
+    raw_pages: &[RawPage],
+    page_boxes: &[Option<BBox>],
+    page_nodes: &mut [Vec<LayoutNode>],
+    config: &LayoutConfig,
+) {
+    for nodes in page_nodes.iter_mut() {
+        deduplicate_page_images(nodes);
+    }
+    if !config.filter_repeated_logos || raw_pages.len() < MIN_LOGO_REPEAT_PAGES {
+        return;
+    }
+    let repeated_keys = find_repeated_logo_keys(raw_pages);
+    let repeated_slots = find_repeated_margin_logo_slots(raw_pages, page_boxes);
+    if repeated_keys.is_empty() && repeated_slots.is_empty() {
+        return;
+    }
+    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
+        let page_box = page_boxes.get(idx).copied().flatten();
+        nodes
+            .retain(|node| !is_repeated_logo_node(node, page_box, &repeated_keys, &repeated_slots));
+    }
+}
+
+fn collect_candidate_frames(
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    hints: &TableExtractionHints,
+) -> Vec<BBox> {
+    let page_area = filtered.page_box.area().max(1.0);
+    let mut frames: Vec<BBox> = Vec::new();
+    for &frame in &hints.one_cell_frames {
+        if is_valid_card_frame(frame, page_area, all_spans, table_boxes)
+            && !frames.iter().any(|b| b.is_close_to(frame, 3.0))
+        {
+            frames.push(frame);
+        }
+    }
+    for frame in detect_rect_frames(&filtered.lines) {
+        if is_valid_card_frame(frame, page_area, all_spans, table_boxes)
+            && !frames.iter().any(|b| b.is_close_to(frame, 3.0))
+        {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
+fn is_valid_card_frame(
+    frame: BBox,
+    page_area: f32,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) -> bool {
+    let w = frame.width().0;
+    let h = frame.height().0;
+    if w < MIN_FRAME_WIDTH
+        || h < MIN_FRAME_HEIGHT
+        || frame.area() / page_area > MAX_FIGURE_PAGE_RATIO
+        || has_nearby_axis_ticks(frame, all_spans)
+    {
+        return false;
+    }
+    !table_boxes
+        .iter()
+        .any(|tb| tb.intersection_percent(frame) > 0.15 || frame.intersection_percent(*tb) > 0.15)
+}
+
+pub(crate) fn detect_rect_frames(lines: &[VectorLine]) -> Vec<BBox> {
+    let mut horizontals: Vec<VectorLine> = Vec::new();
+    let mut verticals: Vec<VectorLine> = Vec::new();
+    for &line in lines {
+        match line.orientation {
+            LineOrientation::Horizontal if line.length().0 >= MIN_FRAME_WIDTH => {
+                horizontals.push(line);
+            }
+            LineOrientation::Vertical if line.length().0 >= MIN_FRAME_HEIGHT => {
+                verticals.push(line);
+            }
+            _ => {}
+        }
+    }
+    let mut frames = Vec::new();
+    for (i, top) in horizontals.iter().enumerate() {
+        let top_y = top.start.1.0;
+        let x0 = top.start.0.0.min(top.end.0.0);
+        let x1 = top.start.0.0.max(top.end.0.0);
+        for bot in horizontals.iter().skip(i + 1) {
+            let bot_y = bot.start.1.0;
+            let bx0 = bot.start.0.0.min(bot.end.0.0);
+            let bx1 = bot.start.0.0.max(bot.end.0.0);
+            let (y_lo, y_hi) = if bot_y < top_y {
+                (bot_y, top_y)
+            } else {
+                (top_y, bot_y)
+            };
+            if y_hi - y_lo < MIN_FRAME_HEIGHT || (x0 - bx0).abs() > 4.0 || (x1 - bx1).abs() > 4.0 {
+                continue;
+            }
+            let has_left = verticals.iter().any(|v| {
+                let vx = v.start.0.0;
+                let vy0 = v.start.1.0.min(v.end.1.0);
+                let vy1 = v.start.1.0.max(v.end.1.0);
+                (vx - x0).abs() <= 4.0 && vy0 <= y_lo + 4.0 && vy1 >= y_hi - 4.0
+            });
+            let has_right = verticals.iter().any(|v| {
+                let vx = v.start.0.0;
+                let vy0 = v.start.1.0.min(v.end.1.0);
+                let vy1 = v.start.1.0.max(v.end.1.0);
+                (vx - x1).abs() <= 4.0 && vy0 <= y_lo + 4.0 && vy1 >= y_hi - 4.0
+            });
+            if has_left && has_right {
+                frames.push(BBox::new(x0.min(bx0), y_lo, x1.max(bx1), y_hi));
+            }
+        }
+    }
+    frames
+}
+
+fn collect_plot_seeds(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    hints: &TableExtractionHints,
+    frames: &[BBox],
+) -> Vec<PlotSeed> {
+    let page_area = filtered.page_box.area().max(1.0);
+    let mut seeds = Vec::new();
+    for &bbox in &hints.rejected_chart_boxes {
+        if !overlaps_any_table(bbox, table_boxes) {
+            seeds.push(PlotSeed {
+                bbox,
+                is_rejected_grid: true,
+                is_line_art: false,
+                is_colored_rect: false,
+                is_grid_line: false,
+                is_dashed_grid: false,
+            });
+        }
+    }
+    for &art in &filtered.chart_line_arts {
+        if (art.width().0 > 6.0 || art.height().0 > 6.0)
+            && art.area() / page_area < 0.7
+            && !overlaps_any_table(art, table_boxes)
+        {
+            seeds.push(PlotSeed {
+                bbox: art,
+                is_rejected_grid: false,
+                is_line_art: true,
+                is_colored_rect: false,
+                is_grid_line: false,
+                is_dashed_grid: false,
+            });
+        }
+    }
+    let coalesced_rects = chart_guard::coalesce_adjacent_same_color_rects(&filtered.rects);
+    for rect in &coalesced_rects {
+        if is_chart_fill_rect(rect, page_area, all_spans, table_boxes) {
+            seeds.push(PlotSeed {
+                bbox: rect.bbox,
+                is_rejected_grid: false,
+                is_line_art: false,
+                is_colored_rect: true,
+                is_grid_line: false,
+                is_dashed_grid: false,
+            });
+        }
+    }
+    collect_grid_line_seeds(filtered, used_lines, table_boxes, frames, &mut seeds);
+    append_aligned_grid_bridges(&mut seeds, filtered, all_spans, table_boxes);
+    seeds
+}
+
+fn collect_grid_line_seeds(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    table_boxes: &[BBox],
+    frames: &[BBox],
+    seeds: &mut Vec<PlotSeed>,
+) {
+    let page_w = filtered.page_box.width().0.max(1.0);
+    for (idx, &line) in filtered.lines.iter().enumerate() {
+        if used_lines.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let raw_bbox = line.bbox();
+        let bbox = if filtered.page_box.is_empty() {
+            raw_bbox
+        } else {
+            let Some(clipped) = filtered.page_box.intersect(raw_bbox) else {
+                continue;
+            };
+            clipped
+        };
+        let clipped_len = bbox.width().0.max(bbox.height().0);
+        if clipped_len < 12.0
+            || clipped_len > page_w * 0.88
+            || overlaps_any_table(bbox, table_boxes)
+            || is_on_frame_border(bbox, frames)
+        {
+            continue;
+        }
+        seeds.push(PlotSeed {
+            bbox,
+            is_rejected_grid: false,
+            is_line_art: false,
+            is_colored_rect: false,
+            is_grid_line: true,
+            is_dashed_grid: line.is_dashed,
+        });
+    }
+}
+
+fn append_aligned_grid_bridges(
+    seeds: &mut Vec<PlotSeed>,
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) {
+    let groups = group_aligned_horizontal_grids(seeds);
+    let page_area = filtered.page_box.area().max(1.0);
+    let mut bridges = Vec::new();
+    for group in groups {
+        let mut band_box = seeds[group[0]].bbox;
+        let mut dashed_count = 0usize;
+        for &idx in &group {
+            band_box = band_box.union(seeds[idx].bbox);
+            dashed_count += usize::from(seeds[idx].is_dashed_grid);
+        }
+        if band_box.width().0 < MIN_CORE_WIDTH
+            || band_box.height().0 < MIN_CORE_HEIGHT
+            || band_box.area() / page_area > MAX_FIGURE_PAGE_RATIO
+            || overlaps_any_table(band_box, table_boxes)
+            || has_prose_paragraphs(band_box, all_spans, 2)
+        {
+            continue;
+        }
+        if is_chart_grid_band(band_box, dashed_count, seeds, all_spans) {
+            bridges.push(PlotSeed {
+                bbox: band_box,
+                is_rejected_grid: false,
+                is_line_art: false,
+                is_colored_rect: false,
+                is_grid_line: false,
+                is_dashed_grid: false,
+            });
+        }
+    }
+    seeds.extend(bridges);
+}
+
+fn group_aligned_horizontal_grids(seeds: &[PlotSeed]) -> Vec<Vec<usize>> {
+    let mut aligned: Vec<Vec<usize>> = Vec::new();
+    for (idx, seed) in seeds.iter().enumerate() {
+        if !seed.is_grid_line || seed.bbox.width().0 < 45.0 || seed.bbox.height().0 > 3.5 {
+            continue;
+        }
+        if let Some(group) = aligned.iter_mut().find(|g| {
+            let b = seeds[g[0]].bbox;
+            (b.left.0 - seed.bbox.left.0).abs() <= 4.0
+                && (b.right.0 - seed.bbox.right.0).abs() <= 4.0
+        }) {
+            group.push(idx);
+        } else {
+            aligned.push(vec![idx]);
+        }
+    }
+    let mut bands = Vec::new();
+    for mut group in aligned {
+        if group.len() < 3 {
+            continue;
+        }
+        group.sort_by(|&a, &b| {
+            seeds[a]
+                .bbox
+                .center()
+                .1
+                .0
+                .total_cmp(&seeds[b].bbox.center().1.0)
+        });
+        let mut current = vec![group[0]];
+        for &idx in group.iter().skip(1) {
+            let prev_y = seeds[*current.last().unwrap()].bbox.center().1.0;
+            let cur_y = seeds[idx].bbox.center().1.0;
+            if cur_y - prev_y <= 78.0 {
+                current.push(idx);
+            } else {
+                if current.len() >= 3 {
+                    bands.push(current);
+                }
+                current = vec![idx];
+            }
+        }
+        if current.len() >= 3 {
+            bands.push(current);
+        }
+    }
+    bands
+}
+
+fn is_chart_grid_band(
+    band_box: BBox,
+    dashed_count: usize,
+    seeds: &[PlotSeed],
+    all_spans: &[StyledSpan],
+) -> bool {
+    let probe = expand_bbox(band_box, 6.0, 8.0, 6.0, 8.0);
+    let has_plot_content = seeds.iter().any(|s| {
+        if s.is_colored_rect {
+            return probe.overlaps(s.bbox);
+        }
+        if s.is_line_art {
+            let is_wide = s.bbox.width().0 >= 25.0 || s.bbox.height().0 >= 25.0;
+            return is_wide && probe.overlaps(s.bbox);
+        }
+        false
+    });
+    has_plot_content || (dashed_count >= 2 && has_nearby_axis_ticks(band_box, all_spans))
+}
+
+fn is_chart_fill_rect(
+    rect: &FilledRect,
+    page_area: f32,
+    spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) -> bool {
+    if rect.color_uncertain
+        || rect.fill_color.is_transparent()
+        || is_near_white(rect.fill_color)
+        || is_light_neutral_gray(rect.fill_color)
+    {
+        return false;
+    }
+    let w = rect.bbox.width().0;
+    let h = rect.bbox.height().0;
+    if w < 3.0
+        || h < 3.0
+        || rect.bbox.area() / page_area > 0.40
+        || overlaps_any_table(rect.bbox, table_boxes)
+    {
+        return false;
+    }
+    let mut inside_chars = 0usize;
+    for span in spans {
+        if span.bbox.intersection_percent(rect.bbox) > 0.6 {
+            inside_chars += span.text.chars().filter(|&c| !is_pdf_whitespace(c)).count();
+            if inside_chars >= 30 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn is_on_frame_border(line_box: BBox, frames: &[BBox]) -> bool {
+    let is_h = line_box.width().0 > line_box.height().0 * 4.0;
+    let is_v = line_box.height().0 > line_box.width().0 * 4.0;
+    frames.iter().any(|f| {
+        if is_h {
+            let on_edge = (line_box.center().1.0 - f.top.0).abs() <= 2.5
+                || (line_box.center().1.0 - f.bottom.0).abs() <= 2.5;
+            on_edge && line_box.width().0 >= f.width().0 * 0.85
+        } else if is_v {
+            let on_edge = (line_box.center().0.0 - f.left.0).abs() <= 2.5
+                || (line_box.center().0.0 - f.right.0).abs() <= 2.5;
+            on_edge && line_box.height().0 >= f.height().0 * 0.85
+        } else {
+            false
+        }
+    })
+}
+
+fn cluster_and_verify_cores(
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    seeds: &[PlotSeed],
+) -> Vec<VerifiedCore> {
+    let clusters = cluster_seeds(seeds, SEED_CLUSTER_PAD);
+    let page_area = filtered.page_box.area().max(1.0);
+    let mut cores = Vec::new();
+    for cluster in clusters {
+        let mut bbox = seeds[cluster[0]].bbox;
+        let mut has_rejected = false;
+        let mut line_art_count = 0usize;
+        let mut wide_line_art_count = 0usize;
+        let mut colored_rect_count = 0usize;
+        let mut grid_line_count = 0usize;
+        let mut dashed_grid_count = 0usize;
+        for &idx in &cluster {
+            let s = seeds[idx];
+            bbox = bbox.union(s.bbox);
+            has_rejected |= s.is_rejected_grid;
+            line_art_count += usize::from(s.is_line_art);
+            if s.is_line_art && (s.bbox.width().0 >= 25.0 || s.bbox.height().0 >= 25.0) {
+                wide_line_art_count += 1;
+            }
+            colored_rect_count += usize::from(s.is_colored_rect);
+            grid_line_count += usize::from(s.is_grid_line);
+            dashed_grid_count += usize::from(s.is_dashed_grid);
+        }
+        if bbox.width().0 < MIN_CORE_WIDTH
+            || bbox.height().0 < MIN_CORE_HEIGHT
+            || bbox.area() / page_area > MAX_FIGURE_PAGE_RATIO
+        {
+            continue;
+        }
+        if has_prose_paragraphs(bbox, all_spans, 2) {
+            continue;
+        }
+        let has_ticks = has_nearby_axis_ticks(bbox, all_spans);
+        let strong_signal = has_rejected
+            || chart_guard::has_chart_bar_rects(bbox, &filtered.rects)
+            || chart_guard::has_chart_area_polygons(bbox, &filtered.rects)
+            || ((line_art_count >= 3 || colored_rect_count >= 3)
+                && (has_ticks || grid_line_count >= 3))
+            || (wide_line_art_count >= 1
+                && grid_line_count >= 3
+                && (has_ticks || dashed_grid_count >= 2))
+            || (colored_rect_count >= 2 && has_ticks)
+            || (grid_line_count >= 5 && has_ticks)
+            || (line_art_count >= 6 && text_area_ratio(bbox, all_spans) < 0.35);
+        if strong_signal {
+            cores.push(VerifiedCore { bbox });
+        }
+    }
+    cores
+}
+
+fn cluster_seeds(seeds: &[PlotSeed], pad: f32) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; seeds.len()];
+    let mut clusters = Vec::new();
+    for start in 0..seeds.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut queue = vec![start];
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let cur = queue[cursor];
+            cursor += 1;
+            let expanded = expand_bbox(seeds[cur].bbox, pad, pad, pad, pad);
+            for (other, seed) in seeds.iter().enumerate() {
+                if !visited[other] && expanded.overlaps(seed.bbox) {
+                    visited[other] = true;
+                    queue.push(other);
+                }
+            }
+        }
+        clusters.push(queue);
+    }
+    clusters
+}
+
+fn has_nearby_axis_ticks(core: BBox, spans: &[StyledSpan]) -> bool {
+    let mut x_ticks = 0usize;
+    let mut y_ticks = 0usize;
+    for span in spans {
+        let trimmed = span.text.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().count() > 10
+            || !chart_guard::looks_like_tick_token(trimmed)
+        {
+            continue;
+        }
+        let (cx, cy) = span.bbox.center();
+        if cy.0 <= core.bottom.0 + 6.0
+            && cy.0 >= core.bottom.0 - 26.0
+            && cx.0 >= core.left.0 - 12.0
+            && cx.0 <= core.right.0 + 12.0
+        {
+            x_ticks += 1;
+        }
+        if span.bbox.right.0 <= core.left.0 + 6.0
+            && cx.0 >= core.left.0 - 44.0
+            && cy.0 >= core.bottom.0 - 10.0
+            && cy.0 <= core.top.0 + 10.0
+        {
+            y_ticks += 1;
+        }
+        if x_ticks >= 3 || y_ticks >= 3 {
+            return true;
+        }
+    }
+    false
+}
+
+fn text_area_ratio(bbox: BBox, spans: &[StyledSpan]) -> f32 {
+    let area = bbox.area().max(1.0);
+    let mut text_area = 0.0_f32;
+    for span in spans {
+        if !span.is_whitespace_only() && span.bbox.intersection_percent(bbox) > 0.5 {
+            text_area += span.bbox.area();
+        }
+    }
+    (text_area / area).clamp(0.0, 1.0)
+}
+
+fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) -> bool {
+    let lines = group_spans_into_lines(region, spans);
+    let mut in_note_block = false;
+    let mut prev_note_y = 0.0_f32;
+    let mut prose_count = 0usize;
+    for line in &lines {
+        let trimmed = line.text.trim();
+        if is_source_or_note_line(trimmed) {
+            in_note_block = true;
+            prev_note_y = line.baseline;
+            continue;
+        }
+        if in_note_block && (prev_note_y - line.baseline).abs() <= 16.0 {
+            prev_note_y = line.baseline;
+            continue;
+        }
+        in_note_block = false;
+        if trimmed.len() < 48 {
+            continue;
+        }
+        let alpha = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+        let spaces = trimmed.chars().filter(|&c| c == ' ').count();
+        if alpha * 10 >= trimmed.chars().count() * 6 && spaces >= 6 {
+            prose_count += 1;
+            if prose_count >= min_lines {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_figure_boxes(
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    frames: &[BBox],
+    cores: &[VerifiedCore],
+) -> Vec<BBox> {
+    let mut ordered_frames = frames.to_vec();
+    ordered_frames.sort_by(|a, b| b.area().total_cmp(&a.area()));
+    let mut used_core = vec![false; cores.len()];
+    let mut result: Vec<BBox> = Vec::new();
+    for frame in ordered_frames {
+        let mut enclosed_any = false;
+        for (idx, core) in cores.iter().enumerate() {
+            if !used_core[idx] && core.bbox.intersection_percent(frame) > 0.65 {
+                enclosed_any = true;
+            }
+        }
+        let caption_framed = !enclosed_any
+            && chart_guard::is_framed_chart_region(
+                frame,
+                all_spans,
+                &filtered.rects,
+                &filtered.chart_line_arts,
+                &filtered.lines,
+                &filtered.images,
+            );
+        if (!enclosed_any && !caption_framed) || has_prose_paragraphs(frame, all_spans, 3) {
+            continue;
+        }
+        if result
+            .iter()
+            .any(|b| frame.intersection_percent(*b) > 0.5 || b.intersection_percent(frame) > 0.5)
+        {
+            continue;
+        }
+        for (idx, core) in cores.iter().enumerate() {
+            if core.bbox.intersection_percent(frame) > 0.65 {
+                used_core[idx] = true;
+            }
+        }
+        result.push(frame);
+    }
+    let free_cores: Vec<BBox> = cores
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (!used_core[i]).then_some(c.bbox))
+        .collect();
+    let merged_groups = merge_side_by_side_cores(&free_cores, filtered, all_spans, table_boxes);
+    let mut all_peers = result.clone();
+    all_peers.extend(merged_groups.iter().copied());
+    for (idx, &group) in merged_groups.iter().enumerate() {
+        let peers: Vec<BBox> = all_peers
+            .iter()
+            .enumerate()
+            .filter_map(|(pi, &b)| (pi != result.len() + idx).then_some(b))
+            .collect();
+        let expanded = expand_frameless_figure(group, filtered, all_spans, table_boxes, &peers);
+        if !result
+            .iter()
+            .any(|b| expanded.intersection_percent(*b) > 0.5)
+        {
+            result.push(expanded);
+        }
+    }
+    result.sort_by(|a, b| b.top.0.total_cmp(&a.top.0));
+    result
+}
+
+fn merge_side_by_side_cores(
+    cores: &[BBox],
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) -> Vec<BBox> {
+    let page_w = filtered.page_box.width().0.max(595.0);
+    let page_area = filtered.page_box.area().max(1.0);
+    let max_gap = (page_w * 0.24).max(165.0);
+    let mut merged: Vec<BBox> = cores.to_vec();
+    loop {
+        let mut changed = false;
+        'outer: for i in 0..merged.len() {
+            for j in i + 1..merged.len() {
+                if can_merge_side_by_side(
+                    merged[i],
+                    merged[j],
+                    max_gap,
+                    page_area,
+                    all_spans,
+                    table_boxes,
+                ) {
+                    merged[i] = merged[i].union(merged[j]);
+                    merged.remove(j);
+                    changed = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    merged
+}
+
+fn can_merge_side_by_side(
+    a: BBox,
+    b: BBox,
+    max_gap: f32,
+    page_area: f32,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) -> bool {
+    let v_overlap = (a.top.0.min(b.top.0) - a.bottom.0.max(b.bottom.0)).max(0.0);
+    let min_h = a.height().0.min(b.height().0).max(1.0);
+    let (left_box, right_box) = if a.left.0 <= b.left.0 { (a, b) } else { (b, a) };
+    let h_gap = (right_box.left.0 - left_box.right.0).max(0.0);
+    if v_overlap / min_h < 0.35 || h_gap > max_gap {
+        return false;
+    }
+    let candidate = a.union(b);
+    if candidate.area() / page_area > MAX_FIGURE_PAGE_RATIO
+        || overlaps_any_table(candidate, table_boxes)
+    {
+        return false;
+    }
+    if h_gap > 40.0 {
+        let gap_box = BBox::new(
+            left_box.right.0,
+            candidate.bottom.0,
+            right_box.left.0,
+            candidate.top.0,
+        );
+        if has_prose_paragraphs(gap_box, all_spans, 2) {
+            return false;
+        }
+    }
+    true
+}
+
+fn expand_frameless_figure(
+    core: BBox,
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+) -> BBox {
+    let page_w = filtered.page_box.width().0.max(1.0);
+    let (clamp_l, clamp_r) = horizontal_peer_clamp(core, peers, filtered.page_box);
+    let mut box_acc = absorb_axis_and_legend_labels(
+        core,
+        filtered,
+        all_spans,
+        table_boxes,
+        peers,
+        clamp_l,
+        clamp_r,
+    );
+    box_acc = absorb_rotated_y_axis_title(core, box_acc, all_spans, table_boxes, peers, clamp_l);
+    let expanded = absorb_top_bottom_figure_lines(
+        box_acc,
+        page_w,
+        all_spans,
+        table_boxes,
+        peers,
+        clamp_l,
+        clamp_r,
+    );
+    absorb_adjacent_legend_swatches(expanded, filtered, table_boxes, peers, clamp_l, clamp_r)
+}
+
+fn horizontal_peer_clamp(core: BBox, peers: &[BBox], page_box: BBox) -> (f32, f32) {
+    let mut min_x = page_box.left.0;
+    let mut max_x = page_box.right.0;
+    for &peer in peers {
+        let v_overlap = (core.top.0.min(peer.top.0) - core.bottom.0.max(peer.bottom.0)).max(0.0);
+        let min_h = core.height().0.min(peer.height().0).max(1.0);
+        if v_overlap / min_h < 0.25 {
+            continue;
+        }
+        if peer.right.0 <= core.left.0 + 4.0 {
+            min_x = min_x.max(peer.right.0 + 2.0);
+        } else if peer.left.0 >= core.right.0 - 4.0 {
+            max_x = max_x.min(peer.left.0 - 2.0);
+        }
+    }
+    (min_x, max_x)
+}
+
+fn is_closer_to_peer(target: BBox, core: BBox, peers: &[BBox]) -> bool {
+    let own_dist = horizontal_gap(target, core);
+    for &peer in peers {
+        let v_overlap = (target.top.0.min(peer.top.0 + 36.0)
+            - target.bottom.0.max(peer.bottom.0 - 36.0))
+        .max(0.0);
+        if v_overlap <= 0.0 {
+            continue;
+        }
+        if horizontal_gap(target, peer) + 2.0 < own_dist {
+            return true;
+        }
+    }
+    false
+}
+
+fn horizontal_gap(a: BBox, b: BBox) -> f32 {
+    if a.right.0 < b.left.0 {
+        b.left.0 - a.right.0
+    } else if b.right.0 < a.left.0 {
+        a.left.0 - b.right.0
+    } else {
+        0.0
+    }
+}
+
+fn absorb_axis_and_legend_labels(
+    core: BBox,
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> BBox {
+    let mut box_acc = core;
+    let probe = BBox::new(
+        (core.left.0 - 160.0).max(clamp_l),
+        core.bottom.0 - 36.0,
+        (core.right.0 + 240.0).min(clamp_r),
+        core.top.0 + 18.0,
+    );
+    let segments = group_spans_into_label_segments(probe, all_spans);
+    for (seg_box, text) in &segments {
+        if !is_valid_figure_label_segment(*seg_box, text, core, peers, clamp_l, clamp_r) {
+            continue;
+        }
+        let (cx, cy) = seg_box.center();
+        let left_axis = seg_box.right.0 <= core.left.0 + 8.0
+            && core.left.0 - seg_box.right.0 <= 26.0
+            && seg_box.width().0 <= 150.0
+            && cy.0 >= core.bottom.0 - 14.0
+            && cy.0 <= core.top.0 + 14.0;
+        let bottom_axis = cy.0 <= core.bottom.0 + 6.0
+            && cy.0 >= core.bottom.0 - 32.0
+            && cx.0 >= box_acc.left.0 - 20.0
+            && cx.0 <= box_acc.right.0 + 75.0;
+        if (left_axis || bottom_axis) && !overlaps_any_table(box_acc.union(*seg_box), table_boxes) {
+            box_acc = box_acc.union(*seg_box);
+        }
+    }
+    box_acc =
+        absorb_adjacent_legend_swatches(box_acc, filtered, table_boxes, peers, clamp_l, clamp_r);
+    let right_anchor = box_acc.right.0;
+    for (seg_box, text) in &segments {
+        if !is_valid_figure_label_segment(*seg_box, text, core, peers, clamp_l, clamp_r) {
+            continue;
+        }
+        let (_, cy) = seg_box.center();
+        let right_legend = seg_box.left.0 >= core.right.0 - 8.0
+            && seg_box.left.0 - right_anchor <= 45.0
+            && seg_box.width().0 <= 210.0
+            && cy.0 >= core.bottom.0 - 14.0
+            && cy.0 <= core.top.0 + 14.0;
+        if right_legend && !overlaps_any_table(box_acc.union(*seg_box), table_boxes) {
+            box_acc = box_acc.union(*seg_box);
+        }
+    }
+    box_acc
+}
+
+fn is_valid_figure_label_segment(
+    seg_box: BBox,
+    text: &str,
+    core: BBox,
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && seg_box.left.0 >= clamp_l - 1.0
+        && seg_box.right.0 <= clamp_r + 1.0
+        && !is_closer_to_peer(seg_box, core, peers)
+        && !is_prose_sentence(trimmed)
+}
+
+fn absorb_adjacent_legend_swatches(
+    mut box_acc: BBox,
+    filtered: &FilteredPage,
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> BBox {
+    for rect in &filtered.rects {
+        if rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || is_near_white(rect.fill_color)
+        {
+            continue;
+        }
+        let w = rect.bbox.width().0;
+        let h = rect.bbox.height().0;
+        if w < 2.0 || h < 2.0 || w > 24.0 || h > 16.0 {
+            continue;
+        }
+        let b = rect.bbox;
+        let v_in = b.bottom.0 >= box_acc.bottom.0 - 4.0 && b.top.0 <= box_acc.top.0 + 4.0;
+        let h_near = b.left.0 >= (box_acc.left.0 - 18.0).max(clamp_l)
+            && b.right.0 <= (box_acc.right.0 + 75.0).min(clamp_r);
+        if v_in
+            && h_near
+            && !is_closer_to_peer(b, box_acc, peers)
+            && !overlaps_any_table(box_acc.union(b), table_boxes)
+        {
+            box_acc = box_acc.union(b);
+        }
+    }
+    for line in &filtered.lines {
+        if line.orientation != LineOrientation::Horizontal
+            || line.color.is_transparent()
+            || is_near_white(line.color)
+            || is_light_neutral_gray(line.color)
+        {
+            continue;
+        }
+        let b = line.bbox();
+        let w = b.width().0;
+        let h = b.height().0;
+        if !(8.0..=30.0).contains(&w) || h > 5.0 {
+            continue;
+        }
+        let v_in = b.bottom.0 >= box_acc.bottom.0 - 6.0 && b.top.0 <= box_acc.top.0 + 6.0;
+        let h_near = b.left.0 >= (box_acc.left.0 - 28.0).max(clamp_l)
+            && b.right.0 <= (box_acc.right.0 + 28.0).min(clamp_r);
+        if v_in
+            && h_near
+            && !is_closer_to_peer(b, box_acc, peers)
+            && !overlaps_any_table(box_acc.union(b), table_boxes)
+        {
+            box_acc = box_acc.union(b);
+        }
+    }
+    box_acc
+}
+
+fn absorb_rotated_y_axis_title(
+    core: BBox,
+    mut box_acc: BBox,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+) -> BBox {
+    for span in all_spans {
+        if span.is_whitespace_only() {
+            continue;
+        }
+        let rot = span.rotation.value() % 180.0;
+        let is_vertical =
+            (rot - 90.0).abs() <= 10.0 || span.bbox.height().0 > span.bbox.width().0 * 2.2;
+        if !is_vertical {
+            continue;
+        }
+        let (_, cy) = span.bbox.center();
+        if span.bbox.right.0 <= box_acc.left.0 + 4.0
+            && box_acc.left.0 - span.bbox.right.0 <= 30.0
+            && span.bbox.left.0 >= clamp_l - 1.0
+            && cy.0 >= core.bottom.0 - 14.0
+            && cy.0 <= core.top.0 + 14.0
+            && !is_closer_to_peer(span.bbox, core, peers)
+            && !overlaps_any_table(box_acc.union(span.bbox), table_boxes)
+        {
+            box_acc = box_acc.union(span.bbox);
+        }
+    }
+    box_acc
+}
+
+fn absorb_top_bottom_figure_lines(
+    box_acc: BBox,
+    page_w: f32,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> BBox {
+    let base_font = estimate_inner_font_size(box_acc, all_spans);
+    let with_top = absorb_top_figure_lines(
+        box_acc,
+        page_w,
+        base_font,
+        all_spans,
+        table_boxes,
+        peers,
+        clamp_l,
+        clamp_r,
+    );
+    absorb_bottom_figure_lines(with_top, all_spans, table_boxes, peers, clamp_l, clamp_r)
+}
+
+fn absorb_top_figure_lines(
+    mut box_acc: BBox,
+    page_w: f32,
+    base_font: f32,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> BBox {
+    let probe = BBox::new(clamp_l, box_acc.top.0 - 2.0, clamp_r, box_acc.top.0 + 92.0);
+    let lines = group_spans_into_column_lines(probe, all_spans);
+    let mut above_lines: Vec<&GroupedLine> = lines
+        .iter()
+        .filter(|line| {
+            let horiz_ok = line.bbox.right.0 >= box_acc.left.0 - 24.0
+                && line.bbox.left.0 <= box_acc.right.0 + 24.0;
+            line.bbox.bottom.0 >= box_acc.top.0 - 2.0
+                && line.bbox.intersection_percent(box_acc) <= 0.5
+                && line.bbox.left.0 >= clamp_l - 1.0
+                && line.bbox.right.0 <= clamp_r + 1.0
+                && horiz_ok
+                && !is_closer_to_peer(line.bbox, box_acc, peers)
+        })
+        .collect();
+    above_lines.sort_by(|a, b| a.bbox.bottom.0.total_cmp(&b.bbox.bottom.0));
+    let mut absorbed_top = 0usize;
+    let mut prev_font: Option<f32> = None;
+    for (idx, line) in above_lines.iter().enumerate() {
+        let trimmed = line.text.trim();
+        let gap = line.bbox.bottom.0 - box_acc.top.0;
+        if trimmed.is_empty()
+            || absorbed_top >= 3
+            || gap > 28.0
+            || line.bbox.width().0 >= page_w * 0.85
+            || is_prose_sentence(trimmed)
+            || is_trailing_prose_fragment(trimmed)
+            || prev_font.is_some_and(|p| line.font_size >= p * 1.22)
+            || (absorbed_top == 0
+                && line.font_size >= (base_font * 1.32).max(15.0)
+                && has_tight_same_size_line_above(&above_lines, idx))
+            || has_unabsorbable_continuation_above(&above_lines, idx, absorbed_top, page_w)
+            || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
+        {
+            break;
+        }
+        box_acc = box_acc.union(line.bbox);
+        prev_font = Some(line.font_size);
+        absorbed_top += 1;
+    }
+    box_acc
+}
+
+fn absorb_bottom_figure_lines(
+    mut box_acc: BBox,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    peers: &[BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+) -> BBox {
+    let probe = BBox::new(
+        (box_acc.left.0 - 24.0).max(clamp_l),
+        box_acc.bottom.0 - 48.0,
+        (box_acc.right.0 + 24.0).min(clamp_r),
+        box_acc.bottom.0 + 2.0,
+    );
+    let lines = group_spans_into_lines(probe, all_spans);
+    let mut below_lines: Vec<&GroupedLine> = lines
+        .iter()
+        .filter(|line| {
+            line.bbox.top.0 <= box_acc.bottom.0 + 2.0
+                && line.bbox.intersection_percent(box_acc) <= 0.5
+                && line.bbox.left.0 >= clamp_l - 1.0
+                && line.bbox.right.0 <= clamp_r + 1.0
+                && !is_closer_to_peer(line.bbox, box_acc, peers)
+        })
+        .collect();
+    below_lines.sort_by(|a, b| b.bbox.top.0.total_cmp(&a.bbox.top.0));
+    for line in below_lines {
+        let trimmed = line.text.trim();
+        let gap = box_acc.bottom.0 - line.bbox.top.0;
+        if trimmed.is_empty()
+            || gap > 24.0
+            || is_copyright_stamp(trimmed)
+            || is_source_or_note_line(trimmed)
+            || is_prose_sentence(trimmed)
+            || trimmed.len() > 110
+            || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
+        {
+            break;
+        }
+        box_acc = box_acc.union(line.bbox);
+    }
+    box_acc
+}
+
+fn estimate_inner_font_size(region: BBox, spans: &[StyledSpan]) -> f32 {
+    let mut sizes: Vec<f32> = spans
+        .iter()
+        .filter(|s| !s.is_whitespace_only() && region.contains_center_of(s.bbox))
+        .map(|s| s.font_size.0)
+        .filter(|&sz| sz > 4.0)
+        .collect();
+    if sizes.is_empty() {
+        return 11.0;
+    }
+    sizes.sort_by(f32::total_cmp);
+    sizes[sizes.len() / 2]
+}
+
+fn has_tight_same_size_line_above(above_lines: &[&GroupedLine], idx: usize) -> bool {
+    let Some(next) = above_lines.get(idx + 1) else {
+        return false;
+    };
+    let cur = above_lines[idx];
+    let gap = next.bbox.bottom.0 - cur.bbox.top.0;
+    gap >= -2.0
+        && gap <= cur.font_size.max(8.0) * 0.65
+        && (next.font_size - cur.font_size).abs() <= 1.2
+}
+
+fn has_unabsorbable_continuation_above(
+    above_lines: &[&GroupedLine],
+    idx: usize,
+    absorbed_top: usize,
+    page_w: f32,
+) -> bool {
+    if !has_tight_same_size_line_above(above_lines, idx) {
+        return false;
+    }
+    let next = above_lines[idx + 1];
+    absorbed_top >= 2 || next.bbox.width().0 >= page_w * 0.85 || is_prose_sentence(next.text.trim())
+}
+
+fn is_copyright_stamp(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("cc by") || lower.starts_with("iea.") || lower.starts_with("©")
+}
+
+fn group_spans_into_label_segments(region: BBox, spans: &[StyledSpan]) -> Vec<(BBox, String)> {
+    let mut inside: Vec<&StyledSpan> = spans
+        .iter()
+        .filter(|s| !s.is_whitespace_only() && region.contains_center_of(s.bbox))
+        .collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
+    inside.sort_by(|a, b| {
+        b.baseline
+            .0
+            .total_cmp(&a.baseline.0)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+    });
+    let mut rows: Vec<Vec<&StyledSpan>> = Vec::new();
+    for span in inside {
+        if let Some(last) = rows.last_mut() {
+            let tol = last[0].font_size.0.min(span.font_size.0).max(5.0) * 0.55;
+            if (last[0].baseline.0 - span.baseline.0).abs() <= tol {
+                last.push(span);
+                continue;
+            }
+        }
+        rows.push(vec![span]);
+    }
+    let mut segments = Vec::new();
+    for mut row in rows {
+        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let mut seg_box = row[0].bbox;
+        let mut text = row[0].text.clone();
+        for span in row.into_iter().skip(1) {
+            let gap = span.bbox.left.0 - seg_box.right.0;
+            let split_gap = (span.font_size.0.max(8.0) * 1.45).max(12.0);
+            if gap > split_gap {
+                segments.push((seg_box, text));
+                seg_box = span.bbox;
+                text = span.text.clone();
+            } else {
+                if gap > span.font_size.0 * 0.18
+                    && !text.ends_with(' ')
+                    && !span.text.starts_with(' ')
+                {
+                    text.push(' ');
+                }
+                text.push_str(&span.text);
+                seg_box = seg_box.union(span.bbox);
+            }
+        }
+        segments.push((seg_box, text));
+    }
+    segments
+}
+
+fn consume_figures_and_build_nodes(
+    filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    table_nodes: &mut Vec<LayoutNode>,
+    all_spans: &[StyledSpan],
+    figure_boxes: &[BBox],
+) -> Vec<LayoutNode> {
+    let mut nodes = Vec::with_capacity(figure_boxes.len());
+    for &bbox in figure_boxes {
+        let alt_text = extract_figure_title(bbox, all_spans);
+        nodes.push(LayoutNode::LineArt(LineArtNode {
+            id: None,
+            page: filtered.page,
+            bbox,
+            rules: Vec::new(),
+            is_figure: true,
+            alt_text,
+            asset_file: None,
+        }));
+    }
+    filtered.spans.retain(|span| {
+        !figure_boxes
+            .iter()
+            .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(span.bbox))
+    });
+    filtered.images.retain(|img| {
+        !figure_boxes.iter().any(|&fb| {
+            img.bbox
+                .intersection_percent(expand_bbox(fb, 2.0, 2.0, 2.0, 2.0))
+                > 0.70
+        })
+    });
+    table_nodes.retain(|node| match node {
+        LayoutNode::Table(_) => true,
+        LayoutNode::Image(img) => !figure_boxes.iter().any(|&fb| {
+            img.image
+                .bbox
+                .intersection_percent(expand_bbox(fb, 2.0, 2.0, 2.0, 2.0))
+                > 0.70
+        }),
+        other => {
+            let b = other.bbox();
+            !figure_boxes
+                .iter()
+                .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(b))
+        }
+    });
+    for (idx, line) in filtered.lines.iter().enumerate() {
+        let lb = line.bbox();
+        if figure_boxes
+            .iter()
+            .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(lb))
+        {
+            if let Some(slot) = used_lines.get_mut(idx) {
+                *slot = true;
+            }
+        }
+    }
+    nodes
+}
+
+struct GroupedLine {
+    bbox: BBox,
+    baseline: f32,
+    font_size: f32,
+    is_bold: bool,
+    text: String,
+    segments: Vec<String>,
+}
+
+fn group_spans_into_column_lines(region: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine> {
+    let rows = group_spans_into_rows(region, spans);
+    let mut out = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let mut chunk: Vec<&StyledSpan> = vec![row[0]];
+        let mut prev_right = row[0].bbox.right.0;
+        for span in row.into_iter().skip(1) {
+            let split_gap = (span.font_size.0.max(8.0) * 2.0).max(20.0);
+            if span.bbox.left.0 - prev_right > split_gap {
+                out.push(build_grouped_line(std::mem::take(&mut chunk)));
+            }
+            prev_right = prev_right.max(span.bbox.right.0);
+            chunk.push(span);
+        }
+        if !chunk.is_empty() {
+            out.push(build_grouped_line(chunk));
+        }
+    }
+    out
+}
+
+fn group_spans_into_lines(region: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine> {
+    group_spans_into_rows(region, spans)
+        .into_iter()
+        .map(build_grouped_line)
+        .collect()
+}
+
+fn group_spans_into_rows<'a>(region: BBox, spans: &'a [StyledSpan]) -> Vec<Vec<&'a StyledSpan>> {
+    let mut inside: Vec<&StyledSpan> = spans
+        .iter()
+        .filter(|s| {
+            !s.is_whitespace_only()
+                && expand_bbox(region, 2.0, 2.0, 2.0, 2.0).contains_center_of(s.bbox)
+        })
+        .collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
+    inside.sort_by(|a, b| {
+        b.baseline
+            .0
+            .total_cmp(&a.baseline.0)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+    });
+    let mut rows: Vec<Vec<&StyledSpan>> = Vec::new();
+    for span in inside {
+        if let Some(last) = rows.last_mut() {
+            let ref_span = last[0];
+            let tol = ref_span.font_size.0.min(span.font_size.0).max(5.0) * 0.55;
+            if (ref_span.baseline.0 - span.baseline.0).abs() <= tol {
+                last.push(span);
+                continue;
+            }
+        }
+        rows.push(vec![span]);
+    }
+    rows
+}
+
+fn build_grouped_line(mut row: Vec<&StyledSpan>) -> GroupedLine {
+    row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    let mut bbox = row[0].bbox;
+    let mut text = String::new();
+    let mut segments: Vec<String> = Vec::new();
+    let mut current_seg = String::new();
+    let mut prev_right: Option<f32> = None;
+    let mut bold_chars = 0usize;
+    let mut total_chars = 0usize;
+    let mut max_size = 0.0_f32;
+    for span in &row {
+        bbox = bbox.union(span.bbox);
+        max_size = max_size.max(span.font_size.0);
+        let chars = span.text.chars().filter(|&c| !is_pdf_whitespace(c)).count();
+        total_chars += chars;
+        if span.is_bold {
+            bold_chars += chars;
+        }
+        if let Some(pr) = prev_right {
+            let gap = span.bbox.left.0 - pr;
+            if gap > span.font_size.0.max(8.0) * 2.5 && !current_seg.trim().is_empty() {
+                segments.push(current_seg.trim().to_string());
+                current_seg.clear();
+            } else if gap > span.font_size.0 * 0.18
+                && !current_seg.ends_with(' ')
+                && !span.text.starts_with(' ')
+            {
+                current_seg.push(' ');
+            }
+            if gap > span.font_size.0 * 0.18 && !text.ends_with(' ') && !span.text.starts_with(' ')
+            {
+                text.push(' ');
+            }
+        }
+        text.push_str(&span.text);
+        current_seg.push_str(&span.text);
+        prev_right = Some(span.bbox.right.0);
+    }
+    if !current_seg.trim().is_empty() {
+        segments.push(current_seg.trim().to_string());
+    }
+    GroupedLine {
+        bbox,
+        baseline: row[0].baseline.0,
+        font_size: max_size,
+        is_bold: total_chars > 0 && bold_chars * 2 >= total_chars,
+        text,
+        segments,
+    }
+}
+
+fn extract_figure_title(region: BBox, spans: &[StyledSpan]) -> Option<String> {
+    let lines = group_spans_into_lines(region, spans);
+    let top_cutoff = region.top.0 - region.height().0 * 0.35;
+    let candidates: Vec<&GroupedLine> = lines
+        .iter()
+        .filter(|line| {
+            let trimmed = line.text.trim();
+            line.bbox.bottom.0 >= top_cutoff
+                && !trimmed.is_empty()
+                && trimmed.chars().count() >= 3
+                && !chart_guard::looks_like_tick_token(trimmed)
+                && !is_source_or_note_line(trimmed)
+        })
+        .collect();
+    let first = candidates.first()?;
+    if first.segments.len() >= 2 && first.segments.iter().all(|s| s.chars().count() >= 4) {
+        return Some(clean_alt_text(&first.segments.join(" / ")));
+    }
+    let mut parts = vec![first.text.trim().to_string()];
+    let mut prev = *first;
+    for next in candidates.iter().skip(1).take(2) {
+        let gap = prev.baseline - next.baseline;
+        let same_style =
+            prev.is_bold == next.is_bold && (prev.font_size - next.font_size).abs() <= 1.5;
+        if gap > 0.0
+            && gap <= prev.font_size.max(8.0) * 1.6
+            && same_style
+            && next.segments.len() == 1
+        {
+            parts.push(next.text.trim().to_string());
+            prev = *next;
+        } else {
+            break;
+        }
+    }
+    Some(clean_alt_text(&parts.join(" ")))
+}
+
+fn clean_alt_text(raw: &str) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= MAX_ALT_TEXT_CHARS {
+        collapsed
+    } else {
+        collapsed.chars().take(MAX_ALT_TEXT_CHARS).collect()
+    }
+}
+
+fn deduplicate_page_images(nodes: &mut Vec<LayoutNode>) {
+    let mut kept_indices: Vec<usize> = Vec::new();
+    let mut drop_mask = vec![false; nodes.len()];
+    for (idx, node) in nodes.iter().enumerate() {
+        let LayoutNode::Image(img) = node else {
+            continue;
+        };
+        let mut replaced = false;
+        for slot in &mut kept_indices {
+            let LayoutNode::Image(prev) = &nodes[*slot] else {
+                continue;
+            };
+            if images_heavily_overlap(prev.image.bbox, img.image.bbox) {
+                let cur_score = (
+                    img.image.paint_order.value(),
+                    u64::from(img.image.pixel_width) * u64::from(img.image.pixel_height),
+                );
+                let prev_score = (
+                    prev.image.paint_order.value(),
+                    u64::from(prev.image.pixel_width) * u64::from(prev.image.pixel_height),
+                );
+                if cur_score > prev_score {
+                    drop_mask[*slot] = true;
+                    *slot = idx;
+                } else {
+                    drop_mask[idx] = true;
+                }
+                replaced = true;
+                break;
+            }
+        }
+        if !replaced {
+            kept_indices.push(idx);
+        }
+    }
+    let mut cursor = 0usize;
+    nodes.retain(|_| {
+        let keep = !drop_mask[cursor];
+        cursor += 1;
+        keep
+    });
+}
+
+fn images_heavily_overlap(a: BBox, b: BBox) -> bool {
+    let inter = a.overlap_area(b);
+    if inter <= 0.0 {
+        return false;
+    }
+    let min_area = a.area().min(b.area()).max(1.0);
+    let union_area = (a.area() + b.area() - inter).max(1.0);
+    inter / min_area >= 0.85 && inter / union_area >= 0.80
+}
+
+type LogoKey = (ImageFingerprint, u32, u32);
+
+#[derive(Clone, Copy)]
+struct MarginLogoSlot {
+    is_header: bool,
+    mirror_x: f32,
+    edge_y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl MarginLogoSlot {
+    fn from_image(img: &ImageBox, page_box: BBox) -> Option<Self> {
+        let b = img.bbox;
+        if img.area_ratio >= MAX_LOGO_AREA_RATIO
+            || b.width().0 >= MAX_LOGO_WIDTH_PT
+            || b.height().0 >= MAX_LOGO_HEIGHT_PT
+        {
+            return None;
+        }
+        let page_h = page_box.height().0;
+        let page_w = page_box.width().0;
+        if page_h <= 100.0 || page_w <= 100.0 {
+            return None;
+        }
+        let band = page_h * 0.14;
+        let dist_top = (page_box.top.0 - b.top.0).max(0.0);
+        let dist_bot = (b.bottom.0 - page_box.bottom.0).max(0.0);
+        let (is_header, edge_y) = if b.bottom.0 >= page_box.top.0 - band {
+            (true, dist_top)
+        } else if b.top.0 <= page_box.bottom.0 + band {
+            (false, dist_bot)
+        } else {
+            return None;
+        };
+        let left_margin = (b.left.0 - page_box.left.0).max(0.0);
+        let right_margin = (page_box.right.0 - b.right.0).max(0.0);
+        Some(Self {
+            is_header,
+            mirror_x: left_margin.min(right_margin),
+            edge_y,
+            width: b.width().0,
+            height: b.height().0,
+        })
+    }
+
+    fn matches(self, other: Self) -> bool {
+        self.is_header == other.is_header
+            && (self.mirror_x - other.mirror_x).abs() <= 10.0
+            && (self.edge_y - other.edge_y).abs() <= 12.0
+            && (self.width - other.width).abs() <= 6.0
+            && (self.height - other.height).abs() <= 6.0
+    }
+}
+
+fn find_repeated_margin_logo_slots(
+    raw_pages: &[RawPage],
+    page_boxes: &[Option<BBox>],
+) -> Vec<MarginLogoSlot> {
+    let mut clusters: Vec<(MarginLogoSlot, usize)> = Vec::new();
+    for (idx, page) in raw_pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(idx).copied().flatten() else {
+            continue;
+        };
+        let mut hit_clusters = vec![false; clusters.len()];
+        for img in &page.images {
+            let Some(slot) = MarginLogoSlot::from_image(img, page_box) else {
+                continue;
+            };
+            if let Some(ci) = clusters.iter().position(|(rep, _)| rep.matches(slot)) {
+                if !hit_clusters[ci] {
+                    hit_clusters[ci] = true;
+                    clusters[ci].1 += 1;
+                }
+            } else {
+                clusters.push((slot, 1));
+                hit_clusters.push(true);
+            }
+        }
+    }
+    clusters
+        .into_iter()
+        .filter_map(|(slot, count)| (count >= MIN_LOGO_REPEAT_PAGES).then_some(slot))
+        .collect()
+}
+
+fn find_repeated_logo_keys(raw_pages: &[RawPage]) -> HashSet<LogoKey> {
+    let mut page_hits: HashMap<LogoKey, usize> = HashMap::new();
+    for page in raw_pages {
+        let mut seen_on_page: HashSet<LogoKey> = HashSet::new();
+        for img in &page.images {
+            if let Some(key) = small_logo_key_from_box(img) {
+                seen_on_page.insert(key);
+            }
+        }
+        for key in seen_on_page {
+            *page_hits.entry(key).or_insert(0) += 1;
+        }
+    }
+    page_hits
+        .into_iter()
+        .filter_map(|(key, count)| (count >= MIN_LOGO_REPEAT_PAGES).then_some(key))
+        .collect()
+}
+
+fn small_logo_key_from_box(img: &ImageBox) -> Option<LogoKey> {
+    let b = img.bbox;
+    if img.area_ratio >= MAX_LOGO_AREA_RATIO
+        || b.width().0 >= MAX_LOGO_WIDTH_PT
+        || b.height().0 >= MAX_LOGO_HEIGHT_PT
+    {
+        return None;
+    }
+    let fp = img.fingerprint?;
+    Some((fp, img.pixel_width, img.pixel_height))
+}
+
+fn is_repeated_logo_node(
+    node: &LayoutNode,
+    page_box: Option<BBox>,
+    repeated: &HashSet<LogoKey>,
+    repeated_slots: &[MarginLogoSlot],
+) -> bool {
+    let LayoutNode::Image(img) = node else {
+        return false;
+    };
+    if small_logo_key_from_box(&img.image).is_some_and(|key| repeated.contains(&key)) {
+        return true;
+    }
+    page_box
+        .and_then(|pb| MarginLogoSlot::from_image(&img.image, pb))
+        .is_some_and(|slot| repeated_slots.iter().any(|rep| rep.matches(slot)))
+}
+
+fn overlaps_any_table(bbox: BBox, table_boxes: &[BBox]) -> bool {
+    table_boxes
+        .iter()
+        .any(|&tb| bbox.intersection_percent(tb) > 0.2 || tb.intersection_percent(bbox) > 0.2)
+}
+
+fn expand_bbox(bbox: BBox, left: f32, bottom: f32, right: f32, top: f32) -> BBox {
+    BBox::new(
+        bbox.left.0 - left,
+        bbox.bottom.0 - bottom,
+        bbox.right.0 + right,
+        bbox.top.0 + top,
+    )
+}
+
+fn is_source_or_note_line(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    lower.starts_with("data source:")
+        || lower.starts_with("source:")
+        || lower.starts_with("sources:")
+        || lower.starts_with("note:")
+        || lower.starts_with("notes:")
+}
+
+fn is_prose_sentence(text: &str) -> bool {
+    text.len() >= 55 && (text.ends_with('.') || text.contains(". "))
+}
+
+fn is_trailing_prose_fragment(text: &str) -> bool {
+    let trimmed = text.trim();
+    if !(trimmed.ends_with('.') || trimmed.ends_with('。')) {
+        return false;
+    }
+    let starts_lower = trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase());
+    starts_lower || trimmed.split_whitespace().count() >= 4
+}
+
+fn is_near_white(color: crate::model::Rgba) -> bool {
+    color.r >= 248 && color.g >= 248 && color.b >= 248
+}
+
+fn is_light_neutral_gray(color: crate::model::Rgba) -> bool {
+    let min_c = color.r.min(color.g).min(color.b);
+    let max_c = color.r.max(color.g).max(color.b);
+    min_c >= 224 && max_c.saturating_sub(min_c) <= 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
+    };
+
+    fn make_span(
+        left: f32,
+        bottom: f32,
+        right: f32,
+        top: f32,
+        size: f32,
+        text: &str,
+    ) -> StyledSpan {
+        StyledSpan {
+            text: text.to_string(),
+            bbox: BBox::new(left, bottom, right, top),
+            baseline: Pt(bottom + 2.0),
+            font_name: "Arial-BoldMT".to_string(),
+            font_size: FontSize(size),
+            font_weight: 700.0,
+            is_bold: true,
+            is_italic: false,
+            is_monospace: false,
+            rotation: RotationDeg(0.0),
+            fill_color: Rgba::new(0, 0, 0, 255),
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::new(0),
+            format: TextFormat::Normal,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: false,
+            uri: None,
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            preceded_by_space: false,
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        }
+    }
+
+    fn make_hgrid(x0: f32, x1: f32, y: f32, is_dashed: bool) -> VectorLine {
+        VectorLine {
+            start: (Pt(x0), Pt(y)),
+            end: (Pt(x1), Pt(y)),
+            thickness: Pt(1.0),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::new(120, 120, 120, 255),
+            is_dashed,
+            is_stroked: true,
+        }
+    }
+
+    fn push_panel_grid(lines: &mut Vec<VectorLine>, x0: f32, x1: f32) {
+        lines.push(make_hgrid(x0, x1, 217.0, false));
+        for y in [264.0, 312.0, 360.0, 408.0] {
+            lines.push(make_hgrid(x0, x1, y, true));
+        }
+    }
+
+    fn make_three_panel_line_chart_page() -> FilteredPage {
+        let mut lines = Vec::new();
+        push_panel_grid(&mut lines, 103.0, 293.0);
+        push_panel_grid(&mut lines, 328.0, 518.0);
+        push_panel_grid(&mut lines, 579.0, 747.0);
+        let chart_line_arts = vec![
+            BBox::new(103.0, 278.0, 293.0, 322.0),
+            BBox::new(103.0, 285.0, 293.0, 364.0),
+            BBox::new(328.0, 264.0, 518.0, 300.0),
+            BBox::new(328.0, 305.0, 518.0, 381.0),
+            BBox::new(579.0, 230.0, 747.0, 404.0),
+            BBox::new(579.0, 233.0, 747.0, 354.0),
+        ];
+        let spans = vec![
+            make_span(
+                57.0,
+                497.0,
+                750.0,
+                512.0,
+                16.0,
+                "Europe outpaced the United States",
+            ),
+            make_span(
+                57.0,
+                478.0,
+                420.0,
+                493.0,
+                16.0,
+                "in 2022, with rising momentum",
+            ),
+            make_span(
+                161.0,
+                451.0,
+                682.0,
+                463.0,
+                12.0,
+                "Early- and growth-stage energy deals",
+            ),
+            make_span(
+                202.0,
+                437.0,
+                641.0,
+                449.0,
+                12.0,
+                "and expected first growth deal value, 2010-2024",
+            ),
+            make_span(130.0, 415.0, 260.0, 426.0, 11.0, "Early-stage deal share"),
+            make_span(72.0, 260.0, 96.0, 270.0, 11.0, "20%"),
+            make_span(72.0, 308.0, 96.0, 318.0, 11.0, "40%"),
+            make_span(72.0, 356.0, 96.0, 366.0, 11.0, "60%"),
+            make_span(72.0, 404.0, 96.0, 414.0, 11.0, "80%"),
+            make_span(100.0, 200.0, 128.0, 210.0, 11.0, "2010"),
+            make_span(160.0, 200.0, 188.0, 210.0, 11.0, "2015"),
+            make_span(220.0, 200.0, 248.0, 210.0, 11.0, "2020"),
+            make_span(265.0, 200.0, 293.0, 210.0, 11.0, "2024"),
+        ];
+        FilteredPage {
+            page: PageIndex::from_zero_based(0),
+            page_box: BBox::new(0.0, 0.0, 842.0, 595.0),
+            spans,
+            lines,
+            rects: Vec::new(),
+            line_arts: Vec::new(),
+            chart_line_arts,
+            images: Vec::new(),
+            links: Vec::new(),
+            replacement_char_ratio: 0.0,
+        }
+    }
+
+    #[test]
+    fn side_by_side_line_charts_merge_and_keep_page_heading_outside() {
+        let mut filtered = make_three_panel_line_chart_page();
+        let mut used_lines = vec![false; filtered.lines.len()];
+        let mut table_nodes = Vec::new();
+        let mut config = LayoutConfig::default();
+        config.detect_vector_figures = true;
+        let figures = extract_page_vector_figures(
+            &mut filtered,
+            &mut used_lines,
+            &mut table_nodes,
+            &[],
+            &TableExtractionHints::default(),
+            &config,
+        );
+        assert_eq!(figures.len(), 1);
+        let LayoutNode::LineArt(fig) = &figures[0] else {
+            panic!("expected LineArt figure");
+        };
+        assert!(fig.bbox.left.0 <= 105.0 && fig.bbox.right.0 >= 745.0);
+        assert!(fig.bbox.top.0 >= 460.0 && fig.bbox.top.0 < 475.0);
+        assert!(
+            filtered
+                .spans
+                .iter()
+                .any(|s| s.text.contains("in 2022, with rising momentum"))
+        );
+    }
+}

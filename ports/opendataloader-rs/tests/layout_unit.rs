@@ -494,6 +494,9 @@ fn issue396_header_footer_and_rules_painted_together_and_issue920_sections() {
         page: PageIndex::from_zero_based(0),
         bbox: rule_top.bbox().union(rule_left.bbox()),
         rules: vec![rule_top, rule_left],
+        is_figure: false,
+        alt_text: None,
+        asset_file: None,
     });
     let with_rules = vec![
         combined_art,
@@ -799,6 +802,8 @@ fn content_filter_dedup_faux_bold_tiny_hidden_and_replacement_chars() {
         area_ratio: 0.01,
         has_transparency: false,
         paint_order: Default::default(),
+        object_slot: None,
+        fingerprint: None,
     }];
     filter::remove_text_decoration_images(
         &[make_styled_span("test", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0)],
@@ -984,7 +989,11 @@ fn review_e07_background_image_and_tight_byline_preserve_local_two_column_order(
             area_ratio: 0.4,
             has_transparency: false,
             paint_order: PaintOrder(0),
+            object_slot: None,
+            fingerprint: None,
         },
+        alt_text: None,
+        asset_file: None,
     });
     let lines = [
         ("BY ANDREW VAN DAM", 435.0, 699.1, 533.0, 710.3),

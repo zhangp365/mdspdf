@@ -245,8 +245,14 @@ pub(super) struct Bitmap {
 
 impl Bitmap {
     pub fn new() -> Result<Self, PdfiumError> {
-        // SAFETY: 固定小尺寸，调用者持有会话锁，alpha=1 使用 BGRA。
-        let raw = unsafe { ffi::FPDFBitmap_Create(32, 32, 1) };
+        Self::with_size(32, 32)
+    }
+
+    pub fn with_size(width: c_int, height: c_int) -> Result<Self, PdfiumError> {
+        if width <= 0 || height <= 0 {
+            return Err(PdfiumError::Operation("FPDFBitmap_Create"));
+        }
+        let raw = unsafe { ffi::FPDFBitmap_Create(width, height, 1) };
         let handle = NonNull::new(raw).ok_or(PdfiumError::Operation("FPDFBitmap_Create"))?;
         Ok(Self { handle })
     }

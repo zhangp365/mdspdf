@@ -29,6 +29,7 @@ pub struct MarkdownConfig {
     pub include_links: bool,
     pub emit_inline_emphasis: bool,
     pub keep_line_breaks: bool,
+    pub image_link_prefix: Option<String>,
 }
 
 impl Default for MarkdownConfig {
@@ -39,6 +40,7 @@ impl Default for MarkdownConfig {
             include_links: true,
             emit_inline_emphasis: true,
             keep_line_breaks: false,
+            image_link_prefix: None,
         }
     }
 }
@@ -532,7 +534,12 @@ impl<'a> MarkdownRenderer<'a> {
     fn is_supported(&self, node: &LayoutNode) -> bool {
         match node {
             LayoutNode::HeaderFooter(_) => self.config.include_header_footer,
-            LayoutNode::Image(_) | LayoutNode::LineArt(_) => false,
+            LayoutNode::Image(img) => {
+                self.config.image_link_prefix.is_some() && img.asset_file.is_some()
+            }
+            LayoutNode::LineArt(art) => {
+                self.config.image_link_prefix.is_some() && art.is_figure && art.asset_file.is_some()
+            }
             _ => true,
         }
     }
@@ -627,8 +634,53 @@ impl<'a> MarkdownRenderer<'a> {
             LayoutNode::List(list) => self.write_list(list),
             LayoutNode::Table(table) => self.write_table(table),
             LayoutNode::HeaderFooter(hf) => self.write_header_footer(hf),
-            LayoutNode::Image(_) | LayoutNode::LineArt(_) => false,
+            LayoutNode::Image(img) => {
+                self.write_asset_image(img.asset_file.as_deref(), img.alt_text.as_deref())
+            }
+            LayoutNode::LineArt(art) if art.is_figure => {
+                self.write_asset_image(art.asset_file.as_deref(), art.alt_text.as_deref())
+            }
+            LayoutNode::LineArt(_) => false,
         }
+    }
+
+    fn write_asset_image(&mut self, file: Option<&str>, alt: Option<&str>) -> bool {
+        let (Some(prefix), Some(file)) = (self.config.image_link_prefix.as_deref(), file) else {
+            return false;
+        };
+        let target = if prefix.is_empty() {
+            file.to_owned()
+        } else {
+            format!("{prefix}/{file}")
+        };
+        let mut alt_escaped = String::new();
+        if let Some(raw_alt) = alt {
+            for ch in raw_alt.chars() {
+                match ch {
+                    '\n' | '\r' => alt_escaped.push(' '),
+                    '\\' | '[' | ']' => {
+                        alt_escaped.push('\\');
+                        alt_escaped.push(ch);
+                    }
+                    _ => alt_escaped.push(ch),
+                }
+            }
+        }
+        let formatted_target = if target
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>'))
+        {
+            format!("<{target}>")
+        } else {
+            target
+        };
+        self.open_ordered_delimiter = None;
+        self.writer.write_str("![");
+        self.writer.write_str(alt_escaped.trim());
+        self.writer.write_str("](");
+        self.writer.write_str(&formatted_target);
+        self.writer.write_str(")");
+        true
     }
 
     fn write_header_footer(&mut self, hf: &HeaderFooter) -> bool {

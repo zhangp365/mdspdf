@@ -1,4 +1,5 @@
 pub mod caption;
+pub mod figure;
 pub mod filter;
 pub mod header_footer;
 pub mod heading;
@@ -128,6 +129,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         table::bordered::merge_neighbor_tables(&mut page_nodes);
     }
     apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
+    figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
     sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
@@ -146,7 +148,8 @@ fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) 
         config.detect_strikethrough,
         &protected_rules,
     );
-    let table_nodes = table::extract_page_tables(&mut filtered, &mut used_lines, config);
+    let (mut table_nodes, table_hints) =
+        table::extract_page_tables_with_hints(&mut filtered, &mut used_lines, config);
     let table_boxes: Vec<BBox> = table_nodes
         .iter()
         .filter_map(|node| match node {
@@ -154,11 +157,22 @@ fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) 
             _ => None,
         })
         .collect();
+    let figure_nodes = figure::extract_page_vector_figures(
+        &mut filtered,
+        &mut used_lines,
+        &mut table_nodes,
+        &table_boxes,
+        &table_hints,
+        config,
+    );
     let mut nodes =
         line::build_page_lines_with_context(filtered, &used_lines, &table_boxes, config);
     nodes = table::bordered::detect_special_tables(nodes, config);
     for table_node in table_nodes {
         table::bordered::insert_by_vertical_center(&mut nodes, table_node);
+    }
+    for figure_node in figure_nodes {
+        table::bordered::insert_by_vertical_center(&mut nodes, figure_node);
     }
     nodes
 }

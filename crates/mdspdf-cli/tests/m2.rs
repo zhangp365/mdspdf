@@ -508,7 +508,7 @@ fn pdf_docx_templates_media_and_partial_delivery() {
     assert_eq!(result["images"]["embedded"], 6);
     assert_eq!(result["images"]["occurrences"], 7);
     assert!(
-        result["warnings"]
+        !result["warnings"]
             .as_array()
             .unwrap()
             .iter()
@@ -571,7 +571,7 @@ fn pdf_to_markdown_extracts_images_to_assets_and_respects_overwrite() {
     assert_eq!(result["images"]["occurrences"], 7);
     assert!(result["images"]["directory"].as_str().is_some());
     assert!(
-        result["warnings"]
+        !result["warnings"]
             .as_array()
             .unwrap()
             .iter()
@@ -579,7 +579,17 @@ fn pdf_to_markdown_extracts_images_to_assets_and_respects_overwrite() {
     );
     assert!(assets_dir.is_dir());
     let md_text = fs::read_to_string(&md_out).unwrap();
-    assert!(md_text.contains("![](report_assets/"));
+    let head_pos = md_text
+        .find("Introductory paragraph above embedded images")
+        .unwrap();
+    let img_pos = md_text.find("![](report_assets/").unwrap();
+    let tail_pos = md_text
+        .find("Concluding paragraph below embedded images")
+        .unwrap();
+    assert!(
+        head_pos < img_pos && img_pos < tail_pos,
+        "expected inline image between paragraphs, got:\n{md_text}"
+    );
     let asset_count = fs::read_dir(&assets_dir).unwrap().count();
     assert_eq!(asset_count, 6);
 

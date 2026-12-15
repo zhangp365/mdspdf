@@ -46,6 +46,7 @@ pub struct FilteredPage {
     pub lines: Vec<VectorLine>,
     pub rects: Vec<FilledRect>,
     pub line_arts: Vec<BBox>,
+    pub chart_line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
     pub links: Vec<LinkAnnot>,
     pub replacement_char_ratio: f32,
@@ -79,6 +80,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     );
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
+    let chart_line_arts = line_arts.clone();
     if config.filter_backgrounds {
         filter_backgrounds(page_box, &mut line_arts);
     }
@@ -91,6 +93,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         lines,
         rects: raw.rects.clone(),
         line_arts,
+        chart_line_arts,
         images,
         links: raw.links.clone(),
         replacement_char_ratio,

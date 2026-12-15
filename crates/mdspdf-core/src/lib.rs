@@ -23,7 +23,8 @@ pub use report::Failure;
 pub use rotation::Rotation;
 pub use source::PdfSource;
 pub use traits::{
-    BaselineReport, ConvertRequest, DocumentConverter, ExtractedPage, PdfEngine, TextExtractor,
+    BaselineReport, ConvertRequest, DocumentConverter, ExportedImageSummary, ExtractedDocument,
+    ExtractedPage, ImageExportOptions, PdfEngine, TextExtractor,
 };
 pub use types::{
     ErrorCode, Format, Operation, PdfInspection, PdfMetadata, SignatureInfo, SplitChunkSize,

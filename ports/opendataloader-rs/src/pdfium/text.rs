@@ -374,15 +374,17 @@ fn query_char_style(
     font_buf: &mut Vec<u8>,
 ) -> CachedObjStyle {
     let (font_name, font_flags) = read_font_info(handle, index, font_buf);
-    let (raw_font_size, font_size, is_negative_font_size) = read_effective_font_size(handle, index);
-    // SAFETY: handle 在会话锁内有效。
-    let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
-    let base_deg = if angle_rad.is_finite() && angle_rad >= 0.0 {
-        -angle_rad.to_degrees()
-    } else {
-        0.0
-    };
-    let adjusted_deg = if is_negative_font_size {
+    let metrics = read_char_matrix_metrics(handle, index);
+    let base_deg = metrics.baseline_deg.unwrap_or_else(|| {
+        // SAFETY: handle 在会话锁内有效。
+        let angle_rad = unsafe { ffi::FPDFText_GetCharAngle(handle, index) };
+        if angle_rad.is_finite() && angle_rad >= 0.0 {
+            -angle_rad.to_degrees()
+        } else {
+            0.0
+        }
+    });
+    let adjusted_deg = if metrics.is_negative_font_size {
         base_deg + 180.0
     } else {
         base_deg
@@ -403,7 +405,8 @@ fn query_char_style(
         || font_flags.is_force_bold()
         || name_indicates_bold(&font_name)
         || is_faux_stroke_bold;
-    let is_italic = font_flags.is_italic() || name_indicates_italic(&font_name);
+    let is_italic =
+        font_flags.is_italic() || name_indicates_italic(&font_name) || metrics.is_faux_italic;
     let paint_order = if text_obj.is_null() {
         fallback_order
     } else {
@@ -415,8 +418,8 @@ fn query_char_style(
     CachedObjStyle {
         object: text_obj,
         font_name,
-        raw_font_size,
-        font_size,
+        raw_font_size: metrics.raw_font_size,
+        font_size: metrics.effective_font_size,
         font_flags,
         font_weight,
         is_bold,
@@ -429,6 +432,14 @@ fn query_char_style(
     }
 }
 
+struct CharMatrixMetrics {
+    raw_font_size: FontSize,
+    effective_font_size: FontSize,
+    is_negative_font_size: bool,
+    baseline_deg: Option<f32>,
+    is_faux_italic: bool,
+}
+
 fn normalize_font_size(size: f32) -> f32 {
     if size.is_finite() {
         let abs = size.abs();
@@ -438,33 +449,56 @@ fn normalize_font_size(size: f32) -> f32 {
     }
 }
 
-fn read_effective_font_size(handle: *mut c_void, index: c_int) -> (FontSize, FontSize, bool) {
+fn read_char_matrix_metrics(handle: *mut c_void, index: c_int) -> CharMatrixMetrics {
     // SAFETY: handle 在会话锁内有效。
     let size = unsafe { ffi::FPDFText_GetFontSize(handle, index) } as f32;
-    let is_negative = size.is_finite() && size < 0.0;
-    let raw = normalize_font_size(size);
     let mut matrix = ffi::FsMatrix::default();
     let has_matrix = unsafe { ffi::FPDFText_GetMatrix(handle, index, &mut matrix) } != 0;
-    let effective = if has_matrix && raw > 0.0 {
-        let sy = matrix.c.hypot(matrix.d);
-        let sx = matrix.a.hypot(matrix.b);
-        let scale = if sy.is_finite() && sy > 1e-4 {
-            sy
-        } else if sx.is_finite() && sx > 1e-4 {
-            sx
-        } else {
-            1.0
+    compute_matrix_metrics(size, has_matrix.then_some(matrix))
+}
+
+fn compute_matrix_metrics(raw_signed: f32, matrix: Option<ffi::FsMatrix>) -> CharMatrixMetrics {
+    let is_negative_font_size = raw_signed.is_finite() && raw_signed < 0.0;
+    let raw = normalize_font_size(raw_signed);
+    let Some(m) = matrix else {
+        return CharMatrixMetrics {
+            raw_font_size: FontSize::new(raw),
+            effective_font_size: FontSize::new(raw),
+            is_negative_font_size,
+            baseline_deg: None,
+            is_faux_italic: false,
         };
-        let scaled = raw * scale;
-        if scaled.is_finite() && scaled > 0.0 {
-            scaled
-        } else {
-            raw
-        }
+    };
+    let sx = m.a.hypot(m.b);
+    let sy = m.c.hypot(m.d);
+    let baseline_deg = (sx.is_finite() && sx > 1e-4).then(|| m.b.atan2(m.a).to_degrees());
+    let det = (m.a * m.d - m.b * m.c).abs();
+    let scale = if det.is_finite() && det > 1e-6 && sx > 1e-4 {
+        det / sx
+    } else if sy.is_finite() && sy > 1e-4 {
+        sy
+    } else if sx.is_finite() && sx > 1e-4 {
+        sx
+    } else {
+        1.0
+    };
+    let effective = if raw > 0.0 && (raw * scale).is_finite() && raw * scale > 0.0 {
+        raw * scale
     } else {
         raw
     };
-    (FontSize::new(raw), FontSize::new(effective), is_negative)
+    let shear_cos = if sx > 1e-4 && sy > 1e-4 {
+        (m.a * m.c + m.b * m.d).abs() / (sx * sy)
+    } else {
+        0.0
+    };
+    CharMatrixMetrics {
+        raw_font_size: FontSize::new(raw),
+        effective_font_size: FontSize::new(effective),
+        is_negative_font_size,
+        baseline_deg,
+        is_faux_italic: shear_cos >= 0.12,
+    }
 }
 
 fn read_font_info(handle: *mut c_void, index: c_int, buf: &mut Vec<u8>) -> (String, FontFlags) {
@@ -748,4 +782,37 @@ fn name_indicates_italic(name: &str) -> bool {
         .any(|token| lower.contains(token))
         || lower.ends_with("-it")
         || lower.ends_with("_it")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faux_italic_shear_keeps_zero_rotation_and_true_height() {
+        let m = ffi::FsMatrix {
+            a: 10.499,
+            b: 0.0,
+            c: 3.591,
+            d: 10.504,
+            e: 0.0,
+            f: 0.0,
+        };
+        let metrics = compute_matrix_metrics(1.0, Some(m));
+        assert!((metrics.baseline_deg.unwrap()).abs() < 1e-3);
+        assert!((metrics.effective_font_size.0 - 10.504).abs() < 1e-2);
+        assert!(metrics.is_faux_italic);
+
+        let rot90 = ffi::FsMatrix {
+            a: 0.0,
+            b: 10.0,
+            c: -10.0,
+            d: 0.0,
+            e: 0.0,
+            f: 0.0,
+        };
+        let r_metrics = compute_matrix_metrics(1.0, Some(rot90));
+        assert!((r_metrics.baseline_deg.unwrap() - 90.0).abs() < 1e-3);
+        assert!(!r_metrics.is_faux_italic);
+    }
 }

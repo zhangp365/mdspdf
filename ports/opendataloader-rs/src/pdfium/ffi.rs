@@ -22,6 +22,29 @@ pub const FPDF_FILLMODE_WINDING: c_int = 2;
 
 pub const PDFACTION_URI: c_ulong = 3;
 
+pub const FPDF_ANNOT: c_int = 0x01;
+
+pub const FPDF_BITMAP_GRAY: c_int = 1;
+pub const FPDF_BITMAP_BGR: c_int = 2;
+pub const FPDF_BITMAP_BGRX: c_int = 3;
+pub const FPDF_BITMAP_BGRA: c_int = 4;
+
+pub const FPDF_COLORSPACE_DEVICEGRAY: c_int = 1;
+pub const FPDF_COLORSPACE_DEVICERGB: c_int = 2;
+pub const FPDF_COLORSPACE_DEVICECMYK: c_int = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FpdfImageObjMetadata {
+    pub width: c_uint,
+    pub height: c_uint,
+    pub horizontal_dpi: f32,
+    pub vertical_dpi: f32,
+    pub bits_per_pixel: c_uint,
+    pub colorspace: c_int,
+    pub marked_content_id: c_int,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FsRectF {
@@ -201,7 +224,29 @@ unsafe extern "C" {
         width: *mut c_uint,
         height: *mut c_uint,
     ) -> c_int;
+    pub fn FPDFImageObj_GetImageMetadata(
+        image_object: *mut c_void,
+        page: *mut c_void,
+        metadata: *mut FpdfImageObjMetadata,
+    ) -> c_int;
     pub fn FPDFImageObj_GetBitmap(image_object: *mut c_void) -> *mut c_void;
+    pub fn FPDFImageObj_GetRenderedBitmap(
+        document: *mut c_void,
+        page: *mut c_void,
+        image_object: *mut c_void,
+    ) -> *mut c_void;
+    pub fn FPDFImageObj_GetImageDataRaw(
+        image_object: *mut c_void,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+    ) -> c_ulong;
+    pub fn FPDFImageObj_GetImageFilterCount(image_object: *mut c_void) -> c_int;
+    pub fn FPDFImageObj_GetImageFilter(
+        image_object: *mut c_void,
+        index: c_int,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+    ) -> c_ulong;
     pub fn FPDFFormObj_CountObjects(form_object: *mut c_void) -> c_int;
     pub fn FPDFFormObj_GetObject(form_object: *mut c_void, index: c_ulong) -> *mut c_void;
 
@@ -243,6 +288,13 @@ unsafe extern "C" {
         width: c_int,
         height: c_int,
         rotate: c_int,
+        flags: c_int,
+    );
+    pub fn FPDF_RenderPageBitmapWithMatrix(
+        bitmap: *mut c_void,
+        page: *mut c_void,
+        matrix: *const FsMatrix,
+        clipping: *const FsRectF,
         flags: c_int,
     );
 }

@@ -4,8 +4,8 @@ use super::{
     handles::Page,
 };
 use crate::model::{
-    BBox, FillGeometry, FillRule, FilledRect, ImageBox, LineOrientation, PaintOrder, PolygonPath,
-    Pt, Rgba, VectorLine,
+    BBox, FillGeometry, FillRule, FilledRect, ImageBox, ImageFingerprint, ImageSlot,
+    LineOrientation, PaintOrder, PolygonPath, Pt, Rgba, VectorLine,
 };
 use std::{
     collections::HashMap,
@@ -32,12 +32,19 @@ pub(super) struct ExtractedObjects {
     pub vector_marks: Vec<vector_marks::VectorMark>,
     pub raster_rules: Vec<raster_rules::RasterRules>,
     next_paint_order: u32,
+    next_image_slot: u32,
 }
 
 impl ExtractedObjects {
     fn next_order(&mut self) -> PaintOrder {
         self.next_paint_order = self.next_paint_order.saturating_add(1);
         PaintOrder::new(self.next_paint_order)
+    }
+
+    fn next_slot(&mut self) -> ImageSlot {
+        let slot = ImageSlot::new(self.next_image_slot);
+        self.next_image_slot = self.next_image_slot.saturating_add(1);
+        slot
     }
 }
 
@@ -108,6 +115,7 @@ pub(super) fn extract_page_objects(page: &Page<'_>, geometry: &PageGeometry) -> 
         vector_marks: Vec::new(),
         raster_rules: Vec::new(),
         next_paint_order: 0,
+        next_image_slot: 0,
     };
     let page_handle = page.handle.as_ptr();
     let count = unsafe { ffi::FPDFPage_CountObjects(page_handle) };
@@ -156,10 +164,11 @@ fn visit_object(
         }
         ffi::FPDF_PAGEOBJ_IMAGE => {
             let order = out.next_order();
+            let slot = out.next_slot();
             let clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
             if !clip.is_empty
                 && let Some(image) =
-                    extract_image_object(obj, parent_ctm, clip, geometry, page_area, order)
+                    extract_image_object(obj, parent_ctm, clip, geometry, page_area, order, slot)
             {
                 if let Some(rules) = raster_rules::extract(obj, parent_ctm, geometry, &image) {
                     out.raster_rules.push(rules);
@@ -302,6 +311,7 @@ fn extract_image_object(
     geometry: &PageGeometry,
     page_area: f32,
     paint_order: PaintOrder,
+    object_slot: ImageSlot,
 ) -> Option<ImageBox> {
     let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
     if unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) } == 0
@@ -323,6 +333,7 @@ fn extract_image_object(
     } else {
         0.0
     };
+    let fingerprint = compute_image_fingerprint(obj, pixel_width, pixel_height);
     Some(ImageBox {
         bbox,
         pixel_width,
@@ -330,7 +341,135 @@ fn extract_image_object(
         area_ratio,
         has_transparency,
         paint_order,
+        object_slot: Some(object_slot),
+        fingerprint,
     })
+}
+
+pub(super) struct PageImageHandle {
+    pub obj: *mut c_void,
+    pub ctm: Affine2D,
+    pub is_clipped: bool,
+    pub in_form: bool,
+}
+
+pub(super) fn collect_page_image_handles(
+    page: &Page<'_>,
+    geometry: &PageGeometry,
+) -> Vec<PageImageHandle> {
+    let mut handles = Vec::new();
+    let page_handle = page.handle.as_ptr();
+    let count = unsafe { ffi::FPDFPage_CountObjects(page_handle) };
+    for index in 0..count.max(0) {
+        let obj = unsafe { ffi::FPDFPage_GetObject(page_handle, index) };
+        visit_image_handles(
+            obj,
+            Affine2D::IDENTITY,
+            ClipRegion::default(),
+            0,
+            geometry,
+            &mut handles,
+        );
+    }
+    handles
+}
+
+fn visit_image_handles(
+    obj: *mut c_void,
+    parent_ctm: Affine2D,
+    inherited_clip: ClipRegion,
+    depth: usize,
+    geometry: &PageGeometry,
+    out: &mut Vec<PageImageHandle>,
+) {
+    if obj.is_null() || depth > MAX_FORM_DEPTH || !is_object_active(obj) {
+        return;
+    }
+    match unsafe { ffi::FPDFPageObj_GetType(obj) } {
+        ffi::FPDF_PAGEOBJ_IMAGE => {
+            let clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
+            out.push(PageImageHandle {
+                obj,
+                ctm: parent_ctm.concat(read_object_matrix(obj)),
+                is_clipped: is_image_clipped(obj, parent_ctm, clip, geometry),
+                in_form: depth > 0,
+            });
+        }
+        ffi::FPDF_PAGEOBJ_FORM => {
+            let form_clip = resolve_object_clip(obj, parent_ctm, inherited_clip, geometry);
+            let form_ctm = parent_ctm.concat(read_object_matrix(obj));
+            let count = unsafe { ffi::FPDFFormObj_CountObjects(obj) };
+            for index in 0..count.max(0) {
+                let child = unsafe { ffi::FPDFFormObj_GetObject(obj, index as c_ulong) };
+                visit_image_handles(child, form_ctm, form_clip, depth + 1, geometry, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_image_clipped(
+    obj: *mut c_void,
+    parent_ctm: Affine2D,
+    clip: ClipRegion,
+    geometry: &PageGeometry,
+) -> bool {
+    if clip.is_empty || clip.non_rect {
+        return true;
+    }
+    let Some(clip_rect) = clip.rect else {
+        return false;
+    };
+    let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    if unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) } == 0
+    {
+        return true;
+    }
+    let mapped = geometry.map_bbox(parent_ctm.transform_bbox(BBox::new(left, bottom, right, top)));
+    let area = mapped.area();
+    area <= 0.0 || clip_rect.overlap_area(mapped) < area * 0.96
+}
+
+fn compute_image_fingerprint(
+    obj: *mut c_void,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> Option<ImageFingerprint> {
+    const MAX_RAW_HASH_BYTES: usize = 512 * 1024;
+    let raw_len = unsafe { ffi::FPDFImageObj_GetImageDataRaw(obj, std::ptr::null_mut(), 0) };
+    let Ok(len) = usize::try_from(raw_len) else {
+        return None;
+    };
+    if len == 0 || len > MAX_RAW_HASH_BYTES {
+        return None;
+    }
+    let mut buf = vec![0_u8; len];
+    let written =
+        unsafe { ffi::FPDFImageObj_GetImageDataRaw(obj, buf.as_mut_ptr().cast(), raw_len) };
+    if written == 0 {
+        return None;
+    }
+    let mut hash = fnv1a_bytes(&buf[..len.min(written as usize)]);
+    hash = fnv1a_u32(hash, pixel_width);
+    hash = fnv1a_u32(hash, pixel_height);
+    Some(ImageFingerprint::new(hash))
+}
+
+pub(super) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+pub(super) fn fnv1a_u32(mut hash: u64, value: u32) -> u64 {
+    for byte in value.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn extract_shading_object(
@@ -536,7 +675,12 @@ fn emit_path_subpaths(
             let is_bullet = is_small_bullet_bbox(bbox);
             let is_large_curve = sp.has_curve
                 && (bbox.width().0 > MAX_BULLET_ART_PT || bbox.height().0 > MAX_BULLET_ART_PT);
-            if style.stroked && (is_bullet || is_large_curve) {
+            let is_polyline = !sp.closed
+                && sp.points.len() >= 3
+                && bbox.width().0 > MAX_BULLET_ART_PT
+                && bbox.height().0 > 2.0
+                && !is_axis_aligned_rect(&sp.points, sp.closed, sp.has_curve);
+            if style.stroked && (is_bullet || is_large_curve || is_polyline) {
                 out.line_arts.push(bbox);
             }
         }
@@ -690,7 +834,17 @@ fn push_compound_filled_subpaths(
         }
         return;
     }
-    let fill_geom = if any_curve {
+    let all_rects = !any_curve
+        && group
+            .iter()
+            .all(|&idx| is_axis_aligned_rect(&subpaths[idx].points, subpaths[idx].closed, false));
+    let rect_area_sum: f32 = group.iter().map(|&idx| subpaths[idx].bbox.area()).sum();
+    let merged_area = merged.area();
+    let fills_bbox =
+        all_rects && merged_area > 0.0 && (rect_area_sum / merged_area - 1.0).abs() <= 0.02;
+    let fill_geom = if fills_bbox {
+        FillGeometry::ExactRect
+    } else if any_curve {
         FillGeometry::OpaqueApprox
     } else {
         let mapped = group
@@ -706,7 +860,7 @@ fn push_compound_filled_subpaths(
         bbox,
         fill_color: style.fill_color,
         paint_order: style.paint_order,
-        is_exact_rect: false,
+        is_exact_rect: fills_bbox && !clip.non_rect,
         color_uncertain: style.fill_color.a < 255,
         geometry: fill_geom,
         is_clipped_non_rect: clip.non_rect,

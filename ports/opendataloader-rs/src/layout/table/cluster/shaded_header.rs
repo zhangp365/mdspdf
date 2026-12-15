@@ -17,22 +17,21 @@ pub(super) fn detect(
     used_lines: &[bool],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
-    if rects.len() < MIN_HEADER_RECT_COLS || spans.len() < MIN_HEADER_RECT_COLS * 2 {
-        return Vec::new();
-    }
-    let header_chains = find_shaded_header_chains(rects, existing);
-    if header_chains.is_empty() {
+    if rects.is_empty() || spans.len() < MIN_HEADER_RECT_COLS * 2 {
         return Vec::new();
     }
     let rules = collect_candidate_horizontal_rules(lines, used_lines, existing);
     let mut detected = Vec::new();
-    for chain in header_chains {
-        if let Some(table) =
-            build_table_from_header_chain(page, &chain, spans, &rules, rects, existing, &detected)
-        {
-            detected.push(table);
+    if rects.len() >= MIN_HEADER_RECT_COLS {
+        for chain in find_shaded_header_chains(rects, existing) {
+            if let Some(table) = build_table_from_header_chain(
+                page, &chain, spans, &rules, rects, existing, &detected,
+            ) {
+                detected.push(table);
+            }
         }
     }
+    detect_banded_shaded_tables(page, spans, &rules, rects, existing, &mut detected);
     detected
 }
 
@@ -468,4 +467,295 @@ fn build_fixed_grid_table(
     table.y_coords = y_coords;
     table.is_borderless = true;
     table.verify_topology().then_some(table)
+}
+
+fn detect_banded_shaded_tables(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    rules: &[HorizontalRule],
+    rects: &[FilledRect],
+    existing: &TableBordersCollection,
+    detected: &mut Vec<DetectedClusterTable>,
+) {
+    let coalesced = chart_guard::coalesce_adjacent_same_color_rects(rects);
+    let mut headers: Vec<BBox> = coalesced
+        .iter()
+        .filter(|r| is_banded_header_rect(r, existing, detected))
+        .map(|r| r.bbox)
+        .collect();
+    if headers.is_empty() {
+        return;
+    }
+    headers.sort_by(|a, b| b.top.0.total_cmp(&a.top.0));
+    let split_spans = expand_spans_by_wide_gaps(spans, existing);
+    if split_spans.is_empty() {
+        return;
+    }
+    for (idx, &hdr) in headers.iter().enumerate() {
+        let next_hdr_top = headers
+            .iter()
+            .skip(idx + 1)
+            .find(|other| {
+                other.top.0 < hdr.bottom.0 - 2.0
+                    && other.right.0 > hdr.left.0
+                    && other.left.0 < hdr.right.0
+            })
+            .map(|b| b.top.0);
+        if let Some(table) = build_banded_shaded_table(
+            page,
+            hdr,
+            next_hdr_top,
+            &split_spans,
+            rules,
+            &coalesced,
+            existing,
+            detected,
+        ) {
+            detected.push(table);
+        }
+    }
+}
+
+fn is_banded_header_rect(
+    rect: &FilledRect,
+    existing: &TableBordersCollection,
+    detected: &[DetectedClusterTable],
+) -> bool {
+    if rect.color_uncertain || !is_colored_opaque_rect(rect) {
+        return false;
+    }
+    let w = rect.bbox.width().0;
+    let h = rect.bbox.height().0;
+    w >= MIN_HEADER_BAND_WIDTH
+        && (14.0..=145.0).contains(&h)
+        && !overlaps_existing_or_detected(rect.bbox, existing, detected)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_banded_shaded_table(
+    page: PageIndex,
+    hdr: BBox,
+    next_hdr_top: Option<f32>,
+    spans: &[StyledSpan],
+    rules: &[HorizontalRule],
+    coalesced: &[FilledRect],
+    existing: &TableBordersCollection,
+    detected: &[DetectedClusterTable],
+) -> Option<DetectedClusterTable> {
+    let (left, right) = (hdr.left.0, hdr.right.0);
+    let width = (right - left).max(1.0);
+    let hdr_spans = collect_spans_in_y_range(
+        spans,
+        left - 4.0,
+        right + 4.0,
+        hdr.bottom.0,
+        hdr.top.0 + 1.0,
+    );
+    let hdr_bands = build_row_bands(&hdr_spans);
+    if hdr_bands.is_empty()
+        || hdr_bands.iter().any(|b| {
+            band_has_hard_prose_line(b, width) || caption::is_caption_or_note_text(b.text().trim())
+        })
+    {
+        return None;
+    }
+    let (body_bottom, used_line_indices, has_bottom_rule) =
+        resolve_banded_body_bottom(hdr, next_hdr_top, rules, coalesced)?;
+    let body_spans = collect_spans_in_y_range(
+        spans,
+        left - 4.0,
+        right + 4.0,
+        body_bottom - 1.0,
+        hdr.bottom.0 - 0.5,
+    );
+    let body_bands = collect_valid_banded_body(build_row_bands(&body_spans), hdr.bottom.0, width);
+    if body_bands.is_empty() {
+        return None;
+    }
+    let header_rows = hdr_bands.len();
+    let mut all_bands = hdr_bands;
+    all_bands.extend(body_bands);
+    assemble_banded_table(
+        page,
+        hdr,
+        body_bottom,
+        header_rows,
+        all_bands,
+        has_bottom_rule,
+        used_line_indices,
+        spans,
+        coalesced,
+        existing,
+        detected,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_banded_table(
+    page: PageIndex,
+    hdr: BBox,
+    body_bottom: f32,
+    header_rows: usize,
+    all_bands: Vec<RowBand>,
+    has_bottom_rule: bool,
+    used_line_indices: Vec<usize>,
+    spans: &[StyledSpan],
+    coalesced: &[FilledRect],
+    existing: &TableBordersCollection,
+    detected: &[DetectedClusterTable],
+) -> Option<DetectedClusterTable> {
+    let width = (hdr.right.0 - hdr.left.0).max(1.0);
+    let initial_cols = extract_column_intervals(&all_bands[header_rows..], &all_bands);
+    let bands = refine_ruled_segment_bands(all_bands, header_rows, &initial_cols);
+    let cols = extract_ruled_columns(&bands, header_rows, &[])?;
+    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols);
+    let group_spans =
+        multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
+    let bot_y = body_bottom.min(grouped.last()?.bottom_y - 2.0);
+    let bbox = BBox::new(hdr.left.0, bot_y, hdr.right.0, hdr.top.0);
+    if !passes_banded_shaded_checks(
+        bbox,
+        &grouped,
+        header_rows,
+        &cols,
+        width,
+        has_bottom_rule,
+        spans,
+        coalesced,
+        existing,
+        detected,
+    ) {
+        return None;
+    }
+    let table = build_table_from_bands(
+        page,
+        &grouped,
+        &cols,
+        Some((bbox, &[], Some(hdr.bottom.0))),
+        header_rows,
+        &[],
+        &group_spans,
+        true,
+    )?;
+    let divider_y = table
+        .y_coords
+        .get(header_rows)
+        .copied()
+        .filter(|&b| b <= hdr.bottom.0 && hdr.bottom.0 <= table.bbox.top.0)
+        .unwrap_or(hdr.bottom.0);
+    Some(DetectedClusterTable {
+        table,
+        double_rule_ys: vec![divider_y],
+        used_line_indices,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn passes_banded_shaded_checks(
+    bbox: BBox,
+    grouped: &[RowBand],
+    header_rows: usize,
+    cols: &[ColInterval],
+    width: f32,
+    has_bottom_rule: bool,
+    spans: &[StyledSpan],
+    coalesced: &[FilledRect],
+    existing: &TableBordersCollection,
+    detected: &[DetectedClusterTable],
+) -> bool {
+    let body_slice = &grouped[header_rows.min(grouped.len())..];
+    let numeric_cols = cols
+        .iter()
+        .filter(|&&c| column_is_numeric_or_quantity(body_slice, c))
+        .count();
+    let min_body_rows = if has_bottom_rule && numeric_cols >= 1 {
+        1
+    } else {
+        2
+    };
+    if body_slice.len() < min_body_rows || cols.len() < 2 || (numeric_cols == 0 && cols.len() < 3) {
+        return false;
+    }
+    if body_slice.len() >= 2
+        && !passes_table_guardrails(grouped, cols, width.max(595.0), has_bottom_rule)
+    {
+        return false;
+    }
+    !overlaps_existing_or_detected(bbox, existing, detected)
+        && !looks_like_chart_candidate(bbox, grouped, cols, spans, coalesced)
+}
+
+fn resolve_banded_body_bottom(
+    hdr: BBox,
+    next_hdr_top: Option<f32>,
+    rules: &[HorizontalRule],
+    coalesced: &[FilledRect],
+) -> Option<(f32, Vec<usize>, bool)> {
+    let left = hdr.left.0;
+    let right = hdr.right.0;
+    let width = (right - left).max(1.0);
+    let min_y = next_hdr_top.map_or(f32::NEG_INFINITY, |y| y + 2.0);
+    let col_strip_bottom = coalesced
+        .iter()
+        .filter(|r| {
+            !r.color_uncertain
+                && is_colored_opaque_rect(r)
+                && (r.bbox.top.0 - hdr.bottom.0).abs() <= 3.0
+                && r.bbox.left.0 >= left - 4.0
+                && r.bbox.right.0 <= right + 4.0
+                && r.bbox.bottom.0 >= min_y - 4.0
+                && r.bbox.height().0 >= 12.0
+        })
+        .map(|r| r.bbox.bottom.0)
+        .fold(f32::INFINITY, f32::min);
+    let mut aligned_rules: Vec<&HorizontalRule> = rules
+        .iter()
+        .filter(|r| {
+            r.y < hdr.bottom.0 - 6.0
+                && r.y >= min_y
+                && (r.left - left).abs() <= 18.0
+                && (r.right - right).abs() <= 18.0
+                && (r.right.min(right) - r.left.max(left)) >= width * 0.85
+        })
+        .collect();
+    aligned_rules.sort_by(|a, b| b.y.total_cmp(&a.y));
+    if col_strip_bottom.is_finite() {
+        let matched: Vec<&HorizontalRule> = aligned_rules
+            .into_iter()
+            .filter(|r| r.y >= col_strip_bottom - 4.0)
+            .collect();
+        let used = matched
+            .iter()
+            .flat_map(|r| r.line_indices.iter().copied())
+            .collect();
+        let bottom = matched
+            .last()
+            .map_or(col_strip_bottom, |r| r.y.min(col_strip_bottom));
+        return Some((bottom, used, !matched.is_empty()));
+    }
+    if let Some(first_rule) = aligned_rules.first()
+        && hdr.bottom.0 - first_rule.y <= 260.0
+    {
+        return Some((first_rule.y, first_rule.line_indices.clone(), true));
+    }
+    None
+}
+
+fn collect_valid_banded_body(bands: Vec<RowBand>, header_bottom: f32, width: f32) -> Vec<RowBand> {
+    let mut out = Vec::new();
+    let mut prev_bottom = header_bottom;
+    for band in bands {
+        let gap = prev_bottom - band.top_y;
+        if gap > (band.font_size * 4.5).max(48.0) {
+            break;
+        }
+        if caption::is_caption_or_note_text(band.text().trim())
+            || band_has_hard_prose_line(&band, width)
+        {
+            break;
+        }
+        prev_bottom = band.bottom_y;
+        out.push(band);
+    }
+    out
 }

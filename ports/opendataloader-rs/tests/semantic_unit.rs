@@ -674,7 +674,11 @@ fn caption_processor_and_placement_rules() {
                 area_ratio: 0.1,
                 has_transparency: false,
                 paint_order: Default::default(),
+                object_slot: None,
+                fingerprint: None,
             },
+            alt_text: None,
+            asset_file: None,
         }),
     ];
     caption::process_captions(&mut nodes);

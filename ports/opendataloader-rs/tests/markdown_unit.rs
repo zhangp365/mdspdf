@@ -253,7 +253,11 @@ fn issue_755_nested_list_indentation_and_guards() {
             area_ratio: 0.01,
             has_transparency: false,
             paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
         },
+        alt_text: None,
+        asset_file: None,
     }));
     item_with_img.contents.push(make_list_node(
         NumberingStyle::Unordered,

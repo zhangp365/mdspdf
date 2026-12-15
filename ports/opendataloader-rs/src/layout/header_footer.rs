@@ -8,7 +8,7 @@ use crate::model::{
     BBox, Bounded, HeaderFooter, HeaderFooterKind, LayoutNode, PageIndex, Paragraph,
     SelectedPageSlot, TextLine,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 const MAX_HEADER_FOOTER_GAP: f32 = 30.0;
 
@@ -33,6 +33,7 @@ pub fn process_headers_and_footers_with_slots(
         );
         return;
     }
+    let divider_slots = find_repeated_divider_slots(pages);
     let filtered_sorted: Vec<Vec<usize>> = pages
         .iter()
         .map(|page| sorted_candidate_indices(page))
@@ -86,6 +87,7 @@ pub fn process_headers_and_footers_with_slots(
         );
         pages[slot_idx] = updated;
     }
+    apply_repeated_divider_slots(pages, &divider_slots, slot_map);
 }
 
 fn sorted_candidate_indices(page: &[LayoutNode]) -> Vec<usize> {
@@ -178,21 +180,17 @@ fn is_adjacent_to_previous(
 
 fn matched_page_indices(candidates: &[Option<&LayoutNode>]) -> Vec<usize> {
     let mut flags = vec![false; candidates.len()];
-    for p in 0..candidates.len().saturating_sub(1) {
-        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 1]) {
-            let step = page_step(a.page(), b.page(), 1);
-            if are_possible_headers_or_footers(a, b, step) {
-                flags[p] = true;
-                flags[p + 1] = true;
+    for gap in [1usize, 2, 3, 4, 5, 6] {
+        for p in 0..candidates.len().saturating_sub(gap) {
+            if gap > 2 && flags[p] && flags[p + gap] {
+                continue;
             }
-        }
-    }
-    for p in 0..candidates.len().saturating_sub(2) {
-        if let (Some(a), Some(b)) = (candidates[p], candidates[p + 2]) {
-            let step = page_step(a.page(), b.page(), 2);
-            if are_possible_headers_or_footers(a, b, step) {
-                flags[p] = true;
-                flags[p + 2] = true;
+            if let (Some(a), Some(b)) = (candidates[p], candidates[p + gap]) {
+                let step = page_step(a.page(), b.page(), gap as i32);
+                if are_possible_headers_or_footers(a, b, step) {
+                    flags[p] = true;
+                    flags[p + gap] = true;
+                }
             }
         }
     }
@@ -201,6 +199,82 @@ fn matched_page_indices(candidates: &[Option<&LayoutNode>]) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, matched)| matched.then_some(i))
         .collect()
+}
+
+fn find_repeated_divider_slots(pages: &[Vec<LayoutNode>]) -> Vec<usize> {
+    if pages.len() < 12 {
+        return Vec::new();
+    }
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, nodes) in pages.iter().enumerate() {
+        if let Some(sig) = divider_page_signature(nodes) {
+            groups.entry(sig).or_default().push(idx);
+        }
+    }
+    let mut result = Vec::new();
+    for indices in groups.into_values() {
+        if indices.len() >= 3 && indices.len() * 4 <= pages.len() {
+            result.extend(indices);
+        }
+    }
+    result
+}
+
+fn apply_repeated_divider_slots(
+    pages: &mut [Vec<LayoutNode>],
+    slots: &[usize],
+    slot_map: &PageSlotMap,
+) {
+    for &slot_idx in slots {
+        let slot = SelectedPageSlot::new(slot_idx);
+        let page_num = slot_map
+            .page_of(slot)
+            .or_else(|| pages[slot_idx].first().map(LayoutNode::page))
+            .unwrap_or_else(|| PageIndex::from_zero_based(slot_idx as u32));
+        let raw = std::mem::take(&mut pages[slot_idx]);
+        if !raw.is_empty() {
+            pages[slot_idx].push(LayoutNode::HeaderFooter(build_header_footer(
+                page_num,
+                HeaderFooterKind::Header,
+                raw,
+            )));
+        }
+    }
+}
+
+fn divider_page_signature(nodes: &[LayoutNode]) -> Option<String> {
+    let mut text_blocks = 0usize;
+    let mut parts: Vec<String> = Vec::new();
+    for node in nodes {
+        match node {
+            LayoutNode::Table(_) | LayoutNode::List(_) => return None,
+            LayoutNode::LineArt(_) | LayoutNode::Image(_) | LayoutNode::HeaderFooter(_) => {}
+            other => {
+                let Some((_, raw, _, _)) = extract_hf_text_info(other) else {
+                    return None;
+                };
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                text_blocks += 1;
+                if text_blocks > 8 {
+                    return None;
+                }
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+    if text_blocks == 0 {
+        return None;
+    }
+    let joined = parts.join("\n");
+    let non_ws: String = joined.chars().filter(|c| !c.is_whitespace()).collect();
+    let len = non_ws.chars().count();
+    if !(8..=200).contains(&len) {
+        return None;
+    }
+    Some(non_ws)
 }
 
 fn page_step(first: PageIndex, second: PageIndex, fallback: i32) -> i32 {
@@ -314,13 +388,20 @@ fn are_possible_headers_or_footers(a: &LayoutNode, b: &LayoutNode, increment: i3
     if let (Some((fs_a, text_a, line_a, single_a)), Some((fs_b, text_b, line_b, single_b))) =
         (extract_hf_text_info(a), extract_hf_text_info(b))
     {
-        if !a.bbox().overlaps(b.bbox()) || !are_close(fs_a, fs_b) {
+        if !are_close(fs_a, fs_b) {
             return false;
+        }
+        let overlaps = a.bbox().overlaps(b.bbox());
+        if !overlaps {
+            return same_vertical_band(a.bbox(), b.bbox())
+                && is_matching_mirrored_running_hf(&text_a, &text_b, increment);
         }
         if text_a == text_b {
             return true;
         }
-        if is_matching_page_number_template(&text_a, &text_b, increment) {
+        if is_matching_page_number_template(&text_a, &text_b, increment)
+            || is_matching_mirrored_running_hf(&text_a, &text_b, increment)
+        {
             return true;
         }
         let Some((la, lb)) = line_a.zip(line_b) else {
@@ -339,6 +420,93 @@ fn are_possible_headers_or_footers(a: &LayoutNode, b: &LayoutNode, increment: i3
         return false;
     }
     a.bbox().is_close_to(b.bbox(), EPSILON)
+}
+
+fn same_vertical_band(a: BBox, b: BBox) -> bool {
+    let min_h = a.height().0.min(b.height().0).max(1.0);
+    let v_overlap = (a.top.0.min(b.top.0) - a.bottom.0.max(b.bottom.0)).max(0.0);
+    v_overlap >= min_h * 0.45
+}
+
+fn is_matching_mirrored_running_hf(a: &str, b: &str, increment: i32) -> bool {
+    let Some((label_a, num_a)) = strip_edge_page_number(a) else {
+        return false;
+    };
+    let Some((label_b, num_b)) = strip_edge_page_number(b) else {
+        return false;
+    };
+    label_a.chars().count() >= 4 && label_a == label_b && num_b == num_a + increment
+}
+
+fn strip_edge_page_number(text: &str) -> Option<(String, i32)> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+    let lead_digits = compact.bytes().take_while(u8::is_ascii_digit).count();
+    if lead_digits > 0 && lead_digits <= 4 && lead_digits < compact.len() {
+        if let Ok(num) = compact[..lead_digits].parse::<i32>() {
+            return Some((compact[lead_digits..].to_string(), num));
+        }
+    }
+    let trail_digits = compact.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if trail_digits > 0 && trail_digits <= 4 && trail_digits < compact.len() {
+        let split = compact.len() - trail_digits;
+        if let Ok(num) = compact[split..].parse::<i32>() {
+            return Some((compact[..split].to_string(), num));
+        }
+    }
+    strip_edge_roman_page_number(&compact)
+}
+
+fn strip_edge_roman_page_number(compact: &str) -> Option<(String, i32)> {
+    let lead_roman = compact
+        .bytes()
+        .take_while(|b| matches!(b, b'I' | b'V' | b'X' | b'i' | b'v' | b'x'))
+        .count();
+    if lead_roman > 0 && lead_roman <= 6 && lead_roman < compact.len() {
+        if let Some(num) = parse_small_roman(&compact[..lead_roman]) {
+            return Some((compact[lead_roman..].to_string(), num));
+        }
+    }
+    let trail_roman = compact
+        .bytes()
+        .rev()
+        .take_while(|b| matches!(b, b'I' | b'V' | b'X' | b'i' | b'v' | b'x'))
+        .count();
+    if trail_roman > 0 && trail_roman <= 6 && trail_roman < compact.len() {
+        let split = compact.len() - trail_roman;
+        if let Some(num) = parse_small_roman(&compact[split..]) {
+            return Some((compact[..split].to_string(), num));
+        }
+    }
+    None
+}
+
+fn parse_small_roman(token: &str) -> Option<i32> {
+    match token.to_ascii_uppercase().as_str() {
+        "I" => Some(1),
+        "II" => Some(2),
+        "III" => Some(3),
+        "IV" => Some(4),
+        "V" => Some(5),
+        "VI" => Some(6),
+        "VII" => Some(7),
+        "VIII" => Some(8),
+        "IX" => Some(9),
+        "X" => Some(10),
+        "XI" => Some(11),
+        "XII" => Some(12),
+        "XIII" => Some(13),
+        "XIV" => Some(14),
+        "XV" => Some(15),
+        "XVI" => Some(16),
+        "XVII" => Some(17),
+        "XVIII" => Some(18),
+        "XIX" => Some(19),
+        "XX" => Some(20),
+        _ => None,
+    }
 }
 
 fn extract_hf_text_info(node: &LayoutNode) -> Option<(f32, String, Option<&TextLine>, bool)> {

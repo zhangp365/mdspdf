@@ -136,6 +136,9 @@ pub fn make_line_art_node(left: f32, bottom: f32, right: f32, top: f32) -> Layou
         page: PageIndex::from_zero_based(0),
         bbox: BBox::new(left, bottom, right, top),
         rules: Vec::new(),
+        is_figure: false,
+        alt_text: None,
+        asset_file: None,
     })
 }
 
@@ -150,7 +153,11 @@ pub fn make_image_node(left: f32, bottom: f32, right: f32, top: f32) -> LayoutNo
             area_ratio: 0.05,
             has_transparency: false,
             paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
         },
+        alt_text: None,
+        asset_file: None,
     })
 }
 

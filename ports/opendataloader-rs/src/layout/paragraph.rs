@@ -475,6 +475,12 @@ fn different_lines_probability(
     if prev.paragraph.is_hidden != next.paragraph.is_hidden {
         return 0.0;
     }
+    if is_toc_entry_line(prev.last_line())
+        || (is_toc_entry_line(next.first_line())
+            && !looks_like_toc_wrap_prefix(prev.last_line(), next.first_line()))
+    {
+        return 0.0;
+    }
     if page_lines.is_some_and(|pl| pl.is_empty_line_between(prev.last_line(), next.first_line())) {
         return 0.0;
     }
@@ -597,4 +603,128 @@ fn first_word_width(line: &TextLine) -> f32 {
         return span.bbox.width().0 * (end - start) as f32 / chars.len() as f32;
     }
     0.0
+}
+
+fn is_toc_entry_line(line: &TextLine) -> bool {
+    let raw = line.text();
+    let trimmed = raw.trim();
+    let Some(before_page) = strip_toc_page_number(trimmed) else {
+        return false;
+    };
+    has_toc_dot_leader(before_page)
+}
+
+fn strip_toc_page_number(trimmed: &str) -> Option<&str> {
+    let end_ws = trimmed.trim_end_matches(|c: char| is_pdf_whitespace(c));
+    let mut split_at = end_ws.len();
+    for (idx, ch) in end_ws.char_indices().rev() {
+        if ch.is_ascii_alphanumeric() {
+            split_at = idx;
+        } else {
+            break;
+        }
+    }
+    let tail = &end_ws[split_at..];
+    if tail.is_empty() || tail.len() > 5 {
+        return None;
+    }
+    let is_digits = tail.chars().all(|c| c.is_ascii_digit());
+    let is_roman = tail.len() <= 5
+        && tail
+            .chars()
+            .all(|c| matches!(c, 'i' | 'v' | 'x' | 'I' | 'V' | 'X'));
+    if !is_digits && !is_roman {
+        return None;
+    }
+    Some(&end_ws[..split_at])
+}
+
+fn has_toc_dot_leader(prefix: &str) -> bool {
+    let mut dots = 0usize;
+    for ch in prefix.chars().rev() {
+        if is_pdf_whitespace(ch) {
+            continue;
+        }
+        if matches!(ch, '.' | '·' | '•' | '…' | '．' | '⋯') {
+            dots += if ch == '…' || ch == '⋯' { 3 } else { 1 };
+            if dots >= 3 {
+                return true;
+            }
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn looks_like_toc_wrap_prefix(prev: &TextLine, next: &TextLine) -> bool {
+    let next_raw = next.text();
+    let Some(prefix) = strip_toc_page_number(next_raw.trim()) else {
+        return false;
+    };
+    let title_part = prefix
+        .trim_end_matches(|c: char| {
+            is_pdf_whitespace(c) || matches!(c, '.' | '·' | '•' | '…' | '．' | '⋯')
+        })
+        .trim();
+    if title_part.is_empty() {
+        return true;
+    }
+    let starts_lower = title_part
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase());
+    let prev_raw = prev.text();
+    let prev_trimmed = prev_raw.trim();
+    starts_lower && !prev_trimmed.ends_with(['.', '?', '!', '。', ':']) && are_at_same_x(prev, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        BBox, FontSize, PageIndex, PaintOrder, Pt, Rgba, RotationDeg, StyledSpan, TextFormat,
+        TextRenderMode,
+    };
+
+    fn make_line(y: f32, text: &str) -> LayoutNode {
+        let span = StyledSpan {
+            text: text.to_string(),
+            bbox: BBox::new(60.0, y, 360.0, y + 12.0),
+            baseline: Pt(y + 2.0),
+            font_name: "Arial".to_string(),
+            font_size: FontSize(11.0),
+            font_weight: 400.0,
+            is_bold: false,
+            is_italic: false,
+            is_monospace: false,
+            rotation: RotationDeg(0.0),
+            fill_color: Rgba::new(0, 0, 0, 255),
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::new(0),
+            format: TextFormat::Normal,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: false,
+            uri: None,
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            preceded_by_space: false,
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        };
+        LayoutNode::TextLine(TextLine::from_span(PageIndex::from_zero_based(0), span))
+    }
+
+    #[test]
+    fn toc_dot_leader_entries_stay_on_separate_paragraphs() {
+        let nodes = vec![
+            make_line(700.0, "Overview .................................... 17"),
+            make_line(684.0, "Generation .................................. 22"),
+            make_line(668.0, "Grids and storage ........................... 38"),
+        ];
+        let out = process_page_paragraphs(nodes);
+        assert_eq!(out.len(), 3);
+    }
 }

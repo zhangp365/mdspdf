@@ -99,6 +99,8 @@ fn scan_detects_vector_outlined_text_and_ocr_text_layer_warning() {
         area_ratio: 1.0,
         has_transparency: false,
         paint_order: PaintOrder::default(),
+        object_slot: None,
+        fingerprint: None,
     };
     let ocr_layered = evaluate_page_stats_with_vectors(
         page,

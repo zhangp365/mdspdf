@@ -537,6 +537,9 @@ fn build_cell_initial_nodes(
                 page: ctx.page,
                 bbox,
                 rules: Vec::new(),
+                is_figure: false,
+                alt_text: None,
+                asset_file: None,
             }),
         );
     }
@@ -2919,6 +2922,9 @@ fn dummy_empty_node(page: PageIndex) -> LayoutNode {
         page,
         bbox: BBox::default(),
         rules: Vec::new(),
+        is_figure: false,
+        alt_text: None,
+        asset_file: None,
     })
 }
 

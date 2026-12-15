@@ -35,6 +35,53 @@ impl PaintOrder {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImageSlot(pub u32);
+
+impl ImageSlot {
+    pub const fn new(slot: u32) -> Self {
+        Self(slot)
+    }
+
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImageFingerprint(pub u64);
+
+impl ImageFingerprint {
+    pub const fn new(hash: u64) -> Self {
+        Self(hash)
+    }
+
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct RenderDpi(pub f32);
+
+impl RenderDpi {
+    pub const DEFAULT: Self = Self(150.0);
+
+    pub const fn new(dpi: f32) -> Self {
+        Self(dpi)
+    }
+
+    pub const fn value(self) -> f32 {
+        self.0
+    }
+}
+
+impl Default for RenderDpi {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 impl PageIndex {
     pub const fn from_zero_based(index: u32) -> Self {
         Self(index)
@@ -615,6 +662,8 @@ pub struct ImageBox {
     pub area_ratio: f32,
     pub has_transparency: bool,
     pub paint_order: PaintOrder,
+    pub object_slot: Option<ImageSlot>,
+    pub fingerprint: Option<ImageFingerprint>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -693,6 +742,7 @@ pub enum ExtractError {
     InvalidPageSelection { page: PageIndex, page_count: u32 },
     LoadFailed { code: u64, message: &'static str },
     Operation(&'static str),
+    Asset(String),
 }
 
 impl fmt::Display for ExtractError {
@@ -708,6 +758,61 @@ impl fmt::Display for ExtractError {
                 write!(f, "failed to load PDF ({code}): {message}")
             }
             Self::Operation(operation) => write!(f, "PDF primitive extraction failed: {operation}"),
+            Self::Asset(message) => write!(f, "image asset export failed: {message}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExportedPixelFormat {
+    Jpeg,
+    Rgb8,
+    Rgba8,
+}
+
+pub struct ExportImagePayload<'a> {
+    pub page: PageIndex,
+    pub width: u32,
+    pub height: u32,
+    pub format: ExportedPixelFormat,
+    pub data: &'a [u8],
+    pub fingerprint: ImageFingerprint,
+    pub is_vector_figure: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetWriteResult {
+    pub file_name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub trait ImageAssetSink {
+    fn write_image(
+        &mut self,
+        payload: ExportImagePayload<'_>,
+    ) -> Result<AssetWriteResult, ExtractError>;
+
+    fn record_skipped(&mut self, _page: PageIndex, _reason: &str) {}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AssetExportConfig {
+    pub figure_dpi: RenderDpi,
+    pub max_image_pixels: u64,
+    pub max_figure_pixels: u64,
+    pub min_image_pixels: u32,
+    pub min_image_pt: f32,
+}
+
+impl Default for AssetExportConfig {
+    fn default() -> Self {
+        Self {
+            figure_dpi: RenderDpi::DEFAULT,
+            max_image_pixels: 200_000_000,
+            max_figure_pixels: 4_000_000,
+            min_image_pixels: 16,
+            min_image_pt: 12.0,
         }
     }
 }
@@ -1857,6 +1962,9 @@ pub struct LineArtNode {
     pub page: PageIndex,
     pub bbox: BBox,
     pub rules: Vec<VectorLine>,
+    pub is_figure: bool,
+    pub alt_text: Option<String>,
+    pub asset_file: Option<String>,
 }
 
 impl Bounded for LineArtNode {
@@ -1870,6 +1978,8 @@ pub struct ImageNode {
     pub id: Option<NodeId>,
     pub page: PageIndex,
     pub image: ImageBox,
+    pub alt_text: Option<String>,
+    pub asset_file: Option<String>,
 }
 
 impl Bounded for ImageNode {
@@ -2705,6 +2815,8 @@ pub struct LayoutConfig {
     pub reading_order_xycut: bool,
     pub table_method: TableMethod,
     pub merge_continuation_tables: bool,
+    pub detect_vector_figures: bool,
+    pub filter_repeated_logos: bool,
     pub hyphenation_mode: HyphenationMode,
     pub space_ratio: f32,
     pub replacement_char: String,
@@ -2724,6 +2836,8 @@ impl Default for LayoutConfig {
             reading_order_xycut: true,
             table_method: TableMethod::Default,
             merge_continuation_tables: true,
+            detect_vector_figures: false,
+            filter_repeated_logos: true,
             hyphenation_mode: HyphenationMode::default(),
             space_ratio: 0.17,
             replacement_char: "\u{FFFD}".to_string(),

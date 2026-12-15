@@ -401,6 +401,8 @@ dependencies = [
  "anyhow",
  "mdspdf-core",
  "opendataloader-rs",
+ "png",
+ "serde_json",
 ]
 
 [[package]]

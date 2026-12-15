@@ -374,6 +374,8 @@ fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
         area_ratio: 0.05,
         has_transparency: false,
         paint_order: Default::default(),
+        object_slot: None,
+        fingerprint: None,
     });
     let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
     let nodes = &doc.pages[0].nodes;

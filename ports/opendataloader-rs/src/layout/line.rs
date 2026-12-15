@@ -1306,6 +1306,8 @@ fn interleave_images(
                 id: None,
                 page,
                 image,
+                alt_text: None,
+                asset_file: None,
             }),
         );
     }
@@ -1573,6 +1575,9 @@ fn build_clustered_line_art_node(
         page,
         bbox,
         rules,
+        is_figure: false,
+        alt_text: None,
+        asset_file: None,
     })
 }
 

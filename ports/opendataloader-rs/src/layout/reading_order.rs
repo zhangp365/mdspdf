@@ -53,8 +53,9 @@ impl SortItem {
             bbox: node.bbox(),
             font_size: node.font_size().map(|f| f.0),
             is_heading: matches!(node, LayoutNode::Heading(_)),
-            is_line_art: matches!(node, LayoutNode::LineArt(_)),
-            is_image: matches!(node, LayoutNode::Image(_)),
+            is_line_art: matches!(node, LayoutNode::LineArt(art) if !art.is_figure),
+            is_image: matches!(node, LayoutNode::Image(_))
+                || matches!(node, LayoutNode::LineArt(art) if art.is_figure),
             origin,
         }
     }

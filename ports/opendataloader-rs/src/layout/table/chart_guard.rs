@@ -1,5 +1,7 @@
 use crate::layout::caption;
-use crate::model::{BBox, FilledRect, Rgba, StyledSpan, Table, is_pdf_whitespace};
+use crate::model::{
+    BBox, FilledRect, ImageBox, Rgba, StyledSpan, Table, VectorLine, is_pdf_whitespace,
+};
 
 const AXIS_TICK_X_TOL: f32 = 6.0;
 const X_AXIS_BAND_BELOW: f32 = 24.0;
@@ -38,10 +40,89 @@ pub(crate) fn looks_like_chart_plot_grid(
     {
         return true;
     }
-    has_chart_bar_rects(table.bbox, rects) && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+    (has_chart_bar_rects(table.bbox, rects) || has_chart_area_polygons(table.bbox, rects))
+        && (profile.occupied_ratio < 0.55 || profile.all_numeric)
 }
 
 pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let coalesced = coalesce_adjacent_same_color_rects(rects);
+    has_vertical_bar_rects(table_bbox, &coalesced)
+        || has_horizontal_bar_rects(table_bbox, &coalesced)
+}
+
+pub(crate) fn coalesce_adjacent_same_color_rects(rects: &[FilledRect]) -> Vec<FilledRect> {
+    let mut exact: Vec<FilledRect> = Vec::new();
+    let mut others: Vec<FilledRect> = Vec::new();
+    for rect in rects {
+        if rect.is_exact_rect && !rect.color_uncertain && !rect.fill_color.is_transparent() {
+            exact.push(rect.clone());
+        } else {
+            others.push(rect.clone());
+        }
+    }
+    let h_merged = coalesce_rects_pass(exact, true);
+    let mut v_merged = coalesce_rects_pass(h_merged, false);
+    v_merged.extend(others);
+    v_merged
+}
+
+fn coalesce_rects_pass(mut rects: Vec<FilledRect>, horizontal: bool) -> Vec<FilledRect> {
+    if rects.len() < 2 {
+        return rects;
+    }
+    if horizontal {
+        rects.sort_by(|a, b| {
+            b.bbox
+                .top
+                .0
+                .total_cmp(&a.bbox.top.0)
+                .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+        });
+    } else {
+        rects.sort_by(|a, b| {
+            a.bbox
+                .left
+                .0
+                .total_cmp(&b.bbox.left.0)
+                .then_with(|| b.bbox.top.0.total_cmp(&a.bbox.top.0))
+        });
+    }
+    let mut out: Vec<FilledRect> = Vec::with_capacity(rects.len());
+    for rect in rects {
+        if let Some(target) = out
+            .iter_mut()
+            .rev()
+            .find(|prev| can_coalesce_rects(prev, &rect, horizontal))
+        {
+            target.bbox = target.bbox.union(rect.bbox);
+            continue;
+        }
+        out.push(rect);
+    }
+    out
+}
+
+fn can_coalesce_rects(a: &FilledRect, b: &FilledRect, horizontal: bool) -> bool {
+    if !a.fill_color.is_near(b.fill_color, 12) {
+        return false;
+    }
+    if horizontal {
+        (a.bbox.top.0 - b.bbox.top.0).abs() <= 1.5
+            && (a.bbox.bottom.0 - b.bbox.bottom.0).abs() <= 1.5
+            && b.bbox.left.0 <= a.bbox.right.0 + 1.5
+            && a.bbox.left.0 <= b.bbox.right.0 + 1.5
+    } else {
+        (a.bbox.left.0 - b.bbox.left.0).abs() <= 1.5
+            && (a.bbox.right.0 - b.bbox.right.0).abs() <= 1.5
+            && a.bbox.bottom.0 <= b.bbox.top.0 + 1.5
+            && b.bbox.bottom.0 <= a.bbox.top.0 + 1.5
+    }
+}
+
+fn has_vertical_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
     let table_w = table_bbox.width().0;
     if table_w <= 0.0 || rects.is_empty() {
         return false;
@@ -59,16 +140,12 @@ pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> boo
     );
     let mut stacks: Vec<(f32, f32, f32, bool)> = Vec::new();
     for rect in rects {
-        if rect.color_uncertain
-            || rect.fill_color.is_transparent()
-            || is_near_white(rect.fill_color)
-            || is_light_neutral_gray(rect.fill_color)
-        {
+        if !is_saturated_chart_fill(rect) {
             continue;
         }
         let w = rect.bbox.width().0;
         let h = rect.bbox.height().0;
-        if w < 3.0 || w > table_w * 0.22 || h < 3.0 || !rect.bbox.overlaps(expanded) {
+        if w < 3.0 || w > table_w * 0.28 || h < 3.0 || !rect.bbox.overlaps(expanded) {
             continue;
         }
         let cx = rect.bbox.center().0.0;
@@ -87,6 +164,61 @@ pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> boo
         })
         .count()
         >= 3
+}
+
+fn has_horizontal_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
+    let table_h = table_bbox.height().0;
+    let table_w = table_bbox.width().0;
+    if table_h <= 0.0 || table_w <= 0.0 || rects.is_empty() {
+        return false;
+    }
+    let expanded = BBox::new(
+        table_bbox.left.0 - 12.0,
+        table_bbox.bottom.0 - 12.0,
+        table_bbox.right.0 + 12.0,
+        table_bbox.top.0 + 12.0,
+    );
+    let mut rows: Vec<(f32, f32, f32, f32, f32)> = Vec::new();
+    for rect in rects {
+        if !is_saturated_chart_fill(rect) {
+            continue;
+        }
+        let w = rect.bbox.width().0;
+        let h = rect.bbox.height().0;
+        if h < 3.0 || h > table_h * 0.22 || w < 10.0 || !rect.bbox.overlaps(expanded) {
+            continue;
+        }
+        let cy = rect.bbox.center().1.0;
+        if let Some(slot) = rows.iter_mut().find(|r| (r.0 - cy).abs() < h.max(6.0)) {
+            slot.1 = slot.1.max(h);
+            slot.2 += w;
+            slot.3 = slot.3.min(rect.bbox.left.0);
+            slot.4 = slot.4.max(rect.bbox.right.0);
+        } else {
+            rows.push((cy, h, w, rect.bbox.left.0, rect.bbox.right.0));
+        }
+    }
+    let bars: Vec<&(f32, f32, f32, f32, f32)> = rows
+        .iter()
+        .filter(|&&(_, h, total_w, _, _)| total_w >= 14.0 && total_w > h * 1.15)
+        .collect();
+    if bars.len() < 3 {
+        return false;
+    }
+    let min_l = bars.iter().map(|b| b.3).fold(f32::INFINITY, f32::min);
+    let max_l = bars.iter().map(|b| b.3).fold(f32::NEG_INFINITY, f32::max);
+    let min_r = bars.iter().map(|b| b.4).fold(f32::INFINITY, f32::min);
+    let max_r = bars.iter().map(|b| b.4).fold(f32::NEG_INFINITY, f32::max);
+    let is_uniform_zebra_stripes =
+        (max_l - min_l) <= 3.0 && (max_r - min_r) <= 3.0 && (min_r - max_l) >= table_w * 0.65;
+    !is_uniform_zebra_stripes
+}
+
+fn is_saturated_chart_fill(rect: &FilledRect) -> bool {
+    !rect.color_uncertain
+        && !rect.fill_color.is_transparent()
+        && !is_near_white(rect.fill_color)
+        && !is_light_neutral_gray(rect.fill_color)
 }
 
 pub(crate) fn has_chart_area_polygons(table_bbox: BBox, rects: &[FilledRect]) -> bool {
@@ -135,6 +267,112 @@ pub(crate) fn has_chart_area_polygons(table_bbox: BBox, rects: &[FilledRect]) ->
 }
 
 pub(crate) fn has_nearby_figure_caption(target: BBox, spans: &[StyledSpan]) -> bool {
+    nearby_caption_lines(target, spans)
+        .iter()
+        .any(|text| caption::is_figure_caption_text(text.trim()))
+}
+
+pub(crate) fn has_nearby_table_caption(target: BBox, spans: &[StyledSpan]) -> bool {
+    nearby_caption_lines(target, spans)
+        .iter()
+        .any(|text| caption::is_table_caption_text(text.trim()))
+}
+
+pub(crate) fn is_framed_chart_region(
+    frame: BBox,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    line_arts: &[BBox],
+    lines: &[VectorLine],
+    images: &[ImageBox],
+) -> bool {
+    if !has_nearby_figure_caption(frame, spans) || has_nearby_table_caption(frame, spans) {
+        return false;
+    }
+    has_visual_chart_elements(frame, spans, rects, line_arts, lines, images)
+}
+
+fn has_visual_chart_elements(
+    frame: BBox,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    line_arts: &[BBox],
+    lines: &[VectorLine],
+    images: &[ImageBox],
+) -> bool {
+    let frame_area = frame.area().max(1.0);
+    let mut colored_shapes = 0usize;
+    for rect in rects {
+        if !is_saturated_chart_fill(rect) || rect.bbox.intersection_percent(frame) <= 0.6 {
+            continue;
+        }
+        let w = rect.bbox.width().0;
+        let h = rect.bbox.height().0;
+        if w < 4.0 || h < 4.0 || rect.bbox.area() >= frame_area * 0.85 {
+            continue;
+        }
+        colored_shapes += 1;
+        if colored_shapes >= 2 {
+            return true;
+        }
+        if w >= 36.0 && h >= 28.0 && count_chars_inside(rect.bbox, spans) < 20 {
+            return true;
+        }
+    }
+    let mut art_count = 0usize;
+    for &art in line_arts {
+        if art.intersection_percent(frame) > 0.6 && !art.is_close_to(frame, 3.0) {
+            art_count += 1;
+            if art_count >= 2 || art.width().0 >= 45.0 || art.height().0 >= 45.0 {
+                return true;
+            }
+        }
+    }
+    let inner_lines = lines
+        .iter()
+        .filter(|l| {
+            let lb = l.bbox();
+            lb.intersection_percent(frame) > 0.6
+                && !is_frame_edge_or_full_divider(lb, frame)
+                && l.length().0 >= 8.0
+        })
+        .count();
+    if inner_lines >= 3 {
+        return true;
+    }
+    images.iter().any(|img| {
+        if img.bbox.intersection_percent(frame) <= 0.7 {
+            return false;
+        }
+        let ratio = img.bbox.area() / frame_area;
+        (0.06..=0.78).contains(&ratio) && img.bbox.width().0 < frame.width().0 * 0.94
+    })
+}
+
+fn is_frame_edge_or_full_divider(lb: BBox, frame: BBox) -> bool {
+    let is_h = lb.width().0 > lb.height().0 * 4.0;
+    let is_v = lb.height().0 > lb.width().0 * 4.0;
+    if is_h {
+        let on_tb = (lb.center().1.0 - frame.top.0).abs() <= 3.0
+            || (lb.center().1.0 - frame.bottom.0).abs() <= 3.0;
+        on_tb || lb.width().0 >= frame.width().0 * 0.92
+    } else if is_v {
+        (lb.center().0.0 - frame.left.0).abs() <= 3.0
+            || (lb.center().0.0 - frame.right.0).abs() <= 3.0
+    } else {
+        false
+    }
+}
+
+fn count_chars_inside(region: BBox, spans: &[StyledSpan]) -> usize {
+    spans
+        .iter()
+        .filter(|s| s.bbox.intersection_percent(region) > 0.6)
+        .map(|s| s.text.chars().filter(|&c| !is_pdf_whitespace(c)).count())
+        .sum()
+}
+
+fn nearby_caption_lines(target: BBox, spans: &[StyledSpan]) -> Vec<String> {
     let mut candidates: Vec<&StyledSpan> = spans
         .iter()
         .filter(|s| {
@@ -154,7 +392,7 @@ pub(crate) fn has_nearby_figure_caption(target: BBox, spans: &[StyledSpan]) -> b
         })
         .collect();
     if candidates.is_empty() {
-        return false;
+        return Vec::new();
     }
     candidates.sort_by(|a, b| {
         b.baseline
@@ -172,14 +410,13 @@ pub(crate) fn has_nearby_figure_caption(target: BBox, spans: &[StyledSpan]) -> b
             lines.push((span.baseline.0, span.font_size.0, vec![span]));
         }
     }
-    for (_, _, mut row) in lines {
-        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-        let text = join_line_spans(&row);
-        if caption::is_figure_caption_text(text.trim()) {
-            return true;
-        }
-    }
-    false
+    lines
+        .into_iter()
+        .map(|(_, _, mut row)| {
+            row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+            join_line_spans(&row)
+        })
+        .collect()
 }
 
 fn join_line_spans(spans: &[&StyledSpan]) -> String {
@@ -252,7 +489,7 @@ fn has_y_axis_ticks(table: &Table, spans: &[StyledSpan]) -> bool {
     tick_ys.len() >= 3
 }
 
-fn looks_like_tick_token(text: &str) -> bool {
+pub(crate) fn looks_like_tick_token(text: &str) -> bool {
     let mut has_digit = false;
     for ch in text.chars() {
         if is_pdf_whitespace(ch) {
@@ -376,4 +613,36 @@ fn is_light_neutral_gray(color: Rgba) -> bool {
     let min_c = color.r.min(color.g).min(color.b);
     let max_c = color.r.max(color.g).max(color.b);
     min_c >= 224 && max_c.saturating_sub(min_c) <= 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FillGeometry, PaintOrder};
+
+    fn solid_rect(l: f32, b: f32, r: f32, t: f32, rgb: (u8, u8, u8)) -> FilledRect {
+        FilledRect {
+            bbox: BBox::new(l, b, r, t),
+            fill_color: Rgba::new(rgb.0, rgb.1, rgb.2, 255),
+            paint_order: PaintOrder::new(0),
+            is_exact_rect: true,
+            color_uncertain: false,
+            geometry: FillGeometry::ExactRect,
+            is_clipped_non_rect: false,
+        }
+    }
+
+    #[test]
+    fn tiled_table_column_and_header_shading_is_not_treated_as_bar_chart() {
+        let mut rects = Vec::new();
+        for x0 in [50.0, 200.0, 320.0, 400.0] {
+            rects.push(solid_rect(x0, 650.0, x0 + 80.0, 690.0, (165, 177, 165)));
+        }
+        for i in 0..8 {
+            let top = 650.0 - i as f32 * 20.0;
+            rects.push(solid_rect(320.0, top - 20.0, 400.0, top, (142, 156, 141)));
+        }
+        let table_box = BBox::new(50.0, 490.0, 480.0, 690.0);
+        assert!(!has_chart_bar_rects(table_box, &rects));
+    }
 }

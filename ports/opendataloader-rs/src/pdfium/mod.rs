@@ -1,3 +1,4 @@
+mod export;
 mod ffi;
 mod geom;
 mod handles;
@@ -6,7 +7,12 @@ mod objects;
 mod text;
 
 use crate::{
-    model::{ExtractError, PageIndex, PdfPrimitiveSource, RawDocument, RawPage},
+    layout,
+    markdown::{DocumentOutput, MarkdownConfig, render_document},
+    model::{
+        AssetExportConfig, ExtractError, ImageAssetSink, LayoutConfig, PageIndex,
+        PdfPrimitiveSource, RawDocument, RawPage,
+    },
     scan::evaluate_page_stats_with_vectors,
 };
 use geom::PageGeometry;
@@ -83,6 +89,60 @@ impl PdfPrimitiveSource for PdfiumExtractor {
         let document = Document::load(&library, bytes)?;
         extract_document(&document, pages)
     }
+}
+
+pub fn extract_file_with_assets(
+    path: &Path,
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+    asset_config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<DocumentOutput, ExtractError> {
+    let library = LibrarySession::acquire();
+    let document = Document::load_file(&library, path)?;
+    analyze_export_and_render(
+        &document,
+        pages,
+        layout_config,
+        md_config,
+        asset_config,
+        sink,
+    )
+}
+
+pub fn extract_bytes_with_assets(
+    bytes: &[u8],
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+    asset_config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<DocumentOutput, ExtractError> {
+    let library = LibrarySession::acquire();
+    let document = Document::load(&library, bytes)?;
+    analyze_export_and_render(
+        &document,
+        pages,
+        layout_config,
+        md_config,
+        asset_config,
+        sink,
+    )
+}
+
+fn analyze_export_and_render(
+    document: &Document<'_>,
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+    asset_config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<DocumentOutput, ExtractError> {
+    let raw = extract_document(document, pages)?;
+    let mut layout_doc = layout::analyze_document(&raw, layout_config);
+    export::export_document_assets(document, &mut layout_doc, asset_config, sink)?;
+    Ok(render_document(&layout_doc, md_config))
 }
 
 fn extract_document(

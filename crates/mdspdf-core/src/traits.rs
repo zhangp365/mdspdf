@@ -18,6 +18,27 @@ pub struct ExtractedPage {
     pub has_filtered_empty_output: bool,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ExportedImageSummary {
+    pub embedded: usize,
+    pub occurrences: usize,
+    pub vector_figures: usize,
+    pub skipped: Vec<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ExtractedDocument {
+    pub pages: Vec<ExtractedPage>,
+    pub images: ExportedImageSummary,
+}
+
+pub struct ImageExportOptions<'a> {
+    pub output_dir: &'a Path,
+    pub link_prefix: &'a str,
+    pub max_bytes: u64,
+    pub max_files: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct BaselineReport {
     pub engine: &'static str,
@@ -78,6 +99,18 @@ pub trait PdfEngine {
 pub trait TextExtractor {
     fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
     fn extract_memory(&self, input: &[u8], pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
+    fn extract_with_images(
+        &self,
+        input: &Path,
+        pages: &[PageNumber],
+        options: &ImageExportOptions<'_>,
+    ) -> Result<ExtractedDocument>;
+    fn extract_memory_with_images(
+        &self,
+        input: &[u8],
+        pages: &[PageNumber],
+        options: &ImageExportOptions<'_>,
+    ) -> Result<ExtractedDocument>;
     fn baseline_memory(&self, input: &[u8]) -> Result<BaselineReport>;
     fn baseline(&self, input: &Path) -> Result<BaselineReport>;
 }

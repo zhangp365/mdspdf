@@ -24,7 +24,12 @@ pub fn fixture(path: &Path) {
     let cmyk = image(&mut doc, "DeviceCMYK".into(), 8, vec![20; 16 * 16 * 4]);
     let gray = image(&mut doc, "DeviceGray".into(), 8, vec![110; 16 * 16]);
     let alpha = image(&mut doc, "DeviceGray".into(), 8, vec![128; 16 * 16]);
-    let transparent = image(&mut doc, "DeviceRGB".into(), 8, vec![255; 16 * 16 * 3]);
+    let transparent = image(
+        &mut doc,
+        "DeviceRGB".into(),
+        8,
+        [40, 120, 200].repeat(16 * 16),
+    );
     doc.get_object_mut(transparent)
         .unwrap()
         .as_stream_mut()
@@ -82,9 +87,11 @@ pub fn fixture(path: &Path) {
 pub fn readable_fixture(path: &Path) {
     fixture(path);
     let mut doc = Document::load(path).unwrap();
-    let page = *doc.get_pages().get(&1).unwrap();
+    let pages = doc.get_pages();
+    let page1 = *pages.get(&1).unwrap();
+    let page2 = *pages.get(&2).unwrap();
     let resources = doc
-        .get_dictionary_mut(page)
+        .get_dictionary_mut(page1)
         .unwrap()
         .get_mut(b"Resources")
         .unwrap()
@@ -98,5 +105,72 @@ pub fn readable_fixture(path: &Path) {
     for key in [b"Huge".as_slice(), b"JPX", b"Mask", b"Lab"] {
         objects.remove(key);
     }
+    let head = "Introductory paragraph above embedded images on page one. ".repeat(4);
+    let tail = "Concluding paragraph below embedded images on page one. ".repeat(4);
+    let p1_stream = format!(
+        "BT /F1 12 Tf 40 740 Td ({head}) Tj ET \
+         q 48 0 0 48 40 620 cm /RGB Do Q \
+         q 48 0 0 48 110 620 cm /Indexed Do Q \
+         q 48 0 0 48 180 620 cm /CMYK Do Q \
+         q 48 0 0 48 250 620 cm /Alpha Do Q \
+         q 48 0 0 48 320 620 cm /JPEG Do Q \
+         BT /F1 12 Tf 40 520 Td ({tail}) Tj ET"
+    );
+    let c1 = doc.add_object(Stream::new(dictionary! {}, p1_stream.into_bytes()));
+    doc.get_dictionary_mut(page1).unwrap().set("Contents", c1);
+
+    let p2_head = "Second page heading paragraph above reused and nested form images. ".repeat(4);
+    let p2_tail = "Second page closing paragraph below images. ".repeat(4);
+    set_nested_form_colorspace(&mut doc, page2, "DeviceGray");
+    let p2_stream = format!(
+        "BT /F1 12 Tf 40 740 Td ({p2_head}) Tj ET \
+         q 48 0 0 48 40 620 cm /Shared Do Q \
+         q 48 0 0 48 140 620 cm /Form Do Q \
+         BT /F1 12 Tf 40 520 Td ({p2_tail}) Tj ET"
+    );
+    let c2 = doc.add_object(Stream::new(dictionary! {}, p2_stream.into_bytes()));
+    doc.get_dictionary_mut(page2).unwrap().set("Contents", c2);
     doc.save(path).unwrap();
+}
+
+fn set_nested_form_colorspace(doc: &mut Document, page: lopdf::ObjectId, color_space: &str) {
+    let form_id = doc
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"XObject")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Form")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let nested_id = doc
+        .get_object(form_id)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .dict
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"XObject")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Nested")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    doc.get_object_mut(nested_id)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict
+        .set("ColorSpace", color_space);
 }

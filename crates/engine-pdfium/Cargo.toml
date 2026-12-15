@@ -8,3 +8,5 @@ license.workspace = true
 anyhow.workspace = true
 mdspdf-core = { path = "../mdspdf-core" }
 opendataloader-rs = { path = "../../ports/opendataloader-rs" }
+png = "0.18"
+serde_json.workspace = true

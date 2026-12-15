@@ -1,0 +1,777 @@
+use super::{
+    ffi,
+    geom::PageGeometry,
+    handles::{Bitmap, Document, Page},
+    objects::{PageImageHandle, collect_page_image_handles, fnv1a_bytes, fnv1a_u32},
+};
+use crate::model::{
+    AssetExportConfig, BBox, ExportImagePayload, ExportedPixelFormat, ExtractError, ImageAssetSink,
+    ImageBox, ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode, PageIndex,
+};
+use std::{
+    ffi::{c_int, c_ulong, c_void},
+    ptr::NonNull,
+};
+
+const FIGURE_PADDING_PT: f32 = 4.0;
+const MAX_RAW_JPEG_BYTES: usize = 64 * 1024 * 1024;
+
+pub(super) fn export_document_assets(
+    document: &Document<'_>,
+    layout_doc: &mut LayoutDocument,
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    for page in &mut layout_doc.pages {
+        if page.stats.needs_ocr || !page_has_exportable_assets(&page.nodes) {
+            continue;
+        }
+        let raw_index = i32::try_from(page.index.zero_based())
+            .map_err(|_| ExtractError::Operation("page index overflow"))?;
+        let pdf_page = Page::load(document, raw_index)?;
+        let geometry = PageGeometry::read(&pdf_page);
+        let handles = if page_has_raster_images(&page.nodes) {
+            collect_page_image_handles(&pdf_page, &geometry)
+        } else {
+            Vec::new()
+        };
+        export_nodes(
+            document,
+            &pdf_page,
+            page.index,
+            &geometry,
+            &handles,
+            &mut page.nodes,
+            config,
+            sink,
+        )?;
+    }
+    Ok(())
+}
+
+fn page_has_exportable_assets(nodes: &[LayoutNode]) -> bool {
+    nodes.iter().any(node_has_exportable_assets)
+}
+
+fn node_has_exportable_assets(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::Image(_) => true,
+        LayoutNode::LineArt(art) => art.is_figure,
+        LayoutNode::List(list) => list
+            .items
+            .iter()
+            .any(|item| page_has_exportable_assets(&item.contents)),
+        LayoutNode::Table(table) => table
+            .cells
+            .iter()
+            .any(|cell| page_has_exportable_assets(&cell.contents)),
+        LayoutNode::HeaderFooter(hf) => page_has_exportable_assets(&hf.contents),
+        _ => false,
+    }
+}
+
+fn page_has_raster_images(nodes: &[LayoutNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        LayoutNode::Image(_) => true,
+        LayoutNode::List(list) => list
+            .items
+            .iter()
+            .any(|item| page_has_raster_images(&item.contents)),
+        LayoutNode::Table(table) => table
+            .cells
+            .iter()
+            .any(|cell| page_has_raster_images(&cell.contents)),
+        LayoutNode::HeaderFooter(hf) => page_has_raster_images(&hf.contents),
+        _ => false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_nodes(
+    document: &Document<'_>,
+    pdf_page: &Page<'_>,
+    page_index: PageIndex,
+    geometry: &PageGeometry,
+    handles: &[PageImageHandle],
+    nodes: &mut [LayoutNode],
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    for node in nodes {
+        match node {
+            LayoutNode::Image(img) => {
+                export_image_node(
+                    document, pdf_page, page_index, geometry, handles, img, config, sink,
+                )?;
+            }
+            LayoutNode::LineArt(art) if art.is_figure => {
+                export_figure_node(pdf_page, page_index, geometry, art, config, sink)?;
+            }
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    export_nodes(
+                        document,
+                        pdf_page,
+                        page_index,
+                        geometry,
+                        handles,
+                        &mut item.contents,
+                        config,
+                        sink,
+                    )?;
+                }
+            }
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    export_nodes(
+                        document,
+                        pdf_page,
+                        page_index,
+                        geometry,
+                        handles,
+                        &mut cell.contents,
+                        config,
+                        sink,
+                    )?;
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => {
+                export_nodes(
+                    document,
+                    pdf_page,
+                    page_index,
+                    geometry,
+                    handles,
+                    &mut hf.contents,
+                    config,
+                    sink,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_image_node(
+    document: &Document<'_>,
+    pdf_page: &Page<'_>,
+    page_index: PageIndex,
+    geometry: &PageGeometry,
+    handles: &[PageImageHandle],
+    node: &mut ImageNode,
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    let img = node.image;
+    if img.pixel_width < config.min_image_pixels
+        || img.pixel_height < config.min_image_pixels
+        || img.bbox.width().0 < config.min_image_pt
+        || img.bbox.height().0 < config.min_image_pt
+    {
+        sink.record_skipped(page_index, "decorative_image");
+        return Ok(());
+    }
+    if u64::from(img.pixel_width) * u64::from(img.pixel_height) > config.max_image_pixels {
+        sink.record_skipped(page_index, "pixel_limit");
+        return Ok(());
+    }
+    let Some(handle) = img
+        .object_slot
+        .and_then(|s| handles.get(s.value() as usize))
+    else {
+        return Ok(());
+    };
+    let upright_unclipped = is_upright_unclipped(geometry, handle, img.has_transparency);
+    let colorspace = read_image_colorspace(pdf_page, handle.obj);
+    if let Some(file_name) =
+        try_export_raw_jpeg(sink, page_index, handle, img, colorspace, upright_unclipped)?
+    {
+        node.asset_file = Some(file_name);
+        return Ok(());
+    }
+    let Some((width, height, format, pixels)) = extract_image_pixels(
+        document,
+        pdf_page,
+        geometry,
+        handle,
+        img,
+        colorspace,
+        upright_unclipped,
+        config,
+    )?
+    else {
+        sink.record_skipped(page_index, "bitmap_decode_failed");
+        return Ok(());
+    };
+    if is_visually_blank_image(format, &pixels) {
+        sink.record_skipped(page_index, "blank_image");
+        return Ok(());
+    }
+    node.asset_file = Some(write_exported_image(
+        sink, page_index, width, height, format, &pixels, false,
+    )?);
+    Ok(())
+}
+
+fn try_export_raw_jpeg(
+    sink: &mut dyn ImageAssetSink,
+    page_index: PageIndex,
+    handle: &PageImageHandle,
+    img: ImageBox,
+    colorspace: Option<c_int>,
+    upright_unclipped: bool,
+) -> Result<Option<String>, ExtractError> {
+    if !upright_unclipped
+        || is_oversampled_small_icon(img)
+        || !matches!(
+            colorspace,
+            Some(ffi::FPDF_COLORSPACE_DEVICEGRAY | ffi::FPDF_COLORSPACE_DEVICERGB)
+        )
+        || !has_single_dct_filter(handle.obj)
+    {
+        return Ok(None);
+    }
+    let Some(jpeg) = read_raw_jpeg(handle.obj) else {
+        return Ok(None);
+    };
+    if !is_browser_safe_jpeg(&jpeg) {
+        return Ok(None);
+    }
+    write_exported_image(
+        sink,
+        page_index,
+        img.pixel_width,
+        img.pixel_height,
+        ExportedPixelFormat::Jpeg,
+        &jpeg,
+        false,
+    )
+    .map(Some)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_image_pixels(
+    document: &Document<'_>,
+    pdf_page: &Page<'_>,
+    geometry: &PageGeometry,
+    handle: &PageImageHandle,
+    img: ImageBox,
+    colorspace: Option<c_int>,
+    upright_unclipped: bool,
+    config: &AssetExportConfig,
+) -> Result<Option<(u32, u32, ExportedPixelFormat, Vec<u8>)>, ExtractError> {
+    let rendered = acquire_rendered_bitmap(document, pdf_page, handle.obj)
+        .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false));
+    if handle.in_form {
+        let needs_crop = match &rendered {
+            None => true,
+            Some((w, h, fmt, px)) => *w < 4 || *h < 4 || is_visually_blank_image(*fmt, px),
+        };
+        if needs_crop {
+            return render_page_crop(
+                pdf_page,
+                geometry,
+                img.bbox,
+                config,
+                config.max_image_pixels,
+            );
+        }
+    }
+    let Some((rw, rh, rfmt, rpx)) = rendered else {
+        return Ok(acquire_native_bitmap(handle.obj)
+            .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false)));
+    };
+    let can_upgrade_native = upright_unclipped
+        && !is_oversampled_small_icon(img)
+        && rfmt != ExportedPixelFormat::Rgba8
+        && matches!(
+            colorspace,
+            Some(
+                ffi::FPDF_COLORSPACE_DEVICEGRAY
+                    | ffi::FPDF_COLORSPACE_DEVICERGB
+                    | ffi::FPDF_COLORSPACE_DEVICECMYK
+            )
+        )
+        && u64::from(img.pixel_width) * u64::from(img.pixel_height) > u64::from(rw) * u64::from(rh);
+    if can_upgrade_native
+        && let Some(native) = acquire_native_bitmap(handle.obj)
+            .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false))
+        && native.0 >= rw
+        && native.1 >= rh
+        && !is_visually_blank_image(native.2, &native.3)
+    {
+        return Ok(Some(native));
+    }
+    Ok(Some((rw, rh, rfmt, rpx)))
+}
+
+fn is_oversampled_small_icon(img: ImageBox) -> bool {
+    let w_pt = img.bbox.width().0;
+    let h_pt = img.bbox.height().0;
+    w_pt < 80.0
+        && h_pt < 80.0
+        && ((img.pixel_width as f32) > w_pt * 2.2 || (img.pixel_height as f32) > h_pt * 2.2)
+}
+
+fn export_figure_node(
+    pdf_page: &Page<'_>,
+    page_index: PageIndex,
+    geometry: &PageGeometry,
+    node: &mut LineArtNode,
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    let crop = padded_crop_box(node.bbox, geometry.effective_box());
+    if crop.width().0 < 20.0 || crop.height().0 < 20.0 {
+        return Ok(());
+    }
+    let Some((width, height, format, pixels)) =
+        render_page_crop(pdf_page, geometry, crop, config, config.max_figure_pixels)?
+    else {
+        return Ok(());
+    };
+    node.asset_file = Some(write_exported_image(
+        sink, page_index, width, height, format, &pixels, true,
+    )?);
+    Ok(())
+}
+
+fn render_page_crop(
+    pdf_page: &Page<'_>,
+    geometry: &PageGeometry,
+    crop: BBox,
+    config: &AssetExportConfig,
+    max_pixels: u64,
+) -> Result<Option<(u32, u32, ExportedPixelFormat, Vec<u8>)>, ExtractError> {
+    let w_pt = crop.width().0;
+    let h_pt = crop.height().0;
+    if w_pt <= 0.0 || h_pt <= 0.0 {
+        return Ok(None);
+    }
+    let (px_w, px_h, scale) = compute_render_dimensions(w_pt, h_pt, config, max_pixels);
+    if px_w == 0 || px_h == 0 {
+        return Ok(None);
+    }
+    let bitmap = Bitmap::with_size(px_w as c_int, px_h as c_int)?;
+    let raw = bitmap.handle.as_ptr();
+    if unsafe { ffi::FPDFBitmap_FillRect(raw, 0, 0, px_w as c_int, px_h as c_int, 0xffff_ffff) }
+        == 0
+    {
+        return Err(ExtractError::Operation("FPDFBitmap_FillRect"));
+    }
+    let page_box = geometry.effective_box();
+    let fs_matrix = ffi::FsMatrix {
+        a: scale,
+        b: 0.0,
+        c: 0.0,
+        d: scale,
+        e: -scale * (crop.left.0 - page_box.left.0),
+        f: -scale * (page_box.top.0 - crop.top.0),
+    };
+    let clip = ffi::FsRectF {
+        left: 0.0,
+        top: 0.0,
+        right: px_w as f32,
+        bottom: px_h as f32,
+    };
+    unsafe {
+        ffi::FPDF_RenderPageBitmapWithMatrix(
+            raw,
+            pdf_page.handle.as_ptr(),
+            &fs_matrix,
+            &clip,
+            ffi::FPDF_ANNOT,
+        );
+    }
+    Ok(decode_bitmap_pixels(&bitmap, max_pixels, true))
+}
+
+fn write_exported_image(
+    sink: &mut dyn ImageAssetSink,
+    page: PageIndex,
+    width: u32,
+    height: u32,
+    format: ExportedPixelFormat,
+    data: &[u8],
+    is_vector_figure: bool,
+) -> Result<String, ExtractError> {
+    let fingerprint = payload_fingerprint(format, width, height, data);
+    let written = sink.write_image(ExportImagePayload {
+        page,
+        width,
+        height,
+        format,
+        data,
+        fingerprint,
+        is_vector_figure,
+    })?;
+    Ok(written.file_name)
+}
+
+fn padded_crop_box(bbox: BBox, page_box: BBox) -> BBox {
+    let expanded = BBox::new(
+        bbox.left.0 - FIGURE_PADDING_PT,
+        bbox.bottom.0 - FIGURE_PADDING_PT,
+        bbox.right.0 + FIGURE_PADDING_PT,
+        bbox.top.0 + FIGURE_PADDING_PT,
+    );
+    if page_box.is_empty() {
+        expanded
+    } else {
+        expanded.intersect(page_box).unwrap_or(expanded)
+    }
+}
+
+fn compute_render_dimensions(
+    w_pt: f32,
+    h_pt: f32,
+    config: &AssetExportConfig,
+    max_pixels: u64,
+) -> (u32, u32, f32) {
+    let mut scale = (config.figure_dpi.value().max(72.0)) / 72.0;
+    let raw_pixels = f64::from(w_pt) * f64::from(h_pt) * f64::from(scale) * f64::from(scale);
+    let limit = max_pixels.max(1) as f64;
+    if raw_pixels > limit {
+        scale *= (limit / raw_pixels).sqrt() as f32;
+    }
+    let px_w = (w_pt * scale).round().clamp(1.0, 16384.0) as u32;
+    let px_h = (h_pt * scale).round().clamp(1.0, 16384.0) as u32;
+    (px_w, px_h, scale)
+}
+
+fn is_upright_unclipped(
+    geometry: &PageGeometry,
+    handle: &PageImageHandle,
+    has_transparency: bool,
+) -> bool {
+    !has_transparency
+        && !handle.is_clipped
+        && geometry.rotation_steps == 0
+        && handle.ctm.a > 0.0
+        && handle.ctm.d > 0.0
+        && handle.ctm.b.abs() < 1e-3
+        && handle.ctm.c.abs() < 1e-3
+}
+
+fn read_image_colorspace(pdf_page: &Page<'_>, obj: *mut c_void) -> Option<c_int> {
+    let mut meta = ffi::FpdfImageObjMetadata::default();
+    if unsafe { ffi::FPDFImageObj_GetImageMetadata(obj, pdf_page.handle.as_ptr(), &mut meta) } == 0
+    {
+        return None;
+    }
+    Some(meta.colorspace)
+}
+
+fn has_single_dct_filter(obj: *mut c_void) -> bool {
+    let count = unsafe { ffi::FPDFImageObj_GetImageFilterCount(obj) };
+    if count != 1 {
+        return false;
+    }
+    let len = unsafe { ffi::FPDFImageObj_GetImageFilter(obj, 0, std::ptr::null_mut(), 0) };
+    let Ok(size) = usize::try_from(len) else {
+        return false;
+    };
+    if size == 0 || size > 64 {
+        return false;
+    }
+    let mut buf = vec![0_u8; size];
+    let written = unsafe { ffi::FPDFImageObj_GetImageFilter(obj, 0, buf.as_mut_ptr().cast(), len) };
+    if written == 0 {
+        return false;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    &buf[..end] == b"DCTDecode"
+}
+
+fn is_browser_safe_jpeg(data: &[u8]) -> bool {
+    if data.len() < 4 || data[0] != 0xff || data[1] != 0xd8 {
+        return false;
+    }
+    let mut i = 2;
+    let mut sof_components: Option<u8> = None;
+    let mut adobe_transform: Option<u8> = None;
+    while i + 1 < data.len() {
+        while i < data.len() && data[i] == 0xff {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xd9 || marker == 0xda {
+            break;
+        }
+        if (0xd0..=0xd8).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 2 > data.len() {
+            return false;
+        }
+        let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > data.len() {
+            return false;
+        }
+        let payload = &data[i + 2..i + seg_len];
+        match marker {
+            0xc0 | 0xc1 | 0xc2 if payload.len() >= 6 => sof_components = Some(payload[5]),
+            0xee if payload.len() >= 12 && payload.starts_with(b"Adobe") => {
+                adobe_transform = Some(payload[11]);
+            }
+            _ => {}
+        }
+        i += seg_len;
+    }
+    let Some(comps) = sof_components else {
+        return false;
+    };
+    if !matches!(comps, 1 | 3) {
+        return false;
+    }
+    match adobe_transform {
+        None | Some(1) => true,
+        Some(0) => comps == 1,
+        _ => false,
+    }
+}
+
+fn is_visually_blank_image(format: ExportedPixelFormat, pixels: &[u8]) -> bool {
+    const VISIBLE_ALPHA_MIN: u8 = 16;
+    const WHITE_CHANNEL_MIN: u8 = 248;
+    const MIN_VISIBLE_PIXELS: usize = 4;
+    match format {
+        ExportedPixelFormat::Rgba8 => {
+            let total = pixels.len() / 4;
+            if total == 0 {
+                return true;
+            }
+            let mut visible_alpha = 0usize;
+            let mut min_alpha = u8::MAX;
+            let mut non_white = 0usize;
+            for px in pixels.chunks_exact(4) {
+                let a = px[3];
+                min_alpha = min_alpha.min(a);
+                if a >= VISIBLE_ALPHA_MIN {
+                    visible_alpha += 1;
+                }
+                if px[0] < WHITE_CHANNEL_MIN
+                    || px[1] < WHITE_CHANNEL_MIN
+                    || px[2] < WHITE_CHANNEL_MIN
+                {
+                    non_white += 1;
+                }
+            }
+            if visible_alpha < MIN_VISIBLE_PIXELS && visible_alpha * 1000 < total {
+                return true;
+            }
+            min_alpha >= WHITE_CHANNEL_MIN
+                && non_white < MIN_VISIBLE_PIXELS
+                && non_white * 2000 < total
+        }
+        ExportedPixelFormat::Rgb8 => {
+            let total = pixels.len() / 3;
+            if total == 0 {
+                return true;
+            }
+            let non_white = pixels
+                .chunks_exact(3)
+                .filter(|px| {
+                    px[0] < WHITE_CHANNEL_MIN
+                        || px[1] < WHITE_CHANNEL_MIN
+                        || px[2] < WHITE_CHANNEL_MIN
+                })
+                .count();
+            non_white < MIN_VISIBLE_PIXELS && non_white * 2000 < total
+        }
+        ExportedPixelFormat::Jpeg => false,
+    }
+}
+
+fn read_raw_jpeg(obj: *mut c_void) -> Option<Vec<u8>> {
+    let raw_len = unsafe { ffi::FPDFImageObj_GetImageDataRaw(obj, std::ptr::null_mut(), 0) };
+    let len = usize::try_from(raw_len).ok()?;
+    if len < 4 || len > MAX_RAW_JPEG_BYTES {
+        return None;
+    }
+    let mut buf = vec![0_u8; len];
+    let written = unsafe {
+        ffi::FPDFImageObj_GetImageDataRaw(obj, buf.as_mut_ptr().cast(), raw_len as c_ulong)
+    };
+    let written = usize::try_from(written).ok()?;
+    if written < 4 {
+        return None;
+    }
+    buf.truncate(written);
+    (buf[0] == 0xff && buf[1] == 0xd8).then_some(buf)
+}
+
+fn acquire_rendered_bitmap(
+    document: &Document<'_>,
+    pdf_page: &Page<'_>,
+    obj: *mut c_void,
+) -> Option<Bitmap> {
+    let rendered = unsafe {
+        ffi::FPDFImageObj_GetRenderedBitmap(document.handle.as_ptr(), pdf_page.handle.as_ptr(), obj)
+    };
+    NonNull::new(rendered).map(|handle| Bitmap { handle })
+}
+
+fn acquire_native_bitmap(obj: *mut c_void) -> Option<Bitmap> {
+    let native = unsafe { ffi::FPDFImageObj_GetBitmap(obj) };
+    NonNull::new(native).map(|handle| Bitmap { handle })
+}
+
+fn decode_bitmap_pixels(
+    bitmap: &Bitmap,
+    max_pixels: u64,
+    force_rgb: bool,
+) -> Option<(u32, u32, ExportedPixelFormat, Vec<u8>)> {
+    let raw = bitmap.handle.as_ptr();
+    let (w, h, stride, format, buffer) = unsafe {
+        (
+            ffi::FPDFBitmap_GetWidth(raw),
+            ffi::FPDFBitmap_GetHeight(raw),
+            ffi::FPDFBitmap_GetStride(raw),
+            ffi::FPDFBitmap_GetFormat(raw),
+            ffi::FPDFBitmap_GetBuffer(raw),
+        )
+    };
+    if w <= 0 || h <= 0 || stride <= 0 || buffer.is_null() {
+        return None;
+    }
+    let (width, height) = (w as u32, h as u32);
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return None;
+    }
+    let channels: usize = match format {
+        ffi::FPDF_BITMAP_GRAY => 1,
+        ffi::FPDF_BITMAP_BGR => 3,
+        ffi::FPDF_BITMAP_BGRX | ffi::FPDF_BITMAP_BGRA => 4,
+        _ => return None,
+    };
+    let stride = stride as usize;
+    if stride < width as usize * channels {
+        return None;
+    }
+    let total_len = stride.checked_mul(height as usize)?;
+    let src = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), total_len) };
+    let keep_alpha = !force_rgb
+        && format == ffi::FPDF_BITMAP_BGRA
+        && has_non_opaque_alpha(src, width as usize, height as usize, stride);
+    let out_fmt = if keep_alpha {
+        ExportedPixelFormat::Rgba8
+    } else {
+        ExportedPixelFormat::Rgb8
+    };
+    let out_channels = if keep_alpha { 4 } else { 3 };
+    let mut dst = Vec::with_capacity(width as usize * height as usize * out_channels);
+    for y in 0..height as usize {
+        let row = &src[y * stride..y * stride + width as usize * channels];
+        match format {
+            ffi::FPDF_BITMAP_GRAY => {
+                for &g in row {
+                    dst.extend_from_slice(&[g, g, g]);
+                }
+            }
+            ffi::FPDF_BITMAP_BGR => {
+                for px in row.chunks_exact(3) {
+                    dst.extend_from_slice(&[px[2], px[1], px[0]]);
+                }
+            }
+            ffi::FPDF_BITMAP_BGRX | ffi::FPDF_BITMAP_BGRA => {
+                for px in row.chunks_exact(4) {
+                    dst.extend_from_slice(&[px[2], px[1], px[0]]);
+                    if keep_alpha {
+                        dst.push(px[3]);
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((width, height, out_fmt, dst))
+}
+
+fn has_non_opaque_alpha(src: &[u8], width: usize, height: usize, stride: usize) -> bool {
+    for y in 0..height {
+        let row = &src[y * stride..y * stride + width * 4];
+        if row.chunks_exact(4).any(|px| px[3] < 255) {
+            return true;
+        }
+    }
+    false
+}
+
+fn payload_fingerprint(
+    format: ExportedPixelFormat,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> ImageFingerprint {
+    let tag = match format {
+        ExportedPixelFormat::Jpeg => 1,
+        ExportedPixelFormat::Rgb8 => 2,
+        ExportedPixelFormat::Rgba8 => 3,
+    };
+    let mut hash = fnv1a_bytes(data);
+    hash = fnv1a_u32(hash, tag);
+    hash = fnv1a_u32(hash, width);
+    hash = fnv1a_u32(hash, height);
+    ImageFingerprint::new(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_jpeg(components: u8, adobe_transform: Option<u8>) -> Vec<u8> {
+        let mut out = vec![0xff, 0xd8];
+        if let Some(transform) = adobe_transform {
+            out.extend_from_slice(&[0xff, 0xee, 0x00, 0x0e]);
+            out.extend_from_slice(b"Adobe");
+            out.extend_from_slice(&[0, 100, 0, 0, 0, 0, transform]);
+        }
+        out.extend_from_slice(&[0xff, 0xc0, 0x00, 0x0b, 8, 0, 16, 0, 16, components]);
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&[0xff, 0xda, 0x00, 0x02, 0xff, 0xd9]);
+        out
+    }
+
+    #[test]
+    fn browser_safe_jpeg_rejects_cmyk_and_ycck() {
+        assert!(is_browser_safe_jpeg(&fake_jpeg(3, None)));
+        assert!(is_browser_safe_jpeg(&fake_jpeg(3, Some(1))));
+        assert!(is_browser_safe_jpeg(&fake_jpeg(1, None)));
+        assert!(!is_browser_safe_jpeg(&fake_jpeg(4, None)));
+        assert!(!is_browser_safe_jpeg(&fake_jpeg(4, Some(2))));
+        assert!(!is_browser_safe_jpeg(&fake_jpeg(3, Some(0))));
+    }
+
+    #[test]
+    fn visually_blank_image_filters_transparent_and_white_strips() {
+        let ghost_strip = vec![255, 255, 255, 8].repeat(100);
+        assert!(is_visually_blank_image(
+            ExportedPixelFormat::Rgba8,
+            &ghost_strip
+        ));
+
+        let solid_white = vec![255, 255, 255].repeat(100);
+        assert!(is_visually_blank_image(
+            ExportedPixelFormat::Rgb8,
+            &solid_white
+        ));
+
+        let mut white_logo_on_transparent = vec![255, 255, 255, 0].repeat(90);
+        white_logo_on_transparent.extend_from_slice(&vec![255, 255, 255, 255].repeat(10));
+        assert!(!is_visually_blank_image(
+            ExportedPixelFormat::Rgba8,
+            &white_logo_on_transparent
+        ));
+
+        let mut chart = vec![255, 255, 255].repeat(90);
+        chart.extend_from_slice(&vec![30, 80, 140].repeat(10));
+        assert!(!is_visually_blank_image(ExportedPixelFormat::Rgb8, &chart));
+    }
+}

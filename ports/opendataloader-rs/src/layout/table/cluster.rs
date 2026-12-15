@@ -221,7 +221,12 @@ pub fn detect_horizontal_rule_tables_with_rects(
     if split_spans.is_empty() {
         return Vec::new();
     }
-    let groups = group_aligned_full_rules(&rules);
+    let mut groups = group_aligned_full_rules(&rules);
+    groups.sort_by(|a, b| {
+        let wa = a.iter().map(HorizontalRule::width).fold(0.0_f32, f32::max);
+        let wb = b.iter().map(HorizontalRule::width).fold(0.0_f32, f32::max);
+        wb.total_cmp(&wa)
+    });
     let mut detected = Vec::new();
     let page_width = page_box.width().0.max(595.0);
 
@@ -234,6 +239,7 @@ pub fn detect_horizontal_rule_tables_with_rects(
                 page_width,
                 &seg,
                 &sub_rules,
+                &rules,
                 &split_spans,
                 rects,
             ) && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
@@ -1263,11 +1269,13 @@ struct SegmentInitialBands {
     effective_segment: Vec<HorizontalRule>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_ruled_table_from_segment(
     page: PageIndex,
     page_width: f32,
     segment: &[HorizontalRule],
     sub_rules: &[HorizontalRule],
+    all_rules: &[HorizontalRule],
     spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> Option<DetectedClusterTable> {
@@ -1276,7 +1284,7 @@ fn build_ruled_table_from_segment(
         table_bounds,
         mut header_divider_y,
         effective_segment,
-    } = collect_segment_initial_bands(segment, spans)?;
+    } = collect_segment_initial_bands(segment, all_rules, spans, rects)?;
     let mut raw_header_rows = count_header_bands(&bands, header_divider_y);
     if raw_header_rows >= 2
         && raw_header_rows + 1 == bands.len()
@@ -1357,7 +1365,9 @@ fn extract_ruled_columns(
 
 fn collect_segment_initial_bands(
     segment: &[HorizontalRule],
+    all_rules: &[HorizontalRule],
     spans: &[StyledSpan],
+    rects: &[FilledRect],
 ) -> Option<SegmentInitialBands> {
     let top_rule = segment.first()?;
     let bot_rule = segment.last()?;
@@ -1377,7 +1387,22 @@ fn collect_segment_initial_bands(
     let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
     let mut effective_segment = segment.to_vec();
 
-    if segment.len() >= 2
+    if let Some(hdr) =
+        find_shaded_header_above_rule(rects, all_rules, spans, left, right, top_rule.y)
+    {
+        let extended =
+            collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, hdr.top.0 + 1.0);
+        let ext_bands = build_row_bands(&extended);
+        if ext_bands.len() > bands.len() {
+            bands = ext_bands;
+            top_y = hdr.top.0;
+            header_divider_y = Some(hdr.bottom.0);
+            if hdr.bottom.0 > top_rule.y + 2.0 {
+                effective_segment.insert(0, synthetic_hrule(hdr.bottom.0, left, right));
+            }
+            effective_segment.insert(0, synthetic_hrule(top_y, left, right));
+        }
+    } else if segment.len() >= 2
         && !first_band_looks_like_header(&bands)
         && let Some(above) =
             find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
@@ -1385,16 +1410,7 @@ fn collect_segment_initial_bands(
         header_divider_y = Some(top_rule.y);
         top_y = above.top_y + 2.0;
         bands.insert(0, above);
-        effective_segment.insert(
-            0,
-            HorizontalRule {
-                y: top_y,
-                left,
-                right,
-                is_double: false,
-                line_indices: Vec::new(),
-            },
-        );
+        effective_segment.insert(0, synthetic_hrule(top_y, left, right));
     }
 
     if segment.len() >= 2
@@ -1403,13 +1419,7 @@ fn collect_segment_initial_bands(
     {
         bot_y = below.bottom_y - 2.0;
         bands.push(below);
-        effective_segment.push(HorizontalRule {
-            y: bot_y,
-            left,
-            right,
-            is_double: false,
-            line_indices: Vec::new(),
-        });
+        effective_segment.push(synthetic_hrule(bot_y, left, right));
     }
 
     (bands.len() >= 2).then_some(SegmentInitialBands {
@@ -1418,6 +1428,97 @@ fn collect_segment_initial_bands(
         header_divider_y,
         effective_segment,
     })
+}
+
+fn synthetic_hrule(y: f32, left: f32, right: f32) -> HorizontalRule {
+    HorizontalRule {
+        y,
+        left,
+        right,
+        is_double: false,
+        line_indices: Vec::new(),
+    }
+}
+
+fn find_shaded_header_above_rule(
+    rects: &[FilledRect],
+    all_rules: &[HorizontalRule],
+    spans: &[StyledSpan],
+    left: f32,
+    right: f32,
+    top_rule_y: f32,
+) -> Option<BBox> {
+    if rects.is_empty() {
+        return None;
+    }
+    let width = (right - left).max(1.0);
+    let coalesced = chart_guard::coalesce_adjacent_same_color_rects(rects);
+    let mut best: Option<BBox> = None;
+    for rect in &coalesced {
+        if rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || (rect.fill_color.r >= 248 && rect.fill_color.g >= 248 && rect.fill_color.b >= 248)
+        {
+            continue;
+        }
+        let h = rect.bbox.height().0;
+        if !(14.0..=145.0).contains(&h)
+            || rect.bbox.bottom.0 < top_rule_y - 3.0
+            || rect.bbox.bottom.0 - top_rule_y > 380.0
+            || (rect.bbox.left.0 - left).abs() > 18.0
+            || (rect.bbox.right.0 - right).abs() > 18.0
+            || (rect.bbox.right.0.min(right) - rect.bbox.left.0.max(left)) < width * 0.85
+        {
+            continue;
+        }
+        let blocked_by_rule = all_rules.iter().any(|r| {
+            r.y > top_rule_y + 2.0
+                && r.y < rect.bbox.bottom.0 - 2.0
+                && r.width() >= width * 0.80
+                && (r.left - left).abs() <= 18.0
+                && (r.right - right).abs() <= 18.0
+        });
+        if blocked_by_rule {
+            continue;
+        }
+        if best.is_none_or(|b| rect.bbox.bottom.0 < b.bottom.0) {
+            best = Some(rect.bbox);
+        }
+    }
+    let hdr = best?;
+    let hdr_spans = collect_spans_in_y_range(
+        spans,
+        left - 4.0,
+        right + 4.0,
+        hdr.bottom.0,
+        hdr.top.0 + 1.0,
+    );
+    let hdr_bands = build_row_bands(&hdr_spans);
+    if hdr_bands.is_empty()
+        || hdr_bands.iter().any(|b| {
+            band_has_hard_prose_line(b, width) || caption::is_caption_or_note_text(b.text().trim())
+        })
+    {
+        return None;
+    }
+    let gap_spans = collect_spans_in_y_range(
+        spans,
+        left - 4.0,
+        right + 4.0,
+        top_rule_y + 1.0,
+        hdr.bottom.0,
+    );
+    if !gap_spans.is_empty() {
+        let gap_bands = build_row_bands(&gap_spans);
+        let upper = synthetic_hrule(hdr.bottom.0, left, right);
+        let lower = synthetic_hrule(top_rule_y, left, right);
+        if looks_like_inter_table_prose(&gap_bands, &upper, &lower, width)
+            || has_excessive_vertical_gap(&gap_bands, MAX_BODY_ROW_GAP_RATIO, MAX_BODY_ROW_GAP_PT)
+        {
+            return None;
+        }
+    }
+    Some(hdr)
 }
 
 fn first_band_looks_like_header(bands: &[RowBand]) -> bool {
