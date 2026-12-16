@@ -19,6 +19,7 @@ pub fn make_styled_span(
         text: text.to_string(),
         bbox,
         loose_bbox: LooseBBox::new(bbox),
+        origin_x: Pt(left),
         baseline: Pt(baseline),
         font_name: "Helvetica".to_string(),
         font_size: FontSize::new(font_size),

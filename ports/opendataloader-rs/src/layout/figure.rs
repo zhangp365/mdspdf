@@ -2103,6 +2103,7 @@ mod tests {
             text: text.to_string(),
             bbox,
             loose_bbox: LooseBBox::new(bbox),
+            origin_x: Pt(left),
             baseline: Pt(bottom + 2.0),
             font_name: "Arial-BoldMT".to_string(),
             font_size: FontSize(size),

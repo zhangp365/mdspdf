@@ -3,6 +3,7 @@ mod bordered_refine;
 pub(crate) mod chart_guard;
 pub mod cluster;
 pub mod grid;
+mod rotated;
 pub mod split;
 
 use crate::layout::{figure, filter::FilteredPage};
@@ -342,6 +343,25 @@ pub fn extract_page_tables(
 }
 
 pub fn extract_page_tables_with_hints(
+    filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    config: &LayoutConfig,
+) -> (Vec<LayoutNode>, TableExtractionHints) {
+    let (mut rotated_nodes, mut rotated_hints) =
+        rotated::extract_local_rotated_tables(filtered, used_lines, config);
+    let (upright_nodes, upright_hints) =
+        extract_upright_page_tables_with_hints(filtered, used_lines, config);
+    rotated_nodes.extend(upright_nodes);
+    rotated_hints
+        .rejected_chart_boxes
+        .extend(upright_hints.rejected_chart_boxes);
+    rotated_hints
+        .one_cell_frames
+        .extend(upright_hints.one_cell_frames);
+    (rotated_nodes, rotated_hints)
+}
+
+pub(super) fn extract_upright_page_tables_with_hints(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     config: &LayoutConfig,

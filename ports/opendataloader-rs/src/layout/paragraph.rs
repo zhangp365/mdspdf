@@ -693,6 +693,7 @@ mod tests {
             text: text.to_string(),
             bbox,
             loose_bbox: LooseBBox::new(bbox),
+            origin_x: Pt(60.0),
             baseline: Pt(y + 2.0),
             font_name: "Arial".to_string(),
             font_size: FontSize(11.0),

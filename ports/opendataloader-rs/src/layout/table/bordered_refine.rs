@@ -143,15 +143,18 @@ fn detect_column_sub_gutters(
     col: usize,
     buckets: &[Vec<TableInputItem>],
 ) -> Vec<f32> {
-    let lines = collect_column_lines(table, col, buckets);
-    if lines.len() < 2 {
+    let all_lines = collect_column_lines(table, col, buckets);
+    if all_lines.len() < 2 {
         return Vec::new();
     }
-    let median_fs = median_line_font_size(&lines);
-    let scale = small_text_scale(median_fs);
     let col_left = table.x_coords[col];
     let col_right = table.x_coords[col + 1];
-    let projection = build_non_bridging_projection(&lines, median_fs);
+    let col_width = (col_right - col_left).max(1.0);
+    let filtered_lines = exclude_continuous_prose_banners(&all_lines, col_width);
+    let lines = filtered_lines.as_deref().unwrap_or(&all_lines);
+    let median_fs = median_line_font_size(lines);
+    let scale = small_text_scale(median_fs);
+    let projection = build_non_bridging_projection(lines, median_fs);
     if projection.len() < 2 {
         return Vec::new();
     }
@@ -163,16 +166,109 @@ fn detect_column_sub_gutters(
         if mid <= col_left + 2.0 || mid >= col_right - 2.0 {
             continue;
         }
-        if is_valid_subcol_gutter(&lines, gap_l, gap_r, median_fs, scale)
-            && !gutter_has_too_many_body_crossings(&lines, mid)
+        if is_valid_subcol_gutter(lines, gap_l, gap_r, median_fs, scale)
+            && !gutter_has_too_many_body_crossings(lines, mid)
         {
             gutters.push(mid);
         }
     }
-    if gutters.is_empty() || !validate_subcol_partition(&lines, &gutters, col_left, col_right) {
+    if gutters.is_empty() || !validate_subcol_partition(lines, &gutters, col_left, col_right) {
         return Vec::new();
     }
     gutters
+}
+
+fn exclude_continuous_prose_banners(
+    lines: &[SubColLine],
+    col_width: f32,
+) -> Option<Vec<SubColLine>> {
+    if lines.len() < 5 {
+        return None;
+    }
+    let mut skip = vec![false; lines.len()];
+    let mut excluded = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        if is_continuous_prose_banner_line(line, col_width) {
+            skip[idx] = true;
+            excluded += 1;
+        }
+    }
+    if excluded == 0 {
+        return None;
+    }
+    if skip.last().copied().unwrap_or(false) {
+        let mut idx = lines.len().saturating_sub(1);
+        while idx > 0 && skip[idx] {
+            idx -= 1;
+        }
+        while idx > 0 && is_trailing_footnote_subline(&lines[idx]) {
+            skip[idx] = true;
+            excluded += 1;
+            idx -= 1;
+        }
+    }
+    let kept: Vec<SubColLine> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| !skip[i])
+        .map(|(_, l)| l.clone())
+        .collect();
+    (excluded > 0 && kept.len() >= 3).then_some(kept)
+}
+
+fn is_trailing_footnote_subline(line: &SubColLine) -> bool {
+    if line.tokens.len() < 2 {
+        return false;
+    }
+    let max_gap = line
+        .tokens
+        .windows(2)
+        .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
+        .fold(0.0_f32, f32::max);
+    if max_gap > (line.font_size * 0.90).max(7.0) {
+        return false;
+    }
+    let words: usize = line
+        .tokens
+        .iter()
+        .map(|t| t.text.split_whitespace().count())
+        .sum();
+    let non_numeric = line
+        .tokens
+        .iter()
+        .filter(|t| !is_subcol_numeric(&t.text))
+        .count();
+    let ends_sentence = line
+        .tokens
+        .last()
+        .is_some_and(|t| t.text.trim_end().ends_with(['.', ';', '。']));
+    words >= 3 && non_numeric * 2 >= line.tokens.len() && ends_sentence
+}
+
+fn is_continuous_prose_banner_line(line: &SubColLine, col_width: f32) -> bool {
+    if line.tokens.len() < 4 {
+        return false;
+    }
+    let left = line.tokens.first().unwrap().bbox.left.0;
+    let right = line.tokens.last().unwrap().bbox.right.0;
+    let span_w = right - left;
+    if span_w < col_width * 0.45 {
+        return false;
+    }
+    let max_gap = line
+        .tokens
+        .windows(2)
+        .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
+        .fold(0.0_f32, f32::max);
+    if max_gap > (line.font_size * 0.90).max(7.0) {
+        return false;
+    }
+    let non_numeric_tokens = line
+        .tokens
+        .iter()
+        .filter(|t| !is_subcol_numeric(&t.text))
+        .count();
+    non_numeric_tokens * 2 >= line.tokens.len()
 }
 
 fn collect_column_lines(
@@ -497,7 +593,7 @@ fn is_valid_subcol_gutter(
     if gap >= min_gap {
         return stats.has_alignment || stats.has_strong_numeric || stats.short_label_pair;
     }
-    stats.has_strong_numeric && stats.has_alignment
+    stats.has_strong_numeric && stats.has_alignment && !stats.right_is_parenthetical_group
 }
 
 struct GutterNeighborStats {
@@ -508,6 +604,7 @@ struct GutterNeighborStats {
     looks_like_prose_join: bool,
     looks_like_formula_split: bool,
     is_cjk_heavy: bool,
+    right_is_parenthetical_group: bool,
 }
 
 fn measure_gutter_neighbors(
@@ -526,6 +623,7 @@ fn measure_gutter_neighbors(
     let mut formula_splits = 0usize;
     let mut cjk_pairs = 0usize;
     let mut short_pairs = 0usize;
+    let mut right_paren_pairs = 0usize;
 
     for line in lines {
         let l_tok = line.tokens.iter().rev().find(|t| t.bbox.right.0 <= mid);
@@ -550,10 +648,10 @@ fn measure_gutter_neighbors(
             short_pairs +=
                 usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
             prose_connectors += usize::from(looks_like_prose_continuation(&lt.text, &rt.text));
-            formula_splits += usize::from(looks_like_formula_or_bracket_split(
-                line, mid, &lt.text, &rt.text,
-            ));
+            formula_splits +=
+                usize::from(looks_like_formula_or_bracket_split(line, mid, lt, rt));
             cjk_pairs += usize::from(contains_cjk(&lt.text) || contains_cjk(&rt.text));
+            right_paren_pairs += usize::from(rt.text.trim_start().starts_with(['(', '[']));
         }
     }
     let min_aligned = 2.max(both_sides.div_ceil(2));
@@ -573,6 +671,7 @@ fn measure_gutter_neighbors(
         && prose_connectors * 2 >= both_sides
         && (!has_strong_numeric || both_sides * 2 < lines.len() || is_cjk_heavy);
     let looks_like_formula_split = both_sides >= 2 && formula_splits * 2 >= both_sides;
+    let right_is_parenthetical_group = both_sides >= 2 && right_paren_pairs * 2 >= both_sides;
     GutterNeighborStats {
         both_sides,
         has_alignment,
@@ -581,6 +680,7 @@ fn measure_gutter_neighbors(
         looks_like_prose_join,
         looks_like_formula_split,
         is_cjk_heavy,
+        right_is_parenthetical_group,
     }
 }
 
@@ -602,11 +702,11 @@ fn is_subcol_numeric(text: &str) -> bool {
 fn looks_like_formula_or_bracket_split(
     line: &SubColLine,
     mid: f32,
-    left: &str,
-    right: &str,
+    left_tok: &SubColToken,
+    right_tok: &SubColToken,
 ) -> bool {
-    let lt = left.trim();
-    let rt = right.trim();
+    let lt = left_tok.text.trim();
+    let rt = right_tok.text.trim();
     if lt.is_empty() || rt.is_empty() {
         return false;
     }
@@ -628,7 +728,16 @@ fn looks_like_formula_or_bracket_split(
                 | '±'
         )
     };
-    if lt.chars().last().is_some_and(is_formula_op) || rt.chars().next().is_some_and(is_formula_op)
+    let pair_gap = (right_tok.bbox.left.0 - left_tok.bbox.right.0).max(0.0);
+    let pair_fs = left_tok.font_size.max(right_tok.font_size).max(6.0);
+    let right_is_prefixed_inequality = rt
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '<' | '>' | '≤' | '≥'))
+        && rt.chars().skip(1).any(|c| c.is_ascii_digit())
+        && pair_gap >= (pair_fs * 1.15).max(10.0);
+    if lt.chars().last().is_some_and(is_formula_op)
+        || (rt.chars().next().is_some_and(is_formula_op) && !right_is_prefixed_inequality)
     {
         return true;
     }
@@ -989,10 +1098,16 @@ fn should_keep_cell_spanning_all_subcols(
         return false;
     }
     let lines = cluster_spans_into_subcol_lines(&spans, orig_cell.row);
-    if lines.len() != 1 || lines[0].tokens.is_empty() {
+    if lines.is_empty() || lines.iter().any(|l| l.tokens.is_empty()) {
         return false;
     }
     let gutters = &plan.bounds[1..plan.bounds.len() - 1];
+    let col_left = plan.bounds[0];
+    let col_right = *plan.bounds.last().unwrap();
+    let col_w = (col_right - col_left).max(1.0);
+    if lines.len() > 1 {
+        return is_multi_line_footer_prose(original, orig_cell, &lines, col_w);
+    }
     let first_left = lines[0].tokens.first().unwrap().bbox.left.0;
     let last_right = lines[0].tokens.last().unwrap().bbox.right.0;
     let max_inner_gap = lines[0]
@@ -1000,8 +1115,14 @@ fn should_keep_cell_spanning_all_subcols(
         .windows(2)
         .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
         .fold(0.0_f32, f32::max);
-    let is_single_phrase =
-        lines[0].tokens.len() == 1 || max_inner_gap <= (lines[0].font_size * 0.65).max(4.5);
+    let crossed_gutters = gutters
+        .iter()
+        .filter(|&&gx| first_left < gx - 1.5 && last_right > gx + 1.5)
+        .count();
+    let is_single_phrase = lines[0].tokens.len() == 1
+        || max_inner_gap <= (lines[0].font_size * 0.65).max(4.5)
+        || (crossed_gutters >= 2
+            && is_continuous_prose_banner_line(&lines[0], col_w));
     if !is_single_phrase {
         return false;
     }
@@ -1014,17 +1135,36 @@ fn should_keep_cell_spanning_all_subcols(
     if is_numeric_value(text.trim()) {
         return false;
     }
-    let crosses_gutter = gutters
-        .iter()
-        .any(|&gx| first_left < gx - 1.5 && last_right > gx + 1.5);
-    let col_left = plan.bounds[0];
-    let col_right = *plan.bounds.last().unwrap();
-    let col_w = (col_right - col_left).max(1.0);
+    let crosses_gutter = crossed_gutters > 0;
     let phrase_cx = 0.5 * (first_left + last_right);
     let col_cx = 0.5 * (col_left + col_right);
     let centered_in_col = (phrase_cx - col_cx).abs() <= col_w * 0.22;
     let in_header_zone = orig_cell.row == 0 && original.row_count() >= 2;
     crosses_gutter || (in_header_zone && centered_in_col)
+}
+
+fn is_multi_line_footer_prose(
+    original: &Table,
+    orig_cell: &TableCell,
+    lines: &[SubColLine],
+    col_w: f32,
+) -> bool {
+    let is_footer_cell = orig_cell.row + 1 == original.row_count() && original.row_count() >= 3;
+    if !is_footer_cell {
+        return false;
+    }
+    let all_continuous = lines.iter().all(|l| {
+        let gap = l
+            .tokens
+            .windows(2)
+            .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
+            .fold(0.0_f32, f32::max);
+        l.tokens.len() == 1 || gap <= (l.font_size * 0.90).max(7.0)
+    });
+    all_continuous
+        && lines
+            .iter()
+            .any(|l| is_continuous_prose_banner_line(l, col_w))
 }
 
 #[allow(clippy::too_many_arguments)]
