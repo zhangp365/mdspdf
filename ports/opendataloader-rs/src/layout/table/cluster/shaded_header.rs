@@ -478,33 +478,42 @@ fn detect_banded_shaded_tables(
     detected: &mut Vec<DetectedClusterTable>,
 ) {
     let coalesced = chart_guard::coalesce_adjacent_same_color_rects(rects);
-    let mut headers: Vec<BBox> = coalesced
+    let mut headers: Vec<&FilledRect> = coalesced
         .iter()
         .filter(|r| is_banded_header_rect(r, existing, detected))
-        .map(|r| r.bbox)
         .collect();
     if headers.is_empty() {
         return;
     }
-    headers.sort_by(|a, b| b.top.0.total_cmp(&a.top.0));
+    headers.sort_by(|a, b| b.bbox.top.0.total_cmp(&a.bbox.top.0));
     let split_spans = expand_spans_by_wide_gaps(spans, existing);
     if split_spans.is_empty() {
         return;
     }
-    for (idx, &hdr) in headers.iter().enumerate() {
+    for (idx, &hdr_rect) in headers.iter().enumerate() {
+        if overlaps_existing_or_detected(hdr_rect.bbox, existing, detected) {
+            continue;
+        }
+        let hdr = hdr_rect.bbox;
+        let zebra_bottom = find_zebra_stripe_bottom(hdr_rect, &headers[idx + 1..]);
+        let skip_above = zebra_bottom.map(|y| y - 2.0);
         let next_hdr_top = headers
             .iter()
             .skip(idx + 1)
-            .find(|other| {
-                other.top.0 < hdr.bottom.0 - 2.0
-                    && other.right.0 > hdr.left.0
-                    && other.left.0 < hdr.right.0
+            .filter(|other| {
+                skip_above.is_none_or(|min_y| other.bbox.top.0 < min_y)
             })
-            .map(|b| b.top.0);
+            .find(|other| {
+                other.bbox.top.0 < hdr.bottom.0 - 2.0
+                    && other.bbox.right.0 > hdr.left.0
+                    && other.bbox.left.0 < hdr.right.0
+            })
+            .map(|r| r.bbox.top.0);
         if let Some(table) = build_banded_shaded_table(
             page,
             hdr,
             next_hdr_top,
+            zebra_bottom,
             &split_spans,
             rules,
             &coalesced,
@@ -514,6 +523,40 @@ fn detect_banded_shaded_tables(
             detected.push(table);
         }
     }
+}
+
+fn find_zebra_stripe_bottom(hdr: &FilledRect, below: &[&FilledRect]) -> Option<f32> {
+    let hdr_h = hdr.bbox.height().0;
+    let mut cursor_bottom = hdr.bbox.bottom.0;
+    let mut stripe_color: Option<crate::model::Rgba> = None;
+    let mut count = 0usize;
+    let mut bottom = f32::INFINITY;
+    for &rect in below {
+        let b = rect.bbox;
+        if b.top.0 > cursor_bottom + 2.0 {
+            continue;
+        }
+        if (b.left.0 - hdr.bbox.left.0).abs() > 6.0 || (b.right.0 - hdr.bbox.right.0).abs() > 6.0 {
+            continue;
+        }
+        let h = b.height().0;
+        let gap = (cursor_bottom - b.top.0).max(0.0);
+        if !(8.0..=36.0).contains(&h) || gap > (hdr_h * 1.65).max(32.0) {
+            break;
+        }
+        let matches_stripe = match stripe_color {
+            None => !rect.fill_color.is_near(hdr.fill_color, 8),
+            Some(c) => rect.fill_color.is_near(c, 8),
+        };
+        if !matches_stripe {
+            break;
+        }
+        stripe_color.get_or_insert(rect.fill_color);
+        cursor_bottom = b.bottom.0;
+        bottom = bottom.min(b.bottom.0);
+        count += 1;
+    }
+    (count >= 2 && bottom.is_finite()).then_some(bottom)
 }
 
 fn is_banded_header_rect(
@@ -536,6 +579,7 @@ fn build_banded_shaded_table(
     page: PageIndex,
     hdr: BBox,
     next_hdr_top: Option<f32>,
+    zebra_bottom: Option<f32>,
     spans: &[StyledSpan],
     rules: &[HorizontalRule],
     coalesced: &[FilledRect],
@@ -560,7 +604,7 @@ fn build_banded_shaded_table(
         return None;
     }
     let (body_bottom, used_line_indices, has_bottom_rule) =
-        resolve_banded_body_bottom(hdr, next_hdr_top, rules, coalesced)?;
+        resolve_banded_body_bottom(hdr, next_hdr_top, zebra_bottom, rules, coalesced)?;
     let body_spans = collect_spans_in_y_range(
         spans,
         left - 4.0,
@@ -688,6 +732,7 @@ fn passes_banded_shaded_checks(
 fn resolve_banded_body_bottom(
     hdr: BBox,
     next_hdr_top: Option<f32>,
+    zebra_bottom: Option<f32>,
     rules: &[HorizontalRule],
     coalesced: &[FilledRect],
 ) -> Option<(f32, Vec<usize>, bool)> {
@@ -719,10 +764,16 @@ fn resolve_banded_body_bottom(
         })
         .collect();
     aligned_rules.sort_by(|a, b| b.y.total_cmp(&a.y));
-    if col_strip_bottom.is_finite() {
+    let shaded_bottom = match (col_strip_bottom.is_finite(), zebra_bottom) {
+        (true, Some(zb)) => Some(col_strip_bottom.min(zb)),
+        (true, None) => Some(col_strip_bottom),
+        (false, Some(zb)) => Some(zb),
+        (false, None) => None,
+    };
+    if let Some(strip_bottom) = shaded_bottom {
         let matched: Vec<&HorizontalRule> = aligned_rules
             .into_iter()
-            .filter(|r| r.y >= col_strip_bottom - 4.0)
+            .filter(|r| r.y >= strip_bottom - 4.0)
             .collect();
         let used = matched
             .iter()
@@ -730,7 +781,7 @@ fn resolve_banded_body_bottom(
             .collect();
         let bottom = matched
             .last()
-            .map_or(col_strip_bottom, |r| r.y.min(col_strip_bottom));
+            .map_or(strip_bottom, |r| r.y.min(strip_bottom));
         return Some((bottom, used, !matched.is_empty()));
     }
     if let Some(first_rule) = aligned_rules.first()

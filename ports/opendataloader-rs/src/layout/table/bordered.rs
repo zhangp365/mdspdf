@@ -1,4 +1,6 @@
-use super::{TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span};
+use super::{
+    TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span, split,
+};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
     BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
@@ -142,7 +144,18 @@ fn process_table_borders_with_depth(
             depth,
             &mut consumed_line_indices,
         );
-        emit_or_demote_table(finalized, ctx.demote_one_cell, &mut emitted_nodes);
+        if depth == 0 && !finalized.is_one_cell_table() {
+            for node in split::split_finalized_table(finalized) {
+                match node {
+                    LayoutNode::Table(sub) => {
+                        emit_or_demote_table(sub, ctx.demote_one_cell, &mut emitted_nodes);
+                    }
+                    other => emitted_nodes.push(other),
+                }
+            }
+        } else {
+            emit_or_demote_table(finalized, ctx.demote_one_cell, &mut emitted_nodes);
+        }
     }
     TableProcessOutput {
         emitted_nodes,

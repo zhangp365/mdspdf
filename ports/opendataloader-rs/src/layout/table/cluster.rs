@@ -231,9 +231,9 @@ pub fn detect_horizontal_rule_tables_with_rects(
     let page_width = page_box.width().0.max(595.0);
 
     for group in groups {
-        let segments = partition_rule_group(&group, &split_spans);
+        let segments = partition_rule_group(&group, &rules, &split_spans);
         for seg in segments {
-            let sub_rules = collect_sub_rules(&rules, &seg);
+            let sub_rules = collect_sub_rules(&rules, &seg.rules);
             if let Some(table) = build_ruled_table_from_segment(
                 page,
                 page_width,
@@ -742,28 +742,83 @@ fn try_merge_cmidrule_cluster(
     })
 }
 
+struct RuleSegment {
+    rules: Vec<HorizontalRule>,
+    shared_top: bool,
+    shared_bottom: bool,
+}
+
 fn partition_rule_group(
     group: &[HorizontalRule],
+    all_rules: &[HorizontalRule],
     spans: &[StyledSpan],
-) -> Vec<Vec<HorizontalRule>> {
-    let mut segments: Vec<Vec<HorizontalRule>> = Vec::new();
+) -> Vec<RuleSegment> {
+    let mut segments: Vec<RuleSegment> = Vec::new();
     let mut current: Vec<HorizontalRule> = vec![group[0].clone()];
+    let mut shared_top = false;
     for pair in group.windows(2) {
         let upper = &pair[0];
         let lower = &pair[1];
         if should_split_between_rules(upper, lower, spans) {
             if current.len() >= 2 {
-                segments.push(current);
+                segments.push(RuleSegment {
+                    rules: current,
+                    shared_top,
+                    shared_bottom: false,
+                });
             }
             current = vec![lower.clone()];
+            shared_top = false;
+        } else if is_shared_subtable_boundary(&current, upper, lower, all_rules) {
+            segments.push(RuleSegment {
+                rules: current,
+                shared_top,
+                shared_bottom: true,
+            });
+            current = vec![upper.clone(), lower.clone()];
+            shared_top = true;
         } else {
             current.push(lower.clone());
         }
     }
     if current.len() >= 2 {
-        segments.push(current);
+        segments.push(RuleSegment {
+            rules: current,
+            shared_top,
+            shared_bottom: false,
+        });
     }
     segments
+}
+
+fn is_shared_subtable_boundary(
+    current: &[HorizontalRule],
+    upper: &HorizontalRule,
+    lower: &HorizontalRule,
+    all_rules: &[HorizontalRule],
+) -> bool {
+    if current.len() < 3 {
+        return false;
+    }
+    let prev_gap = current[current.len() - 2].y - upper.y;
+    let next_gap = upper.y - lower.y;
+    if prev_gap < 30.0 || !(10.0..=52.0).contains(&next_gap) {
+        return false;
+    }
+    let left = upper.left.min(lower.left);
+    let right = upper.right.max(lower.right);
+    let width = (right - left).max(1.0);
+    let cmidrule_count = all_rules
+        .iter()
+        .filter(|r| {
+            r.y < upper.y - 1.5
+                && r.y > lower.y + 1.5
+                && r.left >= left - 4.0
+                && r.right <= right + 4.0
+                && r.width() < width * 0.85
+        })
+        .count();
+    cmidrule_count >= 2
 }
 
 fn should_split_between_rules(
@@ -935,7 +990,11 @@ fn looks_like_inter_table_prose(
     if bands.is_empty() {
         return false;
     }
-    if bands_have_clear_two_col_table_gutter(bands, upper.left.min(lower.left), rule_w) {
+    let rule_left = upper.left.min(lower.left);
+    if has_multi_column_narrative_prose(bands, rule_left, rule_w) {
+        return true;
+    }
+    if bands_have_clear_two_col_table_gutter(bands, rule_left, rule_w) {
         return false;
     }
     if bands.iter().any(|b| band_has_hard_prose_line(b, rule_w))
@@ -953,7 +1012,7 @@ fn looks_like_inter_table_prose(
     if has_tabular_numeric_row {
         return false;
     }
-    if has_indented_prose_paragraph(bands, upper.left.min(lower.left), rule_w) {
+    if has_indented_prose_paragraph(bands, rule_left, rule_w) {
         return true;
     }
     let mut sentence_breaks = 0usize;
@@ -976,6 +1035,192 @@ fn looks_like_inter_table_prose(
         }
     }
     (sentence_breaks >= 2 && wide_non_bold >= 1) || sentence_ending_lines >= 2
+}
+
+struct SideProseMetrics {
+    non_empty_lines: usize,
+    prose_lines: usize,
+    max_consecutive_prose: usize,
+    sentence_breaks: usize,
+    multi_run_lines: usize,
+}
+
+fn has_multi_column_narrative_prose(bands: &[RowBand], rule_left: f32, rule_w: f32) -> bool {
+    if bands.len() < 6 || rule_w < 300.0 {
+        return false;
+    }
+    let Some(split_x) = find_dominant_vertical_split(bands, rule_left, rule_w) else {
+        return false;
+    };
+    let left_m = measure_side_prose(bands, rule_left, split_x);
+    let right_m = measure_side_prose(bands, split_x, rule_left + rule_w);
+    let both_prose = left_m.prose_lines >= 3
+        && right_m.prose_lines >= 3
+        && left_m.max_consecutive_prose >= 2
+        && right_m.max_consecutive_prose >= 2
+        && left_m.sentence_breaks + right_m.sentence_breaks >= 3;
+    if both_prose {
+        return true;
+    }
+    let total = bands.len();
+    let one_side_with_sidebar = |prose: &SideProseMetrics, other: &SideProseMetrics| {
+        prose.prose_lines >= 6
+            && prose.max_consecutive_prose >= 4
+            && prose.prose_lines * 100 >= prose.non_empty_lines.max(1) * 35
+            && (other.multi_run_lines >= 3 || other.non_empty_lines * 100 <= total * 55)
+    };
+    one_side_with_sidebar(&right_m, &left_m) || one_side_with_sidebar(&left_m, &right_m)
+}
+
+fn find_dominant_vertical_split(bands: &[RowBand], rule_left: f32, rule_w: f32) -> Option<f32> {
+    let min_x = rule_left + rule_w * 0.24;
+    let max_x = rule_left + rule_w * 0.76;
+    let mut best: Option<(f32, usize, f32)> = None;
+    let steps = 26usize;
+    for i in 0..=steps {
+        let x = min_x + (max_x - min_x) * (i as f32 / steps as f32);
+        let mut crossings = 0usize;
+        let mut min_clear_gap = f32::INFINITY;
+        let mut both_sides = 0usize;
+        for band in bands {
+            if band
+                .raw_tokens
+                .iter()
+                .any(|t| t.bbox.left.0 < x - 1.0 && t.bbox.right.0 > x + 1.0)
+            {
+                crossings += 1;
+                continue;
+            }
+            let l_max = band
+                .raw_tokens
+                .iter()
+                .filter(|t| t.bbox.right.0 <= x + 1.0)
+                .map(|t| t.bbox.right.0)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let r_min = band
+                .raw_tokens
+                .iter()
+                .filter(|t| t.bbox.left.0 >= x - 1.0)
+                .map(|t| t.bbox.left.0)
+                .fold(f32::INFINITY, f32::min);
+            if l_max.is_finite() && r_min.is_finite() {
+                both_sides += 1;
+                min_clear_gap = min_clear_gap.min(r_min - l_max);
+            }
+        }
+        if crossings * 100 > bands.len() * 15 || both_sides < 3 || min_clear_gap < 10.0 {
+            continue;
+        }
+        if best.is_none_or(|(_, bc, bg)| {
+            crossings < bc || (crossings == bc && min_clear_gap > bg)
+        }) {
+            best = Some((x, crossings, min_clear_gap));
+        }
+    }
+    best.map(|(x, _, _)| x)
+}
+
+fn measure_side_prose(bands: &[RowBand], x_min: f32, x_max: f32) -> SideProseMetrics {
+    let side_w = (x_max - x_min).max(1.0);
+    let mut metrics = SideProseMetrics {
+        non_empty_lines: 0,
+        prose_lines: 0,
+        max_consecutive_prose: 0,
+        sentence_breaks: 0,
+        multi_run_lines: 0,
+    };
+    let mut streak = 0usize;
+    for band in bands {
+        let toks: Vec<&TokenRun> = band
+            .raw_tokens
+            .iter()
+            .filter(|t| {
+                let cx = t.bbox.center().0.0;
+                cx >= x_min && cx <= x_max
+            })
+            .collect();
+        if toks.is_empty() {
+            continue;
+        }
+        metrics.non_empty_lines += 1;
+        let run_count = band
+            .runs
+            .iter()
+            .filter(|r| {
+                let cx = r.bbox.center().0.0;
+                cx >= x_min && cx <= x_max
+            })
+            .count();
+        if run_count >= 2 {
+            metrics.multi_run_lines += 1;
+        }
+        let is_prose = side_tokens_look_like_prose(&toks, band.font_size, side_w);
+        if is_prose {
+            metrics.prose_lines += 1;
+            streak += 1;
+            metrics.max_consecutive_prose = metrics.max_consecutive_prose.max(streak);
+            let joined = join_side_tokens(&toks);
+            metrics.sentence_breaks += count_sentence_boundaries(&joined)
+                + usize::from(joined.contains(['。', '；']));
+        } else {
+            streak = 0;
+        }
+    }
+    metrics
+}
+
+fn side_tokens_look_like_prose(toks: &[&TokenRun], font_size: f32, side_w: f32) -> bool {
+    if toks.iter().all(|t| t.is_bold) {
+        return false;
+    }
+    let left = toks
+        .iter()
+        .map(|t| t.bbox.left.0)
+        .fold(f32::INFINITY, f32::min);
+    let right = toks
+        .iter()
+        .map(|t| t.bbox.right.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if right - left < side_w * 0.55 {
+        return false;
+    }
+    let max_gap = toks
+        .windows(2)
+        .map(|w| (w[1].bbox.left.0 - w[0].bbox.right.0).max(0.0))
+        .fold(0.0_f32, f32::max);
+    if max_gap > (font_size * 1.45).max(13.0) {
+        return false;
+    }
+    let joined = join_side_tokens(toks);
+    let cjk = joined
+        .chars()
+        .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+        .count();
+    let has_cjk_punct = joined.contains(['。', '，', '；', '：']);
+    if cjk >= 22 || (cjk >= 15 && has_cjk_punct) {
+        return true;
+    }
+    let words = joined.split_whitespace().count();
+    let trimmed = joined.trim_end();
+    let has_en_prose = count_sentence_boundaries(trimmed) >= 1
+        || trimmed.ends_with(['.', ',', ';', '-'])
+        || joined.contains(", ");
+    words >= 6 && has_en_prose
+}
+
+fn join_side_tokens(toks: &[&TokenRun]) -> String {
+    let mut out = String::new();
+    for tok in toks {
+        let t = tok.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
 }
 
 fn bands_have_clear_two_col_table_gutter(bands: &[RowBand], rule_left: f32, rule_w: f32) -> bool {
@@ -1273,7 +1518,7 @@ struct SegmentInitialBands {
 fn build_ruled_table_from_segment(
     page: PageIndex,
     page_width: f32,
-    segment: &[HorizontalRule],
+    seg: &RuleSegment,
     sub_rules: &[HorizontalRule],
     all_rules: &[HorizontalRule],
     spans: &[StyledSpan],
@@ -1284,7 +1529,7 @@ fn build_ruled_table_from_segment(
         table_bounds,
         mut header_divider_y,
         effective_segment,
-    } = collect_segment_initial_bands(segment, all_rules, spans, rects)?;
+    } = collect_segment_initial_bands(seg, all_rules, spans, rects)?;
     let mut raw_header_rows = count_header_bands(&bands, header_divider_y);
     if raw_header_rows >= 2
         && raw_header_rows + 1 == bands.len()
@@ -1330,7 +1575,7 @@ fn build_ruled_table_from_segment(
             .unwrap_or(y)
     });
     let (double_rule_ys, used_line_indices) =
-        collect_segment_metadata(segment, sub_rules, divider_y);
+        collect_segment_metadata(&seg.rules, sub_rules, divider_y);
     Some(DetectedClusterTable {
         table,
         double_rule_ys,
@@ -1364,11 +1609,12 @@ fn extract_ruled_columns(
 }
 
 fn collect_segment_initial_bands(
-    segment: &[HorizontalRule],
+    seg: &RuleSegment,
     all_rules: &[HorizontalRule],
     spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> Option<SegmentInitialBands> {
+    let segment = &seg.rules;
     let top_rule = segment.first()?;
     let bot_rule = segment.last()?;
     let left = segment.iter().map(|r| r.left).fold(f32::INFINITY, f32::min);
@@ -1387,8 +1633,9 @@ fn collect_segment_initial_bands(
     let mut header_divider_y = segment.get(1).filter(|_| segment.len() >= 3).map(|r| r.y);
     let mut effective_segment = segment.to_vec();
 
-    if let Some(hdr) =
-        find_shaded_header_above_rule(rects, all_rules, spans, left, right, top_rule.y)
+    if !seg.shared_top
+        && let Some(hdr) =
+            find_shaded_header_above_rule(rects, all_rules, spans, left, right, top_rule.y)
     {
         let extended =
             collect_spans_in_y_range(spans, left - 4.0, right + 4.0, bot_rule.y, hdr.top.0 + 1.0);
@@ -1402,7 +1649,8 @@ fn collect_segment_initial_bands(
             }
             effective_segment.insert(0, synthetic_hrule(top_y, left, right));
         }
-    } else if segment.len() >= 2
+    } else if !seg.shared_top
+        && segment.len() >= 2
         && !first_band_looks_like_header(&bands)
         && let Some(above) =
             find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule.y, &bands)
@@ -1413,14 +1661,25 @@ fn collect_segment_initial_bands(
         effective_segment.insert(0, synthetic_hrule(top_y, left, right));
     }
 
-    if segment.len() >= 2
-        && let Some(below) =
-            find_trailing_row_below_rule(spans, left - 4.0, right + 4.0, bot_rule.y, &bands)
+    if !seg.shared_bottom
+        && segment.len() >= 2
+        && !(segment.len() == 2
+            && bands.len() == 1
+            && has_zebra_shaded_body_below(rects, left, right, bot_rule.y))
+        && let Some(below) = find_trailing_row_below_rule(
+            spans,
+            left - 4.0,
+            right + 4.0,
+            bot_rule.y,
+            &bands,
+            segment.len() >= 3,
+        )
     {
         bot_y = below.bottom_y - 2.0;
         bands.push(below);
         effective_segment.push(synthetic_hrule(bot_y, left, right));
     }
+    trim_trailing_footnote_bands(&mut bands, &mut bot_y, right - left);
 
     (bands.len() >= 2).then_some(SegmentInitialBands {
         bands,
@@ -1428,6 +1687,35 @@ fn collect_segment_initial_bands(
         header_divider_y,
         effective_segment,
     })
+}
+
+fn has_zebra_shaded_body_below(
+    rects: &[FilledRect],
+    left: f32,
+    right: f32,
+    bot_rule_y: f32,
+) -> bool {
+    if rects.is_empty() {
+        return false;
+    }
+    let width = (right - left).max(1.0);
+    let coalesced = chart_guard::coalesce_adjacent_same_color_rects(rects);
+    let mut rows: Vec<f32> = coalesced
+        .iter()
+        .filter(|r| {
+            !r.color_uncertain
+                && !r.fill_color.is_transparent()
+                && (r.fill_color.r < 248 || r.fill_color.g < 248 || r.fill_color.b < 248)
+                && r.bbox.top.0 <= bot_rule_y + 2.0
+                && r.bbox.top.0 >= bot_rule_y - 160.0
+                && (8.0..=36.0).contains(&r.bbox.height().0)
+                && (r.bbox.right.0.min(right) - r.bbox.left.0.max(left)) >= width * 0.85
+        })
+        .map(|r| r.bbox.top.0)
+        .collect();
+    rows.sort_by(f32::total_cmp);
+    rows.dedup_by(|a, b| (*a - *b).abs() <= 4.0);
+    rows.len() >= 2
 }
 
 fn synthetic_hrule(y: f32, left: f32, right: f32) -> HorizontalRule {
@@ -1709,6 +1997,7 @@ fn find_trailing_row_below_rule(
     right: f32,
     rule_y: f32,
     above_bands: &[RowBand],
+    has_explicit_bottom_rule: bool,
 ) -> Option<RowBand> {
     let cols = extract_column_intervals(above_bands, above_bands);
     if cols.len() < 2 {
@@ -1719,7 +2008,7 @@ fn find_trailing_row_below_rule(
         .filter(|s| {
             let (cx, cy) = s.bbox.center();
             cy.0 < rule_y - 0.5
-                && cy.0 >= rule_y - (s.font_size.0 * 3.0).max(32.0)
+                && cy.0 >= rule_y - (s.font_size.0 * 4.5).max(48.0)
                 && cx.0 >= left
                 && cx.0 <= right
         })
@@ -1727,27 +2016,29 @@ fn find_trailing_row_below_rule(
         .collect();
     let bands = build_row_bands(&below);
     let first = bands.first()?;
+    let rule_w = (right - left).max(1.0);
     if caption::is_caption_or_note_text(first.text().trim())
         || is_smaller_footnote_band(first, above_bands)
-        || is_trailing_prose_or_larger_font(first, above_bands, right - left)
+        || is_trailing_prose_or_larger_font(first, above_bands, rule_w)
+        || has_cross_boundary_text_at_baseline(spans, first, left + 4.0, right - 4.0)
+        || starts_multi_line_prose_below(&bands, &cols)
     {
         return None;
     }
     let gap_from_rule = (rule_y - first.top_y).max(0.0);
-    if gap_from_rule > (first.font_size * 1.8).max(16.0) {
+    if gap_from_rule > (first.font_size * 1.8).max(16.0)
+        || (has_explicit_bottom_rule
+            && exceeds_closed_table_step(gap_from_rule, first, above_bands))
+    {
         return None;
     }
-    // Collect tightly-wrapped continuation lines of this single trailing row (if any).
     let mut row_bands: Vec<&RowBand> = vec![first];
     for next in bands.iter().skip(1) {
         let prev = *row_bands.last()?;
         if prev.bottom_y - next.top_y > first.font_size.max(8.0) * 0.8
             || next.baseline < first.baseline - first.font_size * 1.8
             || caption::is_caption_or_note_text(next.text().trim())
-            || next
-                .runs
-                .iter()
-                .any(|r| r.bbox.width().0 >= (right - left) * 0.65)
+            || next.runs.iter().any(|r| r.bbox.width().0 >= rule_w * 0.65)
         {
             break;
         }
@@ -1761,12 +2052,132 @@ fn find_trailing_row_below_rule(
     if merged.runs.len() < 2 || count_occupied_cols(&merged, &cols) < 2 {
         return None;
     }
-    // Reject full-width prose paragraph immediately below a table.
-    let rule_w = (right - left).max(1.0);
     if merged.runs.iter().any(|r| r.bbox.width().0 > rule_w * 0.65) {
         return None;
     }
     Some(merged)
+}
+
+fn has_cross_boundary_text_at_baseline(
+    spans: &[StyledSpan],
+    first: &RowBand,
+    table_left: f32,
+    table_right: f32,
+) -> bool {
+    let y_tol = first.font_size.max(6.0) * 0.65;
+    let mut left_ext_min = f32::INFINITY;
+    let mut left_ext_max = f32::NEG_INFINITY;
+    for s in spans {
+        if s.is_empty() || s.is_whitespace_only() {
+            continue;
+        }
+        let cy = s.bbox.center().1.0;
+        if (cy - first.baseline).abs() > y_tol && (s.baseline.0 - first.baseline).abs() > y_tol {
+            continue;
+        }
+        if (s.bbox.left.0 < table_left - 1.5 && s.bbox.right.0 > table_left + 1.5)
+            || (s.bbox.left.0 < table_right - 1.5 && s.bbox.right.0 > table_right + 1.5)
+        {
+            return true;
+        }
+        if s.bbox.right.0 <= table_left + 2.0 && s.bbox.left.0 >= table_left - 220.0 {
+            left_ext_min = left_ext_min.min(s.bbox.left.0);
+            left_ext_max = left_ext_max.max(s.bbox.right.0);
+        }
+    }
+    left_ext_min.is_finite()
+        && table_left - left_ext_max <= 24.0
+        && left_ext_max - left_ext_min >= 45.0
+}
+
+fn starts_multi_line_prose_below(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if bands.len() < 2 {
+        return false;
+    }
+    let first = &bands[0];
+    let second = &bands[1];
+    let fs = first.font_size.max(7.0);
+    if first.runs.iter().all(|r| r.is_bold)
+        || second.runs.iter().all(|r| r.is_bold)
+        || (first.font_size - second.font_size).abs() > fs * 0.2
+        || first.bottom_y - second.top_y > fs * 1.15
+    {
+        return false;
+    }
+    let numeric_cols = cols
+        .iter()
+        .filter(|&&c| {
+            first.runs.iter().any(|r| {
+                let cx = r.bbox.center().0.0;
+                cx >= c.left - 3.0
+                    && cx <= c.right + 3.0
+                    && looks_numeric_or_quantity_cell(r.text.trim())
+            })
+        })
+        .count();
+    if numeric_cols >= 2 {
+        return false;
+    }
+    let t0 = first.text();
+    let t1 = second.text();
+    let prose_like = |s: &str| {
+        s.split_whitespace().count() >= 6
+            || s.chars()
+                .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+                .count()
+                >= 18
+    };
+    prose_like(t0.trim()) && prose_like(t1.trim())
+}
+
+fn exceeds_closed_table_step(gap_from_rule: f32, first: &RowBand, above_bands: &[RowBand]) -> bool {
+    let text = first.text();
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.starts_with("total")
+        || text.trim().starts_with("合计")
+        || text.trim().starts_with("总计")
+        || text.trim().starts_with("小计")
+    {
+        return false;
+    }
+    let mut steps: Vec<f32> = above_bands
+        .windows(2)
+        .map(|w| (w[0].bottom_y - w[1].top_y).max(0.0))
+        .filter(|&g| g > 0.0)
+        .collect();
+    if steps.is_empty() {
+        return false;
+    }
+    steps.sort_by(f32::total_cmp);
+    let med_step = steps[steps.len() / 2];
+    gap_from_rule > med_step * 1.35 && gap_from_rule > first.font_size.max(7.0) * 1.25
+}
+
+fn trim_trailing_footnote_bands(bands: &mut Vec<RowBand>, bot_y: &mut f32, rule_w: f32) {
+    while bands.len() > 2 {
+        let Some(last) = bands.last() else {
+            break;
+        };
+        let trimmed = last.text();
+        let trimmed = trimmed.trim();
+        let is_note = caption::is_caption_or_note_text(trimmed);
+        let is_small_single_note = is_smaller_footnote_band(last, &bands[..bands.len() - 1])
+            && (last.runs.len() == 1 || band_span_width(last) > rule_w * 0.55)
+            && last
+                .runs
+                .iter()
+                .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+                .count()
+                < 2;
+        if is_note || is_small_single_note {
+            bands.pop();
+            if let Some(new_last) = bands.last() {
+                *bot_y = (*bot_y).max(new_last.bottom_y - 2.0);
+            }
+        } else {
+            break;
+        }
+    }
 }
 
 fn rules_separate_body_rows(segment: &[HorizontalRule], bands: &[RowBand]) -> bool {

@@ -3,6 +3,7 @@ mod bordered_refine;
 pub(crate) mod chart_guard;
 pub mod cluster;
 pub mod grid;
+pub mod split;
 
 use crate::layout::{figure, filter::FilteredPage};
 pub use crate::markdown::{render_gfm_table, render_html_table};
