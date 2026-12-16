@@ -1549,6 +1549,7 @@ fn build_ruled_table_from_segment(
         bands,
         &cols,
         header_divider_y,
+        rects,
     );
     if grouped_bands.len() < 2
         || !passes_table_guardrails(&grouped_bands, &cols, page_width, true)
@@ -1835,15 +1836,20 @@ fn group_segment_bands(
     mut bands: Vec<RowBand>,
     cols: &[ColInterval],
     header_divider_y: Option<f32>,
+    rects: &[FilledRect],
 ) -> (Vec<RowBand>, Vec<f32>, usize, Vec<GroupRowSpan>) {
     let internal_rules = &segment[1..segment.len().saturating_sub(1)];
     if internal_rules.len() >= 2 && rules_separate_body_rows(segment, &bands) {
-        group_bands_by_rules(segment, sub_rules, &bands, cols)
+        group_bands_by_rules(segment, sub_rules, &bands, cols, rects)
     } else {
-        let raw_header = count_header_bands(&bands, header_divider_y);
+        let raw_header = if header_divider_y.is_some() {
+            count_header_bands(&bands, header_divider_y)
+        } else {
+            multirow::detect_unruled_centered_header_rows(&bands, cols)
+        };
         let header_rows =
             multirow::collapse_centered_multirow_headers(&mut bands, raw_header, cols, sub_rules);
-        let mut merged = merge_wrapped_body_bands(bands, header_rows, cols);
+        let mut merged = merge_wrapped_body_bands(bands, header_rows, cols, rects);
         let group_spans =
             multirow::absorb_centered_body_multirow_bands(&mut merged, header_rows, cols);
         (merged, Vec::new(), header_rows, group_spans)
@@ -2198,6 +2204,7 @@ fn group_bands_by_rules(
     sub_rules: &[HorizontalRule],
     bands: &[RowBand],
     cols: &[ColInterval],
+    rects: &[FilledRect],
 ) -> (Vec<RowBand>, Vec<f32>, usize, Vec<GroupRowSpan>) {
     let mut grouped: Vec<RowBand> = Vec::new();
     let mut y_coords: Vec<f32> = Vec::new();
@@ -2252,8 +2259,11 @@ fn group_bands_by_rules(
         }
         if slot_bands.len() >= 2 && should_split_slot_into_records(&slot_bands, cols) {
             let start_row = grouped.len();
-            let (records, spans_in_slot) =
+            let (mut records, spans_in_slot) =
                 multirow::split_grouped_slot_with_multirow(&slot_bands, cols, start_row);
+            if spans_in_slot.is_empty() && records.len() >= 3 {
+                records = merge_wrapped_body_bands(records, 0, cols, rects);
+            }
             group_spans.extend(spans_in_slot);
             append_owned_slot_records(records, upper_y, lower_y, &mut grouped, &mut y_coords);
         } else {
@@ -2385,10 +2395,14 @@ fn count_header_bands(bands: &[RowBand], header_divider_y: Option<f32>) -> usize
 }
 
 fn merge_wrapped_body_bands(
-    bands: Vec<RowBand>,
+    mut bands: Vec<RowBand>,
     header_rows: usize,
     cols: &[ColInterval],
+    rects: &[FilledRect],
 ) -> Vec<RowBand> {
+    multirow::merge_centered_body_sandwich_records(&mut bands, header_rows, cols);
+    multirow::merge_zebra_block_multiline_records(&mut bands, header_rows, cols, rects);
+    multirow::merge_bimodal_multiline_records(&mut bands, header_rows, cols);
     if bands.len() <= header_rows + 2 {
         return bands;
     }
@@ -2424,13 +2438,15 @@ fn merge_wrapped_body_bands(
         {
             let ref_base = prev_last_baseline.unwrap_or(prev.baseline);
             let gap = (ref_base - band.baseline).max(0.0);
-            let tight_wrap = band.runs.len() == 1 && median_gap > 0.0 && gap < median_gap * 0.85;
-            let right_col_cont = (only_right_col
-                || band.runs[0].bbox.left.0 > prev.runs[0].bbox.right.0 + 4.0)
-                && (gap <= band.font_size * 1.45
-                    || (sparse_two_col_cont
-                        && gap <= (median_gap * 1.25).max(band.font_size * 2.4)));
-            if tight_wrap || right_col_cont {
+            if should_merge_single_run_continuation(
+                prev,
+                &band,
+                cols,
+                gap,
+                median_gap,
+                only_right_col,
+                sparse_two_col_cont,
+            ) {
                 prev_last_baseline = Some(band.baseline);
                 prev.bottom_y = prev.bottom_y.min(band.bottom_y);
                 prev.runs.extend(band.runs);
@@ -2442,6 +2458,64 @@ fn merge_wrapped_body_bands(
         out.push(band);
     }
     out
+}
+
+fn should_merge_single_run_continuation(
+    prev: &RowBand,
+    band: &RowBand,
+    cols: &[ColInterval],
+    gap: f32,
+    median_gap: f32,
+    only_right_col: bool,
+    sparse_two_col_cont: bool,
+) -> bool {
+    let tight_wrap = band.runs.len() == 1 && median_gap > 0.0 && gap < median_gap * 0.85;
+    let is_right_side =
+        only_right_col || band.runs[0].bbox.left.0 > prev.runs[0].bbox.right.0 + 4.0;
+    let right_col_cont = is_right_side
+        && (gap <= band.font_size * 1.45
+            || (sparse_two_col_cont
+                && gap <= (median_gap * 1.25).max(band.font_size * 2.4)));
+    if tight_wrap || right_col_cont {
+        return true;
+    }
+    if band.runs.len() != 1 {
+        return false;
+    }
+    let run = &band.runs[0];
+    let text = run.text.trim();
+    if !text.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        || looks_numeric_or_quantity_cell(text)
+    {
+        return false;
+    }
+    let Some(col_idx) = (0..cols.len()).find(|&c| {
+        run.bbox.center().0.0 >= cols[c].left - 2.0 && run.bbox.center().0.0 <= cols[c].right + 2.0
+    }) else {
+        return false;
+    };
+    let prev_in_col = prev
+        .runs
+        .iter()
+        .filter(|r| {
+            r.bbox.center().0.0 >= cols[col_idx].left - 2.0
+                && r.bbox.center().0.0 <= cols[col_idx].right + 2.0
+        })
+        .max_by(|a, b| a.bbox.right.0.total_cmp(&b.bbox.right.0));
+    let Some(prev_run) = prev_in_col else {
+        return false;
+    };
+    let prev_txt = prev_run.text.trim();
+    if prev_txt.is_empty() || prev_txt.ends_with(['.', '?', '!', '。']) {
+        return false;
+    }
+    if col_idx == 0 {
+        count_occupied_cols(prev, cols) >= 2
+            && gap <= band.font_size * 1.65
+            && (median_gap <= 0.0 || gap <= median_gap * 1.08)
+    } else {
+        gap <= (band.font_size * 1.65).max(median_gap * 1.08)
+    }
 }
 
 fn segment_borderless_blocks(bands: &[RowBand]) -> Vec<Vec<RowBand>> {
@@ -2753,9 +2827,13 @@ fn build_borderless_with_schema(
         insert_missing_header_cols(&mut cols, header_slice, &[]);
     }
     let wrapped_header = merge_wrapped_borderless_header(active_block, &cols);
+    let collapsed_wrapped_header = wrapped_header.is_some();
     let active_block = wrapped_header.as_deref().unwrap_or(active_block);
     let offset_records = merge_offset_record_bands(active_block, &cols);
-    let active_block = offset_records.as_deref().unwrap_or(active_block);
+    let mut body_merged = offset_records.unwrap_or_else(|| active_block.to_vec());
+    let pre_header_rows = usize::from(first_band_looks_like_header(&body_merged));
+    multirow::merge_centered_body_sandwich_records(&mut body_merged, pre_header_rows, &cols);
+    let active_block = body_merged.as_slice();
     if !passes_table_guardrails(active_block, &cols, page_width, false) {
         return None;
     }
@@ -2773,8 +2851,44 @@ fn build_borderless_with_schema(
     {
         return None;
     }
-    let header_rows = usize::from(first_band_looks_like_header(active_block));
+    let header_rows = if !collapsed_wrapped_header
+        && is_borderless_multilevel_header(active_block, &cols)
+    {
+        2
+    } else {
+        usize::from(first_band_looks_like_header(active_block))
+    };
     build_table_from_bands(page, active_block, &cols, None, header_rows, &[], &[], true)
+}
+
+fn is_borderless_multilevel_header(active_block: &[RowBand], cols: &[ColInterval]) -> bool {
+    if active_block.len() < 4 {
+        return false;
+    }
+    let second = &active_block[1];
+    let has_decimal_or_pct = second.runs.iter().any(|r| {
+        let t = r.text.trim();
+        looks_numeric_or_quantity_cell(t) && (t.contains('.') || t.contains('%'))
+    });
+    let non_numeric_runs = second
+        .runs
+        .iter()
+        .filter(|r| !looks_numeric_cell(r.text.trim()))
+        .count();
+    if has_decimal_or_pct || non_numeric_runs * 2 < second.runs.len().max(1) {
+        return false;
+    }
+    active_block[0]
+        .runs
+        .iter()
+        .all(|r| !looks_numeric_or_quantity_cell(r.text.trim()))
+        && multirow::header_has_multilevel_parent_span(&active_block[..2], cols)
+        && active_block[2]
+            .runs
+            .iter()
+            .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+            .count()
+            >= 2
 }
 
 fn merge_offset_record_bands(bands: &[RowBand], cols: &[ColInterval]) -> Option<Vec<RowBand>> {
@@ -5200,11 +5314,35 @@ fn populate_spanning_header_cells(
             .iter()
             .flat_map(|run| split_run_at_x_boundaries(run, &band.raw_tokens, inner_xs))
             .collect();
+        if r == 0
+            && header_bands.len() >= 2
+            && sub_runs.len() == 1
+            && cols.len() >= 3
+            && header_top_run_is_full_banner(band, &sub_runs[0], cols)
+        {
+            let cid = CellId::new(cells.len());
+            let mut cell = TableCell::new(
+                page,
+                0,
+                0,
+                1,
+                cols.len(),
+                BBox::new(x_coords[0], y_coords[1], x_coords[cols.len()], y_coords[0]),
+            );
+            cell.kind = TableCellKind::Header;
+            cells.push(cell);
+            for slot in grid[0].iter_mut().take(cols.len()) {
+                *slot = Some(cid);
+            }
+            continue;
+        }
         for (sub_idx, sub) in sub_runs.iter().enumerate() {
             let Some((c_start, c_end)) = resolve_header_run_col_span(
                 sub,
                 sub_idx,
                 &sub_runs,
+                header_bands,
+                r,
                 cols,
                 x_coords,
                 sub_rules,
@@ -5248,6 +5386,18 @@ fn populate_spanning_header_cells(
     );
 }
 
+fn header_top_run_is_full_banner(band: &RowBand, run: &TokenRun, cols: &[ColInterval]) -> bool {
+    let max_gap = band_max_raw_token_gap(band);
+    if max_gap > (band.font_size * 0.95).max(8.0) {
+        return false;
+    }
+    let covered = cols
+        .iter()
+        .filter(|c| run.bbox.right.0 > c.left + 2.0 && run.bbox.left.0 < c.right - 2.0)
+        .count();
+    covered >= 2 && run.bbox.left.0 <= cols[0].right
+}
+
 #[allow(clippy::too_many_arguments)]
 fn populate_vertical_header_spans(
     page: PageIndex,
@@ -5265,6 +5415,9 @@ fn populate_vertical_header_spans(
     let has_header_sub_rules = sub_rules
         .iter()
         .any(|sr| sr.y < header_top - 1.0 && sr.y > header_bot + 1.0);
+    let has_spanning_parent = cells
+        .iter()
+        .any(|cell| cell.kind == TableCellKind::Header && cell.col_span >= 2 && cell.col_span < col_count);
     for c in 0..col_count {
         if (0..header_rows).any(|r| grid[r][c].is_some()) {
             continue;
@@ -5282,10 +5435,10 @@ fn populate_vertical_header_spans(
         let occupied_rows = (0..header_rows)
             .filter(|&r| band_has_run_in_col(&header_bands[r], x_coords[c], x_coords[c + 1]))
             .count();
-        let unsplit_wrapped_header = has_header_sub_rules
+        let unsplit_wrapped_header = (has_header_sub_rules || has_spanning_parent)
             && !col_subdivided_by_rule
             && header_rows >= 2
-            && occupied_rows >= 2;
+            && (occupied_rows >= 2 || (has_spanning_parent && occupied_rows == 1));
         if (col_has_top && below_empty) || unsplit_wrapped_header {
             let cid = CellId::new(cells.len());
             let mut cell = TableCell::new(
@@ -5310,10 +5463,13 @@ fn populate_vertical_header_spans(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_header_run_col_span(
     run: &TokenRun,
     run_idx: usize,
     band_runs: &[TokenRun],
+    header_bands: &[RowBand],
+    row_idx: usize,
     cols: &[ColInterval],
     x_coords: &[f32],
     sub_rules: &[HorizontalRule],
@@ -5339,6 +5495,13 @@ fn resolve_header_run_col_span(
             }
             return Some((start, end));
         }
+    }
+    if allow_sub_rule
+        && let Some(next_band) = header_bands.get(row_idx + 1)
+        && let Some(inferred) =
+            multirow::infer_unruled_parent_col_span(run, run_idx, band_runs, next_band, cols)
+    {
+        return Some((inferred.start_col, inferred.end_col));
     }
     let start = (0..cols.len()).find(|&c| run.bbox.left.0 < x_coords[c + 1] - 1.0)?;
     let end = (0..cols.len())

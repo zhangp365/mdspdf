@@ -68,27 +68,39 @@ fn build_single_hrule_table(
     detected: &[DetectedClusterTable],
 ) -> Option<DetectedClusterTable> {
     let header = collect_header_above_rule(rule, all_rules, spans)?;
-    let header_rows = header.len();
-    let body = collect_body_below_rule(rule, all_rules, page_box, spans)?;
-    let mut bands = Vec::with_capacity(header_rows + body.len());
+    let raw_header_rows = header.len();
+    let sub_rules = collect_single_hrule_sub_rules(rule, all_rules, header.first()?.top_y);
+    let min_body = if !sub_rules.is_empty() && raw_header_rows >= 2 {
+        2
+    } else {
+        3
+    };
+    let body = collect_body_below_rule(rule, all_rules, page_box, spans, min_body)?;
+    let mut bands = Vec::with_capacity(raw_header_rows + body.len());
     bands.extend(header);
     bands.extend(body);
 
-    let initial_cols = extract_column_intervals(&bands[header_rows..], &bands);
-    let bands = refine_ruled_segment_bands(bands, header_rows, &initial_cols);
-    let cols = extract_ruled_columns(&bands, header_rows, &[])?;
+    let initial_cols = extract_column_intervals(&bands[raw_header_rows..], &bands);
+    let mut bands = refine_ruled_segment_bands(bands, raw_header_rows, &initial_cols);
+    let cols = extract_ruled_columns(&bands, raw_header_rows, &sub_rules)?;
     if cols.len() < 3 {
         return None;
     }
-    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols);
+    let header_rows =
+        multirow::collapse_centered_multirow_headers(&mut bands, raw_header_rows, &cols, &sub_rules);
+    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols, rects);
     let group_spans =
         multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
-    if grouped.len() < header_rows + 2
+    if grouped.len() < header_rows + min_body
         || !passes_table_guardrails(&grouped, &cols, page_width, false)
+        || !has_single_hrule_tabular_proof(
+            &grouped,
+            header_rows,
+            &cols,
+            page_width,
+            !sub_rules.is_empty(),
+        )
     {
-        return None;
-    }
-    if !has_single_hrule_tabular_proof(&grouped, header_rows, &cols, page_width) {
         return None;
     }
     let bbox = single_hrule_table_bbox(rule, &grouped, &cols)?;
@@ -97,14 +109,37 @@ fn build_single_hrule_table(
     {
         return None;
     }
-    let table = build_table_from_bands(
+    assemble_single_hrule_table(
         page,
+        rule,
+        bbox,
         &grouped,
         &cols,
+        header_rows,
+        &sub_rules,
+        &group_spans,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_single_hrule_table(
+    page: PageIndex,
+    rule: &HorizontalRule,
+    bbox: BBox,
+    grouped: &[RowBand],
+    cols: &[ColInterval],
+    header_rows: usize,
+    sub_rules: &[HorizontalRule],
+    group_spans: &[GroupRowSpan],
+) -> Option<DetectedClusterTable> {
+    let table = build_table_from_bands(
+        page,
+        grouped,
+        cols,
         Some((bbox, &[], Some(rule.y))),
         header_rows,
-        &[],
-        &group_spans,
+        sub_rules,
+        group_spans,
         true,
     )?;
     let divider_y = table
@@ -113,11 +148,43 @@ fn build_single_hrule_table(
         .copied()
         .filter(|&b| b <= rule.y && rule.y <= table.bbox.top.0)
         .unwrap_or(rule.y);
+    let used_line_indices = merge_single_hrule_used_indices(rule, sub_rules);
     Some(DetectedClusterTable {
         table,
         double_rule_ys: vec![divider_y],
-        used_line_indices: rule.line_indices.clone(),
+        used_line_indices,
     })
+}
+
+fn collect_single_hrule_sub_rules(
+    rule: &HorizontalRule,
+    all_rules: &[HorizontalRule],
+    header_top: f32,
+) -> Vec<HorizontalRule> {
+    all_rules
+        .iter()
+        .filter(|sr| {
+            sr.y > rule.y + 1.0
+                && sr.y < header_top - 1.0
+                && sr.left >= rule.left - RULE_EDGE_TOL
+                && sr.right <= rule.right + RULE_EDGE_TOL
+                && sr.width() < rule.width() * RULE_OVERLAP_MIN_RATIO
+        })
+        .cloned()
+        .collect()
+}
+
+fn merge_single_hrule_used_indices(
+    rule: &HorizontalRule,
+    sub_rules: &[HorizontalRule],
+) -> Vec<usize> {
+    let mut used = rule.line_indices.clone();
+    for sr in sub_rules {
+        used.extend_from_slice(&sr.line_indices);
+    }
+    used.sort_unstable();
+    used.dedup();
+    used
 }
 
 fn single_hrule_table_bbox(
@@ -156,6 +223,7 @@ fn collect_header_above_rule(
             other.y > rule.y + 2.0
                 && other.right >= rule.left - 6.0
                 && other.left <= rule.right + 6.0
+                && other.width() >= rule.width() * 0.80
         })
         .map(|other| other.y - 0.5)
         .fold(rule.y + 42.0, f32::min);
@@ -205,6 +273,7 @@ fn collect_body_below_rule(
     all_rules: &[HorizontalRule],
     page_box: BBox,
     spans: &[StyledSpan],
+    min_body: usize,
 ) -> Option<Vec<RowBand>> {
     let stop_y = all_rules
         .iter()
@@ -261,7 +330,7 @@ fn collect_body_below_rule(
         }
         body.push(band);
     }
-    (body.len() >= 3).then_some(body)
+    (body.len() >= min_body).then_some(body)
 }
 
 fn has_single_hrule_tabular_proof(
@@ -269,10 +338,12 @@ fn has_single_hrule_tabular_proof(
     header_rows: usize,
     cols: &[ColInterval],
     page_width: f32,
+    has_sub_rules: bool,
 ) -> bool {
     let header = &grouped[..header_rows];
     let body = &grouped[header_rows..];
-    if body.len() < 3 || cols.len() < 3 || has_prose_wall_column(grouped, cols) {
+    let min_body = if has_sub_rules { 2 } else { 3 };
+    if body.len() < min_body || cols.len() < 3 || has_prose_wall_column(grouped, cols) {
         return false;
     }
     if header.iter().any(|b| b.text().matches('/').count() >= 2)
@@ -284,5 +355,10 @@ fn has_single_hrule_tabular_proof(
         .iter()
         .filter(|&&col| column_is_numeric_or_quantity(body, col))
         .count();
-    numeric_cols >= 2 && cell_fill_ratio(grouped, cols) >= 0.65
+    let min_num_cols = if has_sub_rules && body.len() == 2 {
+        3
+    } else {
+        2
+    };
+    numeric_cols >= min_num_cols && cell_fill_ratio(grouped, cols) >= 0.65
 }

@@ -232,6 +232,7 @@ fn detect_ruled_vertical_tables(
                 if body.is_empty() {
                     continue;
                 }
+                let body = merge_wrapped_body_bands(body, 0, &cols, rects);
                 append_owned_slot_records(
                     body,
                     *ys.last().unwrap(),

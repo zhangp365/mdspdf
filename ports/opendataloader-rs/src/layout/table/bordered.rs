@@ -1466,7 +1466,7 @@ fn coarse_sub_bands_are_records(
     if bands.len() == 2 {
         return two_sub_bands_are_distinct_records(row_idx, bands);
     }
-    if bands.len() < 3 {
+    if bands.len() < 3 || is_centered_sandwich_sub_bands(bands) || sub_bands_look_like_multiline_wrap(bands) {
         return false;
     }
     let multi_col = bands.iter().filter(|b| b.occupied_cols >= 2).count();
@@ -1499,6 +1499,40 @@ fn coarse_sub_bands_are_records(
         && aligned_cols * 10 >= non_empty_cols * 7
         && !bands_look_like_hyphenated_header(bands)
         && !bands_look_like_wrapped_prose(bands)
+}
+
+fn is_centered_sandwich_sub_bands(bands: &[CoarseSubBand]) -> bool {
+    if bands.len() != 3 {
+        return false;
+    }
+    let col_count = bands[0].contents_by_col.len();
+    let mid_disjoint = (0..col_count).all(|c| {
+        bands[1].contents_by_col[c].is_empty()
+            || (bands[0].contents_by_col[c].is_empty() && bands[2].contents_by_col[c].is_empty())
+    });
+    let top_bot_shared = (0..col_count).any(|c| {
+        !bands[0].contents_by_col[c].is_empty() && !bands[2].contents_by_col[c].is_empty()
+    });
+    mid_disjoint && top_bot_shared
+}
+
+fn sub_bands_look_like_multiline_wrap(bands: &[CoarseSubBand]) -> bool {
+    let cont_rows = bands
+        .iter()
+        .skip(1)
+        .filter(|b| {
+            !b.has_numeric
+                && b.contents_by_col.first().is_some_and(Vec::is_empty)
+                && b.contents_by_col.iter().skip(1).any(|bucket| {
+                    let txt = collect_bucket_plain_text(bucket);
+                    txt.trim()
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase() || matches!(c, '•' | '·'))
+                })
+        })
+        .count();
+    cont_rows >= 2 && cont_rows * 2 >= bands.len().saturating_sub(1)
 }
 
 fn bands_look_like_key_value_records(row_idx: usize, bands: &[CoarseSubBand]) -> bool {

@@ -650,9 +650,11 @@ fn assemble_banded_table(
 ) -> Option<DetectedClusterTable> {
     let width = (hdr.right.0 - hdr.left.0).max(1.0);
     let initial_cols = extract_column_intervals(&all_bands[header_rows..], &all_bands);
-    let bands = refine_ruled_segment_bands(all_bands, header_rows, &initial_cols);
+    let mut bands = refine_ruled_segment_bands(all_bands, header_rows, &initial_cols);
     let cols = extract_ruled_columns(&bands, header_rows, &[])?;
-    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols);
+    let header_rows =
+        multirow::collapse_single_tier_wrapped_header(&mut bands, header_rows, &cols, &[], true);
+    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols, coalesced);
     let group_spans =
         multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
     let bot_y = body_bottom.min(grouped.last()?.bottom_y - 2.0);

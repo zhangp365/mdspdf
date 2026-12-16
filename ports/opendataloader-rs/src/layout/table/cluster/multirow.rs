@@ -213,12 +213,23 @@ fn absorb_script_into_host(host: &mut RowBand, script: RowBand) {
     rebuild_band_runs_from_raw(host);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HeaderColSpan {
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RecordGapLimit(f32);
+
 pub(super) fn collapse_centered_multirow_headers(
     bands: &mut Vec<RowBand>,
     mut header_rows: usize,
     cols: &[ColInterval],
     sub_rules: &[HorizontalRule],
 ) -> usize {
+    header_rows =
+        collapse_single_tier_wrapped_header(bands, header_rows, cols, sub_rules, false);
     if header_rows < 3 || cols.len() < 2 || header_rows > bands.len() {
         return header_rows;
     }
@@ -237,6 +248,313 @@ pub(super) fn collapse_centered_multirow_headers(
         }
     }
     header_rows
+}
+
+pub(super) fn collapse_single_tier_wrapped_header(
+    bands: &mut Vec<RowBand>,
+    header_rows: usize,
+    cols: &[ColInterval],
+    sub_rules: &[HorizontalRule],
+    in_shaded_header: bool,
+) -> usize {
+    if !(2..=6).contains(&header_rows) || header_rows > bands.len() || cols.len() < 2 {
+        return header_rows;
+    }
+    let header = &bands[..header_rows];
+    if header_has_internal_sub_rule(header, sub_rules)
+        || header_has_multilevel_parent_span(header, cols)
+        || !is_single_tier_wrapped_header(header, cols, in_shaded_header)
+    {
+        return header_rows;
+    }
+    let drained: Vec<RowBand> = bands.drain(0..header_rows).collect();
+    let refs: Vec<&RowBand> = drained.iter().collect();
+    let merged = merge_row_band_slice(&refs);
+    bands.insert(0, merged);
+    1
+}
+
+pub(super) fn detect_unruled_centered_header_rows(bands: &[RowBand], cols: &[ColInterval]) -> usize {
+    if bands.len() < 4 || cols.len() < 3 {
+        return 1;
+    }
+    let max_scan = 5.min(bands.len().saturating_sub(2));
+    let Some(first_data) = (2..=max_scan).find(|&idx| {
+        band_is_numeric_data_row(&bands[idx], cols)
+            && bands
+                .get(idx + 1)
+                .is_some_and(|next| band_is_numeric_data_row(next, cols))
+    }) else {
+        return 1;
+    };
+    let prefix = &bands[..first_data];
+    if prefix.iter().any(|b| count_numeric_runs(b) >= 2) {
+        return 1;
+    }
+    if header_has_multilevel_parent_span(prefix, cols) {
+        return 1;
+    }
+    if has_vertically_centered_col(prefix, cols) && header_bands_compact(prefix) {
+        first_data
+    } else {
+        1
+    }
+}
+
+fn band_is_numeric_data_row(band: &RowBand, cols: &[ColInterval]) -> bool {
+    count_occupied_cols(band, cols) >= 3.min(cols.len()) && count_numeric_runs(band) >= 2
+}
+
+fn count_numeric_runs(band: &RowBand) -> usize {
+    band.runs
+        .iter()
+        .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+        .count()
+}
+
+fn header_has_internal_sub_rule(header: &[RowBand], sub_rules: &[HorizontalRule]) -> bool {
+    let (Some(first), Some(last)) = (header.first(), header.last()) else {
+        return false;
+    };
+    sub_rules
+        .iter()
+        .any(|sr| sr.y < first.top_y - 0.5 && sr.y > last.bottom_y + 0.5)
+}
+
+fn header_bands_compact(header: &[RowBand]) -> bool {
+    header.windows(2).all(|w| {
+        let fs = w[0].font_size.max(w[1].font_size).max(6.0);
+        let dy = (w[0].baseline - w[1].baseline).max(0.0);
+        dy <= fs * 1.95
+    })
+}
+
+fn is_single_tier_wrapped_header(
+    header: &[RowBand],
+    cols: &[ColInterval],
+    in_shaded_header: bool,
+) -> bool {
+    if !header_bands_compact(header) {
+        return false;
+    }
+    let occ_per_band: Vec<Vec<usize>> = header
+        .iter()
+        .map(|b| occupied_col_indices(b, cols))
+        .collect();
+    let max_single = occ_per_band.iter().map(Vec::len).max().unwrap_or(0);
+    let mut union_mask = vec![false; cols.len()];
+    for occ in &occ_per_band {
+        for &c in occ {
+            union_mask[c] = true;
+        }
+    }
+    let union_cols = union_mask.iter().filter(|&&v| v).count();
+    if union_cols < 2 {
+        return false;
+    }
+    if has_vertically_centered_col(header, cols) {
+        return true;
+    }
+    if in_shaded_header && union_cols >= max_single {
+        return true;
+    }
+    header.len() <= 3 && union_cols > max_single && max_single < cols.len()
+}
+
+fn has_vertically_centered_col(header: &[RowBand], cols: &[ColInterval]) -> bool {
+    if header.len() < 3 {
+        return false;
+    }
+    let first = occupied_col_indices(&header[0], cols);
+    let last = occupied_col_indices(&header[header.len() - 1], cols);
+    (0..cols.len()).any(|c| {
+        !first.contains(&c)
+            && !last.contains(&c)
+            && header[1..header.len() - 1]
+                .iter()
+                .any(|b| band_occupies_col(b, cols[c]))
+    })
+}
+
+pub(super) fn header_has_multilevel_parent_span(header: &[RowBand], cols: &[ColInterval]) -> bool {
+    if header.len() < 2 || cols.len() < 2 {
+        return false;
+    }
+    let top = &header[0];
+    if count_numeric_runs(top) > 0 {
+        return false;
+    }
+    if top.runs.len() == 1 {
+        let r = &top.runs[0];
+        let covered = cols
+            .iter()
+            .filter(|c| r.bbox.right.0 > c.left + 2.0 && r.bbox.left.0 < c.right - 2.0)
+            .count();
+        if covered >= 2 {
+            return true;
+        }
+    }
+    let next = &header[1];
+    if top
+        .runs
+        .iter()
+        .enumerate()
+        .any(|(idx, run)| infer_unruled_parent_col_span(run, idx, &top.runs, next, cols).is_some())
+    {
+        return true;
+    }
+    if header.len() >= 3 {
+        let bottom = header.last().unwrap();
+        return top_has_centered_parent_over_bottom(top, bottom, cols);
+    }
+    false
+}
+
+fn top_has_centered_parent_over_bottom(
+    top: &RowBand,
+    bottom: &RowBand,
+    cols: &[ColInterval],
+) -> bool {
+    let top_occ = occupied_col_indices(top, cols);
+    let bot_occ = occupied_col_indices(bottom, cols);
+    if top_occ.is_empty() || bot_occ.len() < 2 || bot_occ.len() <= top_occ.len() {
+        return false;
+    }
+    for run in &top.runs {
+        let rcx = run.bbox.center().0.0;
+        let Some(c_mid) = (0..cols.len()).min_by(|&a, &b| {
+            (cols[a].center() - rcx)
+                .abs()
+                .total_cmp(&(cols[b].center() - rcx).abs())
+        }) else {
+            continue;
+        };
+        let mut s = c_mid;
+        while s > 0 && !top_occ.contains(&(s - 1)) && bot_occ.contains(&(s - 1)) {
+            s -= 1;
+        }
+        let mut e = c_mid;
+        while e + 1 < cols.len() && !top_occ.contains(&(e + 1)) && bot_occ.contains(&(e + 1)) {
+            e += 1;
+        }
+        if e > s && (s..=e).all(|c| bot_occ.contains(&c)) {
+            let group_center = 0.5 * (cols[s].left + cols[e].right);
+            let group_w = (cols[e].right - cols[s].left).max(1.0);
+            if (rcx - group_center).abs() <= group_w * 0.25 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn infer_unruled_parent_col_span(
+    run: &TokenRun,
+    run_idx: usize,
+    top_runs: &[TokenRun],
+    next_band: &RowBand,
+    cols: &[ColInterval],
+) -> Option<HeaderColSpan> {
+    if cols.len() < 2 || looks_numeric_or_quantity_cell(run.text.trim()) {
+        return None;
+    }
+    if let Some(span) = physical_parent_col_span(run, next_band, cols) {
+        return Some(span);
+    }
+    let rcx = run.bbox.center().0.0;
+    let start_col = (0..cols.len()).min_by(|&a, &b| {
+        (cols[a].center() - rcx)
+            .abs()
+            .total_cmp(&(cols[b].center() - rcx).abs())
+    })?;
+    if !band_occupies_col(next_band, cols[start_col]) {
+        return None;
+    }
+    let end_col = extend_unruled_parent_end_col(run_idx, start_col, top_runs, next_band, cols);
+    if end_col <= start_col {
+        return None;
+    }
+    let group_left = cols[start_col].left;
+    let group_right = cols[end_col].right;
+    let group_center = 0.5 * (group_left + group_right);
+    let group_w = (group_right - group_left).max(1.0);
+    let centered_over_group = (rcx - group_center).abs() <= group_w * 0.36
+        || (rcx >= cols[start_col].center() - 4.0 && rcx <= cols[end_col].center() + 4.0);
+    let sub_labels_sibling = (start_col..=end_col).all(|c| {
+        next_band.runs.iter().any(|r| {
+            r.bbox.right.0 >= cols[c].left - 1.0
+                && r.bbox.left.0 <= cols[c].right + 1.0
+                && is_sub_header_label(r.text.trim())
+        })
+    });
+    if centered_over_group && (sub_labels_sibling || (rcx - group_center).abs() <= group_w * 0.22) {
+        Some(HeaderColSpan { start_col, end_col })
+    } else {
+        None
+    }
+}
+
+fn physical_parent_col_span(
+    run: &TokenRun,
+    next_band: &RowBand,
+    cols: &[ColInterval],
+) -> Option<HeaderColSpan> {
+    let s = (0..cols.len()).find(|&c| run.bbox.left.0 < cols[c].right - 1.0)?;
+    let e = (0..cols.len())
+        .rev()
+        .find(|&c| run.bbox.right.0 > cols[c].left + 1.0)?;
+    (e > s && (s..=e).all(|c| band_occupies_col(next_band, cols[c]))).then_some(HeaderColSpan {
+        start_col: s,
+        end_col: e,
+    })
+}
+
+fn extend_unruled_parent_end_col(
+    run_idx: usize,
+    start_col: usize,
+    top_runs: &[TokenRun],
+    next_band: &RowBand,
+    cols: &[ColInterval],
+) -> usize {
+    let next_run_left = top_runs
+        .get(run_idx + 1)
+        .map_or(f32::INFINITY, |nr| nr.bbox.left.0);
+    let mut end_col = start_col;
+    while end_col + 1 < cols.len() {
+        let cand = end_col + 1;
+        let occupied_in_top = top_runs.iter().enumerate().any(|(j, other)| {
+            j != run_idx
+                && other.bbox.right.0 >= cols[cand].left - 1.0
+                && other.bbox.left.0 <= cols[cand].right + 1.0
+        });
+        if occupied_in_top
+            || cols[cand].center() >= next_run_left - 2.0
+            || !band_occupies_col(next_band, cols[cand])
+        {
+            break;
+        }
+        end_col = cand;
+    }
+    end_col
+}
+
+fn is_sub_header_label(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 16 {
+        return false;
+    }
+    let bytes = t.as_bytes();
+    let looks_year = bytes.len() >= 4
+        && bytes.len() <= 6
+        && ((bytes[0] == b'1' && bytes[1] == b'9') || (bytes[0] == b'2' && bytes[1] == b'0'))
+        && bytes[2].is_ascii_digit()
+        && bytes[3].is_ascii_digit();
+    looks_year
+        || t.contains("同比")
+        || t.contains("环比")
+        || t.contains("累计")
+        || t.contains('%')
+        || t.chars().count() <= 8
 }
 
 fn is_centered_header_multirow_band(
@@ -532,4 +850,324 @@ pub(super) fn split_grouped_slot_with_multirow(
         }
     }
     (primary, group_spans)
+}
+
+pub(super) fn merge_centered_body_sandwich_records(
+    bands: &mut Vec<RowBand>,
+    header_rows: usize,
+    cols: &[ColInterval],
+) {
+    if cols.len() < 3 || bands.len() < header_rows + 3 {
+        return;
+    }
+    let mut out = Vec::with_capacity(bands.len());
+    let drained = std::mem::take(bands);
+    let mut i = 0usize;
+    while i < drained.len() {
+        if i >= header_rows
+            && i + 2 < drained.len()
+            && is_centered_body_sandwich(&drained, i, cols)
+        {
+            let refs = [&drained[i], &drained[i + 1], &drained[i + 2]];
+            out.push(merge_row_band_slice(&refs));
+            i += 3;
+            continue;
+        }
+        out.push(drained[i].clone());
+        i += 1;
+    }
+    *bands = out;
+}
+
+fn is_centered_body_sandwich(bands: &[RowBand], idx: usize, cols: &[ColInterval]) -> bool {
+    let top = &bands[idx];
+    let mid = &bands[idx + 1];
+    let bot = &bands[idx + 2];
+    let occ_top = occupied_col_indices(top, cols);
+    let occ_mid = occupied_col_indices(mid, cols);
+    let occ_bot = occupied_col_indices(bot, cols);
+    if occ_top.is_empty() || occ_mid.is_empty() || occ_bot.is_empty() {
+        return false;
+    }
+    let mid_disjoint = occ_mid
+        .iter()
+        .all(|c| !occ_top.contains(c) && !occ_bot.contains(c));
+    let top_bot_shared = occ_top.iter().any(|c| occ_bot.contains(c));
+    if !mid_disjoint || !top_bot_shared {
+        return false;
+    }
+    if count_numeric_runs(bot) >= 2 || occ_mid.iter().all(|&c| c == 0) {
+        return false;
+    }
+    if !occ_top.contains(&0) && !occ_bot.contains(&0) {
+        return false;
+    }
+    let mut union_mask = vec![false; cols.len()];
+    for &c in occ_top.iter().chain(&occ_mid).chain(&occ_bot) {
+        union_mask[c] = true;
+    }
+    let union_cols = union_mask.iter().filter(|&&v| v).count();
+    let max_part = occ_top.len().max(occ_mid.len()).max(occ_bot.len());
+    if union_cols < 3 || union_cols <= max_part {
+        return false;
+    }
+    let dy1 = top.baseline - mid.baseline;
+    let dy2 = mid.baseline - bot.baseline;
+    let total = dy1 + dy2;
+    let fs = top.font_size.max(mid.font_size).max(bot.font_size).max(6.0);
+    if dy1 <= 0.5 || dy2 <= 0.5 || dy1 > fs * 1.65 || dy2 > fs * 1.65 || total > fs * 2.75 {
+        return false;
+    }
+    if dy1.min(dy2) < dy1.max(dy2) * 0.35 {
+        return false;
+    }
+    if let Some(after) = bands.get(idx + 3)
+        && bot.baseline - after.baseline < total * 0.45
+    {
+        return false;
+    }
+    true
+}
+
+pub(super) fn merge_bimodal_multiline_records(
+    bands: &mut Vec<RowBand>,
+    header_rows: usize,
+    cols: &[ColInterval],
+) {
+    if cols.len() < 3 || bands.len() < header_rows + 6 {
+        return;
+    }
+    let body = &bands[header_rows..];
+    let Some(limit) = compute_bimodal_wrap_gap_limit(body) else {
+        return;
+    };
+    let numeric_rows = body
+        .iter()
+        .filter(|b| count_numeric_runs(b) >= 2)
+        .count();
+    if numeric_rows * 2 >= body.len() {
+        return;
+    }
+    let col0_rows = body.iter().filter(|b| band_occupies_col(b, cols[0])).count();
+    let col0_sparse = col0_rows * 2 < body.len();
+
+    let mut out: Vec<RowBand> = Vec::with_capacity(bands.len());
+    let mut last_baseline: Option<f32> = None;
+    for (idx, band) in std::mem::take(bands).into_iter().enumerate() {
+        if idx > header_rows
+            && let Some(prev_base) = last_baseline
+            && let Some(prev) = out.last_mut()
+            && should_merge_bimodal_continuation(
+                prev,
+                &band,
+                prev_base,
+                limit,
+                cols,
+                col0_sparse,
+            )
+        {
+            last_baseline = Some(band.baseline);
+            prev.bottom_y = prev.bottom_y.min(band.bottom_y);
+            prev.runs.extend(band.runs);
+            prev.raw_tokens.extend(band.raw_tokens);
+            continue;
+        }
+        last_baseline = Some(band.baseline);
+        out.push(band);
+    }
+    *bands = out;
+}
+
+fn compute_bimodal_wrap_gap_limit(body: &[RowBand]) -> Option<RecordGapLimit> {
+    let mut gaps: Vec<f32> = body
+        .windows(2)
+        .map(|w| (w[0].baseline - w[1].baseline).max(0.0))
+        .filter(|&g| g > 0.5)
+        .collect();
+    if gaps.len() < 5 {
+        return None;
+    }
+    gaps.sort_by(f32::total_cmp);
+    let tight_gap = gaps[gaps.len() / 4];
+    if tight_gap <= 1.0 {
+        return None;
+    }
+    let large_gaps = gaps
+        .iter()
+        .filter(|&&g| g >= tight_gap * 1.45 && g >= tight_gap + 4.0)
+        .count();
+    let tight_count = gaps.iter().filter(|&&g| g <= tight_gap * 1.25).count();
+    if large_gaps < 2 || tight_count * 10 < gaps.len() * 4 {
+        return None;
+    }
+    Some(RecordGapLimit((tight_gap * 1.35).min(tight_gap + 5.5)))
+}
+
+fn should_merge_bimodal_continuation(
+    prev: &RowBand,
+    curr: &RowBand,
+    prev_base: f32,
+    limit: RecordGapLimit,
+    cols: &[ColInterval],
+    col0_sparse: bool,
+) -> bool {
+    let gap = (prev_base - curr.baseline).max(0.0);
+    if gap > limit.0 || count_numeric_runs(curr) >= 2 {
+        return false;
+    }
+    let has_col0 = band_occupies_col(curr, cols[0]);
+    if has_col0 {
+        if col0_sparse {
+            return false;
+        }
+        let col0_lower = curr.runs.iter().any(|r| {
+            r.bbox.right.0 >= cols[0].left - 1.0
+                && r.bbox.left.0 <= cols[0].right + 1.0
+                && r.text.trim().chars().next().is_some_and(char::is_lowercase)
+        });
+        if !col0_lower {
+            return false;
+        }
+    }
+    let has_continuation_cue = curr.runs.iter().any(|r| {
+        let t = r.text.trim();
+        t.chars()
+            .next()
+            .is_some_and(|c| c.is_lowercase() || matches!(c, '•' | '·' | '-' | '–' | '('))
+    });
+    let shared_text_cols = cols
+        .iter()
+        .filter(|&&c| band_occupies_col(prev, c) && band_occupies_col(curr, c))
+        .count();
+    has_continuation_cue || shared_text_cols >= 2
+}
+
+pub(super) fn merge_zebra_block_multiline_records(
+    bands: &mut Vec<RowBand>,
+    header_rows: usize,
+    cols: &[ColInterval],
+    rects: &[FilledRect],
+) {
+    if cols.len() < 3 || bands.len() < header_rows + 5 || rects.is_empty() {
+        return;
+    }
+    let body = &bands[header_rows..];
+    let numeric_rows = body
+        .iter()
+        .filter(|b| count_numeric_runs(b) >= 2)
+        .count();
+    if numeric_rows * 2 >= body.len() {
+        return;
+    }
+    let table_left = cols.first().map_or(0.0, |c| c.left);
+    let table_right = cols.last().map_or(0.0, |c| c.right);
+    let table_w = (table_right - table_left).max(1.0);
+    let pitch = median_body_baseline_pitch(body);
+    if pitch <= 1.0 {
+        return;
+    }
+    let blocks = collect_multiline_zebra_blocks(body, rects, table_left, table_right, table_w, pitch);
+    if blocks.len() < 2 {
+        return;
+    }
+    let mut out: Vec<RowBand> = Vec::with_capacity(bands.len());
+    let mut prev_zone: Option<i32> = None;
+    for (idx, band) in std::mem::take(bands).into_iter().enumerate() {
+        let cy = 0.5 * (band.top_y + band.bottom_y);
+        let zone = zebra_zone_id(cy, &blocks);
+        if idx > header_rows
+            && prev_zone == Some(zone)
+            && let Some(prev) = out.last_mut()
+            && should_merge_zebra_zone_continuation(&band, cols)
+        {
+            prev.bottom_y = prev.bottom_y.min(band.bottom_y);
+            prev.runs.extend(band.runs);
+            prev.raw_tokens.extend(band.raw_tokens);
+            continue;
+        }
+        prev_zone = Some(zone);
+        out.push(band);
+    }
+    *bands = out;
+}
+
+fn median_body_baseline_pitch(body: &[RowBand]) -> f32 {
+    let mut gaps: Vec<f32> = body
+        .windows(2)
+        .map(|w| (w[0].baseline - w[1].baseline).max(0.0))
+        .filter(|&g| g > 0.5)
+        .collect();
+    if gaps.is_empty() {
+        return 0.0;
+    }
+    gaps.sort_by(f32::total_cmp);
+    gaps[gaps.len() / 2]
+}
+
+fn collect_multiline_zebra_blocks(
+    body: &[RowBand],
+    rects: &[FilledRect],
+    table_left: f32,
+    table_right: f32,
+    table_w: f32,
+    pitch: f32,
+) -> Vec<(f32, f32)> {
+    let top_y = body.first().map_or(0.0, |b| b.top_y) + 4.0;
+    let bot_y = body.last().map_or(0.0, |b| b.bottom_y) - 4.0;
+    let mut blocks: Vec<(f32, f32)> = Vec::new();
+    for rect in rects {
+        if rect.color_uncertain
+            || rect.fill_color.is_transparent()
+            || (rect.fill_color.r >= 248 && rect.fill_color.g >= 248 && rect.fill_color.b >= 248)
+        {
+            continue;
+        }
+        let rb = rect.bbox;
+        let ov_x = (rb.right.0.min(table_right) - rb.left.0.max(table_left)).max(0.0);
+        if ov_x < table_w * 0.80 || rb.height().0 < pitch * 2.2 || rb.top.0 > top_y || rb.bottom.0 < bot_y {
+            continue;
+        }
+        let inside = body
+            .iter()
+            .filter(|b| {
+                let cy = 0.5 * (b.top_y + b.bottom_y);
+                cy <= rb.top.0 + 1.0 && cy >= rb.bottom.0 - 1.0
+            })
+            .count();
+        if inside >= 2 {
+            blocks.push((rb.bottom.0, rb.top.0));
+        }
+    }
+    blocks.sort_by(|a, b| b.1.total_cmp(&a.1));
+    blocks
+}
+
+fn zebra_zone_id(cy: f32, blocks: &[(f32, f32)]) -> i32 {
+    for (i, &(bot, top)) in blocks.iter().enumerate() {
+        if cy > top + 1.0 {
+            return (i as i32) * 2;
+        }
+        if cy >= bot - 1.0 {
+            return (i as i32) * 2 + 1;
+        }
+    }
+    (blocks.len() as i32) * 2
+}
+
+fn should_merge_zebra_zone_continuation(curr: &RowBand, cols: &[ColInterval]) -> bool {
+    if count_numeric_runs(curr) >= 2 {
+        return false;
+    }
+    if band_occupies_col(curr, cols[0]) {
+        return false;
+    }
+    let starts_new_labeled_item = curr.runs.iter().any(|r| {
+        let cx = r.bbox.center().0.0;
+        if cx < cols[1].left - 2.0 || cx > cols[1].right + 2.0 {
+            return false;
+        }
+        let t = r.text.trim();
+        t.ends_with(':') && t.chars().any(|c| c.is_ascii_digit())
+    });
+    !starts_new_labeled_item
 }
