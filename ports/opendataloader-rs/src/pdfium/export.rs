@@ -19,6 +19,13 @@ const FIGURE_PADDING_PT: f32 = 4.0;
 const MAX_RAW_JPEG_BYTES: usize = 64 * 1024 * 1024;
 const MIN_FULL_PAGE_IMAGE_OVERLAP: f32 = 0.995;
 
+pub(super) struct ImageData {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) format: ExportedPixelFormat,
+    pub(super) data: Vec<u8>,
+}
+
 pub(super) fn export_document_assets(
     document: &Document<'_>,
     raw_pages: &[RawPage],
@@ -171,15 +178,14 @@ fn export_full_page_image(
     is_vector_figure: bool,
 ) -> Result<Option<LayoutNode>, ExtractError> {
     let bbox = geometry.effective_box();
-    let Some((width, height, format, pixels)) =
-        render_page_crop(pdf_page, geometry, bbox, config, config.max_figure_pixels)?
+    let Some(image) = render_page_crop(pdf_page, geometry, bbox, config, config.max_figure_pixels)?
     else {
         return Ok(None);
     };
-    if is_visually_blank_image(format, &pixels) {
+    if is_visually_blank_image(image.format, &image.data) {
         return Ok(None);
     }
-    let file = write_exported_image(sink, page, width, height, format, pixels, is_vector_figure)?;
+    let file = write_exported_image(sink, page, image, is_vector_figure)?;
     Ok(Some(LayoutNode::LineArt(LineArtNode {
         id: None,
         page,
@@ -296,7 +302,7 @@ fn export_image_node(
         node.asset_file = Some(file_name);
         return Ok(());
     }
-    let Some((width, height, format, pixels)) = extract_image_pixels(
+    let Some(image) = extract_image_pixels(
         document,
         pdf_page,
         geometry,
@@ -310,13 +316,11 @@ fn export_image_node(
         sink.record_skipped(page_index, "bitmap_decode_failed");
         return Ok(());
     };
-    if is_visually_blank_image(format, &pixels) {
+    if is_visually_blank_image(image.format, &image.data) {
         sink.record_skipped(page_index, "blank_image");
         return Ok(());
     }
-    node.asset_file = Some(write_exported_image(
-        sink, page_index, width, height, format, pixels, false,
-    )?);
+    node.asset_file = Some(write_exported_image(sink, page_index, image, false)?);
     Ok(())
 }
 
@@ -347,10 +351,12 @@ fn try_export_raw_jpeg(
     write_exported_image(
         sink,
         page_index,
-        img.pixel_width,
-        img.pixel_height,
-        ExportedPixelFormat::Jpeg,
-        jpeg,
+        ImageData {
+            width: img.pixel_width,
+            height: img.pixel_height,
+            format: ExportedPixelFormat::Jpeg,
+            data: jpeg,
+        },
         false,
     )
     .map(Some)
@@ -366,13 +372,17 @@ fn extract_image_pixels(
     colorspace: Option<c_int>,
     upright_unclipped: bool,
     config: &AssetExportConfig,
-) -> Result<Option<(u32, u32, ExportedPixelFormat, Vec<u8>)>, ExtractError> {
+) -> Result<Option<ImageData>, ExtractError> {
     let rendered = acquire_rendered_bitmap(document, pdf_page, handle.obj)
         .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false));
     if handle.in_form {
         let needs_crop = match &rendered {
             None => true,
-            Some((w, h, fmt, px)) => *w < 4 || *h < 4 || is_visually_blank_image(*fmt, px),
+            Some(image) => {
+                image.width < 4
+                    || image.height < 4
+                    || is_visually_blank_image(image.format, &image.data)
+            }
         };
         if needs_crop {
             return render_page_crop(
@@ -384,13 +394,13 @@ fn extract_image_pixels(
             );
         }
     }
-    let Some((rw, rh, rfmt, rpx)) = rendered else {
+    let Some(rendered) = rendered else {
         return Ok(acquire_native_bitmap(handle.obj)
             .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false)));
     };
     let can_upgrade_native = upright_unclipped
         && !is_oversampled_small_icon(img)
-        && rfmt != ExportedPixelFormat::Rgba8
+        && rendered.format != ExportedPixelFormat::Rgba8
         && matches!(
             colorspace,
             Some(
@@ -399,17 +409,18 @@ fn extract_image_pixels(
                     | ffi::FPDF_COLORSPACE_DEVICECMYK
             )
         )
-        && u64::from(img.pixel_width) * u64::from(img.pixel_height) > u64::from(rw) * u64::from(rh);
+        && u64::from(img.pixel_width) * u64::from(img.pixel_height)
+            > u64::from(rendered.width) * u64::from(rendered.height);
     if can_upgrade_native
         && let Some(native) = acquire_native_bitmap(handle.obj)
             .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false))
-        && native.0 >= rw
-        && native.1 >= rh
-        && !is_visually_blank_image(native.2, &native.3)
+        && native.width >= rendered.width
+        && native.height >= rendered.height
+        && !is_visually_blank_image(native.format, &native.data)
     {
         return Ok(Some(native));
     }
-    Ok(Some((rw, rh, rfmt, rpx)))
+    Ok(Some(rendered))
 }
 
 fn is_oversampled_small_icon(img: ImageBox) -> bool {
@@ -432,14 +443,11 @@ fn export_figure_node(
     if crop.width().0 < 20.0 || crop.height().0 < 20.0 {
         return Ok(());
     }
-    let Some((width, height, format, pixels)) =
-        render_page_crop(pdf_page, geometry, crop, config, config.max_figure_pixels)?
+    let Some(image) = render_page_crop(pdf_page, geometry, crop, config, config.max_figure_pixels)?
     else {
         return Ok(());
     };
-    node.asset_file = Some(write_exported_image(
-        sink, page_index, width, height, format, pixels, true,
-    )?);
+    node.asset_file = Some(write_exported_image(sink, page_index, image, true)?);
     Ok(())
 }
 
@@ -449,7 +457,7 @@ pub(super) fn render_page_crop(
     crop: BBox,
     config: &AssetExportConfig,
     max_pixels: u64,
-) -> Result<Option<(u32, u32, ExportedPixelFormat, Vec<u8>)>, ExtractError> {
+) -> Result<Option<ImageData>, ExtractError> {
     let w_pt = crop.width().0;
     let h_pt = crop.height().0;
     if w_pt <= 0.0 || h_pt <= 0.0 {
@@ -497,12 +505,15 @@ pub(super) fn render_page_crop(
 fn write_exported_image(
     sink: &mut dyn ImageAssetSink,
     page: PageIndex,
-    width: u32,
-    height: u32,
-    format: ExportedPixelFormat,
-    data: Vec<u8>,
+    image: ImageData,
     is_vector_figure: bool,
 ) -> Result<String, ExtractError> {
+    let ImageData {
+        width,
+        height,
+        format,
+        data,
+    } = image;
     let fingerprint = payload_fingerprint(format, width, height, &data);
     let written = sink.write_owned_image(OwnedExportImagePayload {
         page,
@@ -625,7 +636,7 @@ fn is_browser_safe_jpeg(data: &[u8]) -> bool {
         }
         let payload = &data[i + 2..i + seg_len];
         match marker {
-            0xc0 | 0xc1 | 0xc2 if payload.len() >= 6 => sof_components = Some(payload[5]),
+            0xc0..=0xc2 if payload.len() >= 6 => sof_components = Some(payload[5]),
             0xee if payload.len() >= 12 && payload.starts_with(b"Adobe") => {
                 adobe_transform = Some(payload[11]);
             }
@@ -701,7 +712,7 @@ fn is_visually_blank_image(format: ExportedPixelFormat, pixels: &[u8]) -> bool {
 fn read_raw_jpeg(obj: *mut c_void) -> Option<Vec<u8>> {
     let raw_len = unsafe { ffi::FPDFImageObj_GetImageDataRaw(obj, std::ptr::null_mut(), 0) };
     let len = usize::try_from(raw_len).ok()?;
-    if len < 4 || len > MAX_RAW_JPEG_BYTES {
+    if !(4..=MAX_RAW_JPEG_BYTES).contains(&len) {
         return None;
     }
     let mut buf = vec![0_u8; len];
@@ -732,11 +743,7 @@ fn acquire_native_bitmap(obj: *mut c_void) -> Option<Bitmap> {
     NonNull::new(native).map(|handle| Bitmap { handle })
 }
 
-fn decode_bitmap_pixels(
-    bitmap: &Bitmap,
-    max_pixels: u64,
-    force_rgb: bool,
-) -> Option<(u32, u32, ExportedPixelFormat, Vec<u8>)> {
+fn decode_bitmap_pixels(bitmap: &Bitmap, max_pixels: u64, force_rgb: bool) -> Option<ImageData> {
     let raw = bitmap.handle.as_ptr();
     let (w, h, stride, format, buffer) = unsafe {
         (
@@ -778,7 +785,12 @@ fn decode_bitmap_pixels(
     let row_bytes = width as usize * out_channels;
     let mut dst = vec![0; row_bytes.checked_mul(height as usize)?];
     convert_bitmap_rows(src, &mut dst, width as usize, stride, format, keep_alpha);
-    Some((width, height, out_fmt, dst))
+    Some(ImageData {
+        width,
+        height,
+        format: out_fmt,
+        data: dst,
+    })
 }
 
 fn convert_bitmap_rows(
@@ -908,27 +920,27 @@ mod tests {
 
     #[test]
     fn visually_blank_image_filters_transparent_and_white_strips() {
-        let ghost_strip = vec![255, 255, 255, 8].repeat(100);
+        let ghost_strip = [255, 255, 255, 8].repeat(100);
         assert!(is_visually_blank_image(
             ExportedPixelFormat::Rgba8,
             &ghost_strip
         ));
 
-        let solid_white = vec![255, 255, 255].repeat(100);
+        let solid_white = [255, 255, 255].repeat(100);
         assert!(is_visually_blank_image(
             ExportedPixelFormat::Rgb8,
             &solid_white
         ));
 
-        let mut white_logo_on_transparent = vec![255, 255, 255, 0].repeat(90);
-        white_logo_on_transparent.extend_from_slice(&vec![255, 255, 255, 255].repeat(10));
+        let mut white_logo_on_transparent = [255, 255, 255, 0].repeat(90);
+        white_logo_on_transparent.extend_from_slice(&[255, 255, 255, 255].repeat(10));
         assert!(!is_visually_blank_image(
             ExportedPixelFormat::Rgba8,
             &white_logo_on_transparent
         ));
 
-        let mut chart = vec![255, 255, 255].repeat(90);
-        chart.extend_from_slice(&vec![30, 80, 140].repeat(10));
+        let mut chart = [255, 255, 255].repeat(90);
+        chart.extend_from_slice(&[30, 80, 140].repeat(10));
         assert!(!is_visually_blank_image(ExportedPixelFormat::Rgb8, &chart));
     }
 }

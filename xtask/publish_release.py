@@ -19,6 +19,7 @@ REQUIRED_ARTIFACTS = (
     "ci-reports-linux-x64",
     "ci-reports-macos-arm64",
 )
+PUBLISHABLE_CI_EVENTS = ("push", "workflow_dispatch")
 NON_PRODUCT_PREFIXES = (".github/", "xtask/", "docs/")
 
 
@@ -59,17 +60,22 @@ def resolve_ci_run(repo: str, workflow: str, explicit_run_id: str | None) -> tup
     if explicit_run_id:
         run_id = int(explicit_run_id)
         run = gh_json("api", f"repos/{repo}/actions/runs/{run_id}")
+        if run.get("event") not in PUBLISHABLE_CI_EVENTS:
+            raise RuntimeError(f"CI run {run_id} 不能用于发布（event={run.get('event')}）")
         if run.get("conclusion") != "success":
             raise RuntimeError(f"CI run {run_id} 未成功（conclusion={run.get('conclusion')}）")
         if not has_required_artifacts(repo, run_id):
             raise RuntimeError(f"CI run {run_id} 缺少三平台完整未过期产物：{REQUIRED_ARTIFACTS}")
         return run_id, run["head_sha"]
 
-    payload = gh_json(
-        "api",
-        f"repos/{repo}/actions/workflows/{workflow}/runs?status=success&per_page=20",
-    )
-    for run in payload.get("workflow_runs", []):
+    runs = []
+    for event in PUBLISHABLE_CI_EVENTS:
+        payload = gh_json(
+            "api",
+            f"repos/{repo}/actions/workflows/{workflow}/runs?event={event}&status=success&per_page=20",
+        )
+        runs.extend(payload.get("workflow_runs", []))
+    for run in sorted(runs, key=lambda run: (run["created_at"], int(run["id"])), reverse=True):
         if run.get("conclusion") != "success":
             continue
         run_id = int(run["id"])

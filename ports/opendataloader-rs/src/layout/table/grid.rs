@@ -652,11 +652,11 @@ fn attach_near_bottom_rules(
                 continue;
             }
             let root = uf.find(h_count + vi);
-            if root_aligns_with_bottom_rule(root, h, h_lines, v_lines, uf) {
-                if candidate_root.is_none() || candidate_root == Some(root) {
-                    candidate_root = Some(root);
-                    matching_vs.push(vi);
-                }
+            if root_aligns_with_bottom_rule(root, h, h_lines, v_lines, uf)
+                && (candidate_root.is_none() || candidate_root == Some(root))
+            {
+                candidate_root = Some(root);
+                matching_vs.push(vi);
             }
         }
         if let Some(root) = candidate_root

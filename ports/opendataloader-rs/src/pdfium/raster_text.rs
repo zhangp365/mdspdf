@@ -1,4 +1,8 @@
-use super::{export::render_page_crop, geom::PageGeometry, handles::Page};
+use super::{
+    export::{ImageData, render_page_crop},
+    geom::PageGeometry,
+    handles::Page,
+};
 use crate::model::{AssetExportConfig, ExportedPixelFormat, ExtractError};
 
 const THUMBNAIL_MAX_PIXELS: u64 = 400_000;
@@ -13,7 +17,13 @@ pub(super) fn contains_text_bands(page: &Page<'_>) -> Result<bool, ExtractError>
         &AssetExportConfig::default(),
         THUMBNAIL_MAX_PIXELS,
     )?;
-    let Some((width, height, ExportedPixelFormat::Rgb8, pixels)) = thumbnail else {
+    let Some(ImageData {
+        width,
+        height,
+        format: ExportedPixelFormat::Rgb8,
+        data: pixels,
+    }) = thumbnail
+    else {
         return Ok(false);
     };
     let (width, height) = (width as usize, height as usize);

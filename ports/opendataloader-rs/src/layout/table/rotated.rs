@@ -1,4 +1,6 @@
-use super::{TableExtractionHints, extract_upright_page_tables_with_hints, mark_table_interior_lines};
+use super::{
+    TableExtractionHints, extract_upright_page_tables_with_hints, mark_table_interior_lines,
+};
 use crate::layout::{
     filter::{self, FilteredPage},
     line, paragraph,
@@ -161,8 +163,15 @@ fn process_turn_direction(
             continue;
         };
         let fs = median_font_size(&filtered.spans, &cluster);
-        if !cluster_passes_guardrails(filtered, used_lines, &cluster, cluster_bbox, turn, frame, fs)
-        {
+        if !cluster_passes_guardrails(
+            filtered,
+            used_lines,
+            &cluster,
+            cluster_bbox,
+            turn,
+            frame,
+            fs,
+        ) {
             continue;
         }
         let capture_box = build_capture_box(filtered, cluster_bbox, turn, fs);
@@ -616,8 +625,12 @@ fn build_companion_paragraphs(
     if local_page.spans.is_empty() {
         return Vec::new();
     }
-    let line_nodes =
-        line::build_page_lines_with_context(local_page, local_used_lines, local_table_boxes, config);
+    let line_nodes = line::build_page_lines_with_context(
+        local_page,
+        local_used_lines,
+        local_table_boxes,
+        config,
+    );
     paragraph::process_page_paragraphs(line_nodes)
         .into_iter()
         .filter(|node| matches!(node, LayoutNode::Paragraph(_) | LayoutNode::TextLine(_)))

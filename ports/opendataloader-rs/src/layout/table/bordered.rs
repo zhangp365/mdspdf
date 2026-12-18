@@ -1,6 +1,4 @@
-use super::{
-    TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span, split,
-};
+use super::{TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span, split};
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
     BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
@@ -1466,7 +1464,10 @@ fn coarse_sub_bands_are_records(
     if bands.len() == 2 {
         return two_sub_bands_are_distinct_records(row_idx, bands);
     }
-    if bands.len() < 3 || is_centered_sandwich_sub_bands(bands) || sub_bands_look_like_multiline_wrap(bands) {
+    if bands.len() < 3
+        || is_centered_sandwich_sub_bands(bands)
+        || sub_bands_look_like_multiline_wrap(bands)
+    {
         return false;
     }
     let multi_col = bands.iter().filter(|b| b.occupied_cols >= 2).count();

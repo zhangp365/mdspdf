@@ -218,12 +218,17 @@ class M3ConsistencyTests(unittest.TestCase):
                 self.assertTrue((out_args / f"{triple}.args.gn").is_file())
 
     def test_resolve_ci_run_skips_incomplete_and_expired_runs(self):
-        runs_payload = {
-            "workflow_runs": [
-                {"id": 103, "conclusion": "success", "head_sha": "aaa111"},
-                {"id": 102, "conclusion": "success", "head_sha": "bbb222"},
-                {"id": 101, "conclusion": "success", "head_sha": "ccc333"},
-            ]
+        runs_by_event = {
+            "push": [
+                {"id": 103, "conclusion": "success", "head_sha": "aaa111",
+                 "created_at": "2026-12-12T03:00:00Z"},
+                {"id": 101, "conclusion": "success", "head_sha": "ccc333",
+                 "created_at": "2026-12-12T01:00:00Z"},
+            ],
+            "workflow_dispatch": [
+                {"id": 102, "conclusion": "success", "head_sha": "bbb222",
+                 "created_at": "2026-12-12T02:00:00Z"},
+            ],
         }
         artifacts_by_run = {
             "repos/o/r/actions/runs/103/artifacts?per_page=100": {
@@ -239,13 +244,21 @@ class M3ConsistencyTests(unittest.TestCase):
 
         def fake_gh_json(*args):
             endpoint = args[1]
-            if endpoint.startswith("repos/o/r/actions/workflows/"):
-                return runs_payload
+            for event, runs in runs_by_event.items():
+                if endpoint == f"repos/o/r/actions/workflows/ci.yml/runs?event={event}&status=success&per_page=20":
+                    return {"workflow_runs": runs}
             return artifacts_by_run[endpoint]
 
         with patch("publish_release.gh_json", side_effect=fake_gh_json):
             run_id, sha = resolve_ci_run("o/r", "ci.yml", None)
         self.assertEqual((run_id, sha), (101, "ccc333"))
+
+    def test_resolve_ci_run_rejects_explicit_pull_request_run(self):
+        run = {"event": "pull_request", "conclusion": "success", "head_sha": "aaa111"}
+        with patch("publish_release.gh_json", return_value=run) as gh_json:
+            with self.assertRaisesRegex(RuntimeError, "event=pull_request"):
+                resolve_ci_run("o/r", "ci.yml", "103")
+        gh_json.assert_called_once_with("api", "repos/o/r/actions/runs/103")
 
     def test_publish_release_creates_new_and_promotes_existing_draft(self):
         self.assertEqual(validate_tag(" v0.9.0 "), "v0.9.0")

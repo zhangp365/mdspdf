@@ -192,18 +192,78 @@ fn zebra_multiline_text_blocks_merge_into_logical_records() {
         sb("Prognosis", 420.0, 686.0, 50.0, 9.0),
     ];
     let rows = [
-        (666.0, Some("Neurapraxia"), "Type 1:", "• Local myelin", "• Recovery within"),
-        (655.0, None, "• Focal conduction", "injury primarily", "minutes or days"),
-        (634.0, Some("Axonotmesis"), "Type 2:", "• Disruption of", "• Axonal regrowth"),
-        (623.0, None, "• Loss of nerve", "axonal continuity", "required for"),
-        (612.0, None, "conduction distally", "with degeneration", "full recovery"),
+        (
+            666.0,
+            Some("Neurapraxia"),
+            "Type 1:",
+            "• Local myelin",
+            "• Recovery within",
+        ),
+        (
+            655.0,
+            None,
+            "• Focal conduction",
+            "injury primarily",
+            "minutes or days",
+        ),
+        (
+            634.0,
+            Some("Axonotmesis"),
+            "Type 2:",
+            "• Disruption of",
+            "• Axonal regrowth",
+        ),
+        (
+            623.0,
+            None,
+            "• Loss of nerve",
+            "axonal continuity",
+            "required for",
+        ),
+        (
+            612.0,
+            None,
+            "conduction distally",
+            "with degeneration",
+            "full recovery",
+        ),
         (594.0, None, "Type 3:", "• Loss of axon", "• Disruption of"),
-        (583.0, None, "• Loss of nerve", "and endoneurial", "endoneurial tube"),
+        (
+            583.0,
+            None,
+            "• Loss of nerve",
+            "and endoneurial",
+            "endoneurial tube",
+        ),
         (562.0, None, "Type 4:", "• Damage to", "• Intraneural"),
-        (551.0, None, "• Conduction loss", "perineurium", "scarring blocks"),
-        (540.0, None, "at injury site", "leaving epineurium", "regeneration"),
-        (524.0, Some("Neurotmesis"), "Type 5:", "• Severance of", "• Surgical repair"),
-        (513.0, None, "• Complete loss", "entire nerve", "is required"),
+        (
+            551.0,
+            None,
+            "• Conduction loss",
+            "perineurium",
+            "scarring blocks",
+        ),
+        (
+            540.0,
+            None,
+            "at injury site",
+            "leaving epineurium",
+            "regeneration",
+        ),
+        (
+            524.0,
+            Some("Neurotmesis"),
+            "Type 5:",
+            "• Severance of",
+            "• Surgical repair",
+        ),
+        (
+            513.0,
+            None,
+            "• Complete loss",
+            "entire nerve",
+            "is required",
+        ),
     ];
     for (y, c0, c1, c2, c3) in rows {
         if let Some(label) = c0 {
@@ -257,7 +317,13 @@ fn centered_body_sandwich_records_collapse_to_single_rows() {
     let tables = extract_tables(&doc.pages[0].nodes);
     assert_eq!(tables.len(), 1);
     assert_eq!((tables[0].row_count(), tables[0].col_count()), (5, 5));
-    assert!(tables[0].cell_at(3, 0).unwrap().text().contains("Machinegun"));
+    assert!(
+        tables[0]
+            .cell_at(3, 0)
+            .unwrap()
+            .text()
+            .contains("Machinegun")
+    );
     assert_eq!(tables[0].cell_at(3, 1).unwrap().text(), "3");
     assert!(tables[0].cell_at(3, 3).unwrap().text().contains("bursts"));
 }
@@ -297,7 +363,10 @@ fn lowercase_left_and_right_single_column_continuations_merge_cleanly() {
     assert_eq!(tables.len(), 1);
     assert_eq!((tables[0].row_count(), tables[0].col_count()), (6, 4));
     assert!(tables[0].cell_at(3, 0).unwrap().text().contains("trend"));
-    assert_eq!(tables[0].cell_at(4, 0).unwrap().text(), "Intensity of exposure");
+    assert_eq!(
+        tables[0].cell_at(4, 0).unwrap().text(),
+        "Intensity of exposure"
+    );
 }
 
 #[test]

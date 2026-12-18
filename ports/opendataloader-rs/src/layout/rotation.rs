@@ -137,7 +137,12 @@ impl QuarterTurnFrame {
         for glyph in &mut out.glyph_boxes {
             *glyph = self.forward_bbox(*glyph);
         }
-        rebuild_upright_symbol_ends(&mut out.symbol_ends, &out.glyph_boxes, &out.text, out.rotation);
+        rebuild_upright_symbol_ends(
+            &mut out.symbol_ends,
+            &out.glyph_boxes,
+            &out.text,
+            out.rotation,
+        );
         out
     }
 

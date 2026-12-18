@@ -228,8 +228,7 @@ pub(super) fn collapse_centered_multirow_headers(
     cols: &[ColInterval],
     sub_rules: &[HorizontalRule],
 ) -> usize {
-    header_rows =
-        collapse_single_tier_wrapped_header(bands, header_rows, cols, sub_rules, false);
+    header_rows = collapse_single_tier_wrapped_header(bands, header_rows, cols, sub_rules, false);
     if header_rows < 3 || cols.len() < 2 || header_rows > bands.len() {
         return header_rows;
     }
@@ -274,7 +273,10 @@ pub(super) fn collapse_single_tier_wrapped_header(
     1
 }
 
-pub(super) fn detect_unruled_centered_header_rows(bands: &[RowBand], cols: &[ColInterval]) -> usize {
+pub(super) fn detect_unruled_centered_header_rows(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+) -> usize {
     if bands.len() < 4 || cols.len() < 3 {
         return 1;
     }
@@ -864,9 +866,7 @@ pub(super) fn merge_centered_body_sandwich_records(
     let drained = std::mem::take(bands);
     let mut i = 0usize;
     while i < drained.len() {
-        if i >= header_rows
-            && i + 2 < drained.len()
-            && is_centered_body_sandwich(&drained, i, cols)
+        if i >= header_rows && i + 2 < drained.len() && is_centered_body_sandwich(&drained, i, cols)
         {
             let refs = [&drained[i], &drained[i + 1], &drained[i + 2]];
             out.push(merge_row_band_slice(&refs));
@@ -941,14 +941,14 @@ pub(super) fn merge_bimodal_multiline_records(
     let Some(limit) = compute_bimodal_wrap_gap_limit(body) else {
         return;
     };
-    let numeric_rows = body
-        .iter()
-        .filter(|b| count_numeric_runs(b) >= 2)
-        .count();
+    let numeric_rows = body.iter().filter(|b| count_numeric_runs(b) >= 2).count();
     if numeric_rows * 2 >= body.len() {
         return;
     }
-    let col0_rows = body.iter().filter(|b| band_occupies_col(b, cols[0])).count();
+    let col0_rows = body
+        .iter()
+        .filter(|b| band_occupies_col(b, cols[0]))
+        .count();
     let col0_sparse = col0_rows * 2 < body.len();
 
     let mut out: Vec<RowBand> = Vec::with_capacity(bands.len());
@@ -957,14 +957,7 @@ pub(super) fn merge_bimodal_multiline_records(
         if idx > header_rows
             && let Some(prev_base) = last_baseline
             && let Some(prev) = out.last_mut()
-            && should_merge_bimodal_continuation(
-                prev,
-                &band,
-                prev_base,
-                limit,
-                cols,
-                col0_sparse,
-            )
+            && should_merge_bimodal_continuation(prev, &band, prev_base, limit, cols, col0_sparse)
         {
             last_baseline = Some(band.baseline);
             prev.bottom_y = prev.bottom_y.min(band.bottom_y);
@@ -1052,10 +1045,7 @@ pub(super) fn merge_zebra_block_multiline_records(
         return;
     }
     let body = &bands[header_rows..];
-    let numeric_rows = body
-        .iter()
-        .filter(|b| count_numeric_runs(b) >= 2)
-        .count();
+    let numeric_rows = body.iter().filter(|b| count_numeric_runs(b) >= 2).count();
     if numeric_rows * 2 >= body.len() {
         return;
     }
@@ -1066,7 +1056,8 @@ pub(super) fn merge_zebra_block_multiline_records(
     if pitch <= 1.0 {
         return;
     }
-    let blocks = collect_multiline_zebra_blocks(body, rects, table_left, table_right, table_w, pitch);
+    let blocks =
+        collect_multiline_zebra_blocks(body, rects, table_left, table_right, table_w, pitch);
     if blocks.len() < 2 {
         return;
     }
@@ -1124,7 +1115,11 @@ fn collect_multiline_zebra_blocks(
         }
         let rb = rect.bbox;
         let ov_x = (rb.right.0.min(table_right) - rb.left.0.max(table_left)).max(0.0);
-        if ov_x < table_w * 0.80 || rb.height().0 < pitch * 2.2 || rb.top.0 > top_y || rb.bottom.0 < bot_y {
+        if ov_x < table_w * 0.80
+            || rb.height().0 < pitch * 2.2
+            || rb.top.0 > top_y
+            || rb.bottom.0 < bot_y
+        {
             continue;
         }
         let inside = body

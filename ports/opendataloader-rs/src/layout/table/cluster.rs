@@ -1111,9 +1111,8 @@ fn find_dominant_vertical_split(bands: &[RowBand], rule_left: f32, rule_w: f32) 
         if crossings * 100 > bands.len() * 15 || both_sides < 3 || min_clear_gap < 10.0 {
             continue;
         }
-        if best.is_none_or(|(_, bc, bg)| {
-            crossings < bc || (crossings == bc && min_clear_gap > bg)
-        }) {
+        if best.is_none_or(|(_, bc, bg)| crossings < bc || (crossings == bc && min_clear_gap > bg))
+        {
             best = Some((x, crossings, min_clear_gap));
         }
     }
@@ -1160,8 +1159,8 @@ fn measure_side_prose(bands: &[RowBand], x_min: f32, x_max: f32) -> SideProseMet
             streak += 1;
             metrics.max_consecutive_prose = metrics.max_consecutive_prose.max(streak);
             let joined = join_side_tokens(&toks);
-            metrics.sentence_breaks += count_sentence_boundaries(&joined)
-                + usize::from(joined.contains(['。', '；']));
+            metrics.sentence_breaks +=
+                count_sentence_boundaries(&joined) + usize::from(joined.contains(['。', '；']));
         } else {
             streak = 0;
         }
@@ -2474,8 +2473,7 @@ fn should_merge_single_run_continuation(
         only_right_col || band.runs[0].bbox.left.0 > prev.runs[0].bbox.right.0 + 4.0;
     let right_col_cont = is_right_side
         && (gap <= band.font_size * 1.45
-            || (sparse_two_col_cont
-                && gap <= (median_gap * 1.25).max(band.font_size * 2.4)));
+            || (sparse_two_col_cont && gap <= (median_gap * 1.25).max(band.font_size * 2.4)));
     if tight_wrap || right_col_cont {
         return true;
     }
@@ -2851,13 +2849,12 @@ fn build_borderless_with_schema(
     {
         return None;
     }
-    let header_rows = if !collapsed_wrapped_header
-        && is_borderless_multilevel_header(active_block, &cols)
-    {
-        2
-    } else {
-        usize::from(first_band_looks_like_header(active_block))
-    };
+    let header_rows =
+        if !collapsed_wrapped_header && is_borderless_multilevel_header(active_block, &cols) {
+            2
+        } else {
+            usize::from(first_band_looks_like_header(active_block))
+        };
     build_table_from_bands(page, active_block, &cols, None, header_rows, &[], &[], true)
 }
 
@@ -5415,9 +5412,9 @@ fn populate_vertical_header_spans(
     let has_header_sub_rules = sub_rules
         .iter()
         .any(|sr| sr.y < header_top - 1.0 && sr.y > header_bot + 1.0);
-    let has_spanning_parent = cells
-        .iter()
-        .any(|cell| cell.kind == TableCellKind::Header && cell.col_span >= 2 && cell.col_span < col_count);
+    let has_spanning_parent = cells.iter().any(|cell| {
+        cell.kind == TableCellKind::Header && cell.col_span >= 2 && cell.col_span < col_count
+    });
     for c in 0..col_count {
         if (0..header_rows).any(|r| grid[r][c].is_some()) {
             continue;

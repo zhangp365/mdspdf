@@ -335,7 +335,13 @@ fn add_footer_prose_words(spans: &mut Vec<TextSpan>, y: f32, words: &[(&str, f32
 #[test]
 fn bordered_coarse_column_splits_inequality_columns_despite_footer_prose() {
     let mut spans = vec![
-        upright_span("Table 2. Summary of assay metrics", 160.0, 680.0, 240.0, 9.0),
+        upright_span(
+            "Table 2. Summary of assay metrics",
+            160.0,
+            680.0,
+            240.0,
+            9.0,
+        ),
         upright_span("Drug", 60.0, 650.0, 35.0, 8.5),
         upright_span("ED50 (95% CI)", 150.0, 650.0, 75.0, 8.5),
         upright_span("PI", 270.0, 650.0, 15.0, 8.5),
@@ -404,9 +410,16 @@ fn bordered_coarse_column_splits_inequality_columns_despite_footer_prose() {
     let table = tables[0];
     assert_eq!(table.col_count(), 4);
     let alpha_row = (0..table.row_count())
-        .find(|&r| table.cell_at(r, 0).is_some_and(|c| c.text().contains("Alpha")))
+        .find(|&r| {
+            table
+                .cell_at(r, 0)
+                .is_some_and(|c| c.text().contains("Alpha"))
+        })
         .expect("expected Alpha row");
-    assert_eq!(table.cell_at(alpha_row, 1).unwrap().text().trim(), "15.5 (12.5-18.1)");
+    assert_eq!(
+        table.cell_at(alpha_row, 1).unwrap().text().trim(),
+        "15.5 (12.5-18.1)"
+    );
     assert_eq!(table.cell_at(alpha_row, 2).unwrap().text().trim(), ">32.2");
     assert_eq!(table.cell_at(alpha_row, 3).unwrap().text().trim(), "1.4");
 }

@@ -43,9 +43,13 @@ fn loose_bbox_and_numeric_glue_prevent_spurious_spaces() {
         .into_iter()
         .map(|(ch, cx, tl, tr)| make_halfwidth_char(ch, cx, tl, tr, 674.8))
         .collect();
-    spans.push(make_raw_span("26", 163.5, 650.0, 173.0, 657.2, 10.45, 650.0));
+    spans.push(make_raw_span(
+        "26", 163.5, 650.0, 173.0, 657.2, 10.45, 650.0,
+    ));
     spans.push(make_raw_span(".", 174.3, 650.0, 175.5, 651.2, 10.45, 650.0));
-    spans.push(make_raw_span("96", 179.3, 650.0, 188.7, 657.2, 10.45, 650.0));
+    spans.push(make_raw_span(
+        "96", 179.3, 650.0, 188.7, 657.2, 10.45, 650.0,
+    ));
     spans.push(make_raw_span("%", 191.0, 650.0, 196.0, 657.2, 10.45, 650.0));
 
     let mut list_a = make_raw_span("1,", 163.5, 620.0, 171.0, 628.0, 10.0, 620.0);
@@ -61,7 +65,11 @@ fn loose_bbox_and_numeric_glue_prevent_spurious_spaces() {
     ];
     for (text, cx, tl, tr) in ticker {
         let mut s = make_raw_span(text, tl, 590.0, tr, 596.2, 9.0, 590.0);
-        let loose_r = if text == "." { cx + 4.5 } else { tr.max(cx + 4.5) };
+        let loose_r = if text == "." {
+            cx + 4.5
+        } else {
+            tr.max(cx + 4.5)
+        };
         s.loose_bbox = BBox::new(cx, 589.0, loose_r, 598.0);
         spans.push(s);
     }
@@ -90,29 +98,38 @@ fn gfm_table_cells_suppress_bold_and_italic_while_body_keeps_emphasis() {
     let p0 = PageIndex::from_zero_based(0);
     let mut c00 = TableCell::new(p0, 0, 0, 1, 1, BBox::new(0.0, 40.0, 50.0, 60.0));
     c00.kind = TableCellKind::Header;
-    c00.contents.push(LayoutNode::Paragraph(Paragraph::from_line(
-        make_text_line(0, "Item", 10.0, 40.0, 40.0, 50.0, 10.0, 40.0),
-    )));
+    c00.contents
+        .push(LayoutNode::Paragraph(Paragraph::from_line(make_text_line(
+            0, "Item", 10.0, 40.0, 40.0, 50.0, 10.0, 40.0,
+        ))));
     let mut c01 = TableCell::new(p0, 0, 1, 1, 1, BBox::new(50.0, 40.0, 110.0, 60.0));
     c01.kind = TableCellKind::Header;
-    c01.contents.push(LayoutNode::Paragraph(Paragraph::from_line(
-        TextLine::from_span(p0, link_span),
-    )));
+    c01.contents
+        .push(LayoutNode::Paragraph(Paragraph::from_line(
+            TextLine::from_span(p0, link_span),
+        )));
     let mut c10 = TableCell::new(p0, 1, 0, 1, 1, BBox::new(0.0, 15.0, 50.0, 40.0));
-    c10.contents.push(LayoutNode::Paragraph(Paragraph::from_line(
-        TextLine::from_span(p0, bold_span.clone()),
-    )));
+    c10.contents
+        .push(LayoutNode::Paragraph(Paragraph::from_line(
+            TextLine::from_span(p0, bold_span.clone()),
+        )));
     let mut c11 = TableCell::new(p0, 1, 1, 1, 1, BBox::new(50.0, 15.0, 110.0, 40.0));
-    c11.contents.push(LayoutNode::Paragraph(Paragraph::from_line(
-        TextLine::from_span(p0, italic_span),
-    )));
+    c11.contents
+        .push(LayoutNode::Paragraph(Paragraph::from_line(
+            TextLine::from_span(p0, italic_span),
+        )));
     let table = Table::from_cells(p0, 2, 2, vec![c00, c01, c10, c11]).unwrap();
     let body_para = LayoutNode::Paragraph(Paragraph::from_line(TextLine::from_span(p0, bold_span)));
 
-    let mut cfg = MarkdownConfig::default();
-    cfg.table_mode = TableRenderMode::AlwaysGfm;
+    let cfg = MarkdownConfig {
+        table_mode: TableRenderMode::AlwaysGfm,
+        ..MarkdownConfig::default()
+    };
     let md = render_nodes(&[body_para, LayoutNode::Table(table)], &cfg);
-    assert!(md.contains("**Total**"), "body emphasis should remain: {md}");
+    assert!(
+        md.contains("**Total**"),
+        "body emphasis should remain: {md}"
+    );
     assert!(
         md.contains("|Item|[Report](https://example.com/r)|\n|---|---|\n|Total|Margin|"),
         "table cells should omit bold/italic markers: {md}"

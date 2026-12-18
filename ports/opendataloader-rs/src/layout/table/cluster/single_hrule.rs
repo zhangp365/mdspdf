@@ -86,8 +86,12 @@ fn build_single_hrule_table(
     if cols.len() < 3 {
         return None;
     }
-    let header_rows =
-        multirow::collapse_centered_multirow_headers(&mut bands, raw_header_rows, &cols, &sub_rules);
+    let header_rows = multirow::collapse_centered_multirow_headers(
+        &mut bands,
+        raw_header_rows,
+        &cols,
+        &sub_rules,
+    );
     let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols, rects);
     let group_spans =
         multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);

@@ -178,9 +178,8 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
             args,
             route,
             &inputs,
-            staged.work_path(),
+            &staged,
             task_dir.path(),
-            staged.assets_dir_name.as_deref(),
             pandoc.as_ref().map(|p| p as &dyn DocumentConverter),
             deadline,
         )?

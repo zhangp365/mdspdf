@@ -71,16 +71,95 @@ fn build_synthetic_table(x_coords: &[f32], y_coords: &[f32], rows: &[&[&str]]) -
 
 #[test]
 fn side_by_side_quad_financial_tables_split_into_four_tables() {
-    let xs = [40.0, 110.0, 155.0, 200.0, 245.0, 315.0, 385.0, 430.0, 475.0, 520.0, 565.0];
+    let xs = [
+        40.0, 110.0, 155.0, 200.0, 245.0, 315.0, 385.0, 430.0, 475.0, 520.0, 565.0,
+    ];
     let ys = [700.0, 684.0, 668.0, 652.0, 636.0, 620.0, 604.0, 588.0];
     let rows: [&[&str]; 7] = [
-        &["利润表", "2021A", "2022A", "2023E", "2024E", "资产负债表", "2021A", "2022A", "2023E", "2024E"],
-        &["营业收入", "100.2", "120.5", "145.0", "168.3", "货币资金", "50.1", "62.4", "75.0", "88.2"],
-        &["归母净利润", "18.4", "22.1", "27.5", "33.0", "总资产", "320.0", "380.5", "440.0", "510.2"],
-        &["现金流量表", "2021A", "2022A", "2023E", "2024E", "主要财务比率", "2021A", "2022A", "2023E", "2024E"],
-        &["经营现金流", "21.0", "25.4", "30.1", "36.2", "毛利率", "42.1%", "43.5%", "44.2%", "45.0%"],
-        &["投资现金流", "-12.0", "-14.5", "-10.0", "-9.5", "净利率", "18.4%", "18.3%", "19.0%", "19.6%"],
-        &["筹资现金流", "-5.0", "-6.2", "-8.0", "-7.0", "ROE", "15.2%", "16.1%", "17.4%", "18.2%"],
+        &[
+            "利润表",
+            "2021A",
+            "2022A",
+            "2023E",
+            "2024E",
+            "资产负债表",
+            "2021A",
+            "2022A",
+            "2023E",
+            "2024E",
+        ],
+        &[
+            "营业收入",
+            "100.2",
+            "120.5",
+            "145.0",
+            "168.3",
+            "货币资金",
+            "50.1",
+            "62.4",
+            "75.0",
+            "88.2",
+        ],
+        &[
+            "归母净利润",
+            "18.4",
+            "22.1",
+            "27.5",
+            "33.0",
+            "总资产",
+            "320.0",
+            "380.5",
+            "440.0",
+            "510.2",
+        ],
+        &[
+            "现金流量表",
+            "2021A",
+            "2022A",
+            "2023E",
+            "2024E",
+            "主要财务比率",
+            "2021A",
+            "2022A",
+            "2023E",
+            "2024E",
+        ],
+        &[
+            "经营现金流",
+            "21.0",
+            "25.4",
+            "30.1",
+            "36.2",
+            "毛利率",
+            "42.1%",
+            "43.5%",
+            "44.2%",
+            "45.0%",
+        ],
+        &[
+            "投资现金流",
+            "-12.0",
+            "-14.5",
+            "-10.0",
+            "-9.5",
+            "净利率",
+            "18.4%",
+            "18.3%",
+            "19.0%",
+            "19.6%",
+        ],
+        &[
+            "筹资现金流",
+            "-5.0",
+            "-6.2",
+            "-8.0",
+            "-7.0",
+            "ROE",
+            "15.2%",
+            "16.1%",
+            "17.4%",
+            "18.2%",
+        ],
     ];
     let table = build_synthetic_table(&xs, &ys, &rows);
     let nodes = split_finalized_table(table);
@@ -187,7 +266,13 @@ fn shared_boundary_rule_splits_stacked_academic_three_line_tables() {
     let used = vec![false; lines.len()];
     let existing = TableBordersCollection::new();
     let tables = detect_horizontal_rule_tables_with_rects(
-        page, page_box, &spans, &lines, &[], &used, &existing,
+        page,
+        page_box,
+        &spans,
+        &lines,
+        &[],
+        &used,
+        &existing,
     );
     assert_eq!(tables.len(), 2);
 }
@@ -211,17 +296,63 @@ fn cross_boundary_two_column_prose_below_closed_table_is_rejected() {
         make_styled_span("WZ", 182.0, 650.0, 198.0, 659.0, 9.0, 651.0),
         make_styled_span("4.5443", 285.0, 650.0, 315.0, 659.0, 9.0, 651.0),
         make_styled_span("4.5443", 395.0, 650.0, 425.0, 659.0, 9.0, 651.0),
-        make_styled_span("performed total energy of", 51.0, 601.0, 170.0, 610.0, 10.0, 602.0),
+        make_styled_span(
+            "performed total energy of",
+            51.0,
+            601.0,
+            170.0,
+            610.0,
+            10.0,
+            602.0,
+        ),
         make_styled_span("these", 172.7, 601.0, 192.3, 610.0, 10.0, 602.0),
-        make_styled_span("phases as a function of", 196.0, 601.0, 290.0, 610.0, 10.0, 602.0),
-        make_styled_span("53.2 GPa, which is close to", 306.0, 601.0, 540.0, 610.0, 10.0, 602.0),
-        make_styled_span("relations were fit to the", 178.0, 588.0, 288.0, 597.0, 10.0, 589.0),
-        make_styled_span("46 GPa and 48.98 GPa values", 306.0, 588.0, 540.0, 597.0, 10.0, 589.0),
+        make_styled_span(
+            "phases as a function of",
+            196.0,
+            601.0,
+            290.0,
+            610.0,
+            10.0,
+            602.0,
+        ),
+        make_styled_span(
+            "53.2 GPa, which is close to",
+            306.0,
+            601.0,
+            540.0,
+            610.0,
+            10.0,
+            602.0,
+        ),
+        make_styled_span(
+            "relations were fit to the",
+            178.0,
+            588.0,
+            288.0,
+            597.0,
+            10.0,
+            589.0,
+        ),
+        make_styled_span(
+            "46 GPa and 48.98 GPa values",
+            306.0,
+            588.0,
+            540.0,
+            597.0,
+            10.0,
+            589.0,
+        ),
     ];
     let used = vec![false; lines.len()];
     let existing = TableBordersCollection::new();
     let tables = detect_horizontal_rule_tables_with_rects(
-        page, page_box, &spans, &lines, &[], &used, &existing,
+        page,
+        page_box,
+        &spans,
+        &lines,
+        &[],
+        &used,
+        &existing,
     );
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].table.row_count(), 3);
@@ -231,8 +362,18 @@ fn cross_boundary_two_column_prose_below_closed_table_is_rejected() {
 #[test]
 fn zebra_shaded_rows_below_header_are_not_truncated() {
     let page = PageIndex::from_zero_based(0);
-    let blue = Rgba { r: 229, g: 245, b: 254, a: 255 };
-    let gray = Rgba { r: 239, g: 239, b: 239, a: 255 };
+    let blue = Rgba {
+        r: 229,
+        g: 245,
+        b: 254,
+        a: 255,
+    };
+    let gray = Rgba {
+        r: 239,
+        g: 239,
+        b: 239,
+        a: 255,
+    };
     let rects = vec![
         make_filled_rect(61.5, 171.8, 550.5, 189.0, blue),
         make_filled_rect(61.5, 137.2, 550.5, 154.5, gray),

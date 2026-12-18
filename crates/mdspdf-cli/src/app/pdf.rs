@@ -4,12 +4,12 @@ pub(super) fn run_pdf_pipeline(
     args: &Args,
     route: &Route,
     inputs: &[PathBuf],
-    output: &Path,
+    staged: &StagedOutput,
     task_dir: &Path,
-    assets_dir_name: Option<&str>,
     pandoc: Option<&dyn DocumentConverter>,
     deadline: Budget,
 ) -> Result<Value, Failure> {
+    let output = staged.work_path();
     let worker_inputs = if route.operation.is_pdf_rewrite() {
         snapshot_inputs(inputs, task_dir)?
     } else {
@@ -23,7 +23,7 @@ pub(super) fn run_pdf_pipeline(
     };
     let mut report = work(
         &Request::Task(Task {
-            spec: task_spec(args, route, assets_dir_name)?,
+            spec: task_spec(args, route, staged.assets_dir_name.as_deref())?,
             inputs: worker_inputs,
             originals: inputs.to_vec(),
             output: Some(worker_output.to_owned()),

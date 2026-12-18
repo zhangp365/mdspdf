@@ -1,6 +1,8 @@
 name: CI
-# 仅 Cargo.toml 改动时检查版本；版本变化后才启动三平台 CI 并自动发布。
+# 合并前验证三平台与发行包。推送 main 后，仅在 workspace 版本变化时自动发布。
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths: [Cargo.toml]
@@ -29,6 +31,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  REPORT_ARTIFACT_PREFIX: ${{ github.event_name == 'pull_request' && 'pr-reports' || 'ci-reports' }}
 jobs:
   version:
     runs-on: ubuntu-24.04
@@ -45,9 +48,12 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
         run: python3 xtask/release_version.py --check-release --before "$BEFORE_SHA"
+      - name: Check Rust formatting
+        if: github.event_name != 'push' || steps.version.outputs.should_release == 'true'
+        run: cargo fmt --all -- --check
   windows:
     needs: version
-    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
+    if: github.event_name != 'push' || needs.version.outputs.should_release == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -101,7 +107,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ci-reports-windows-x64
+          name: ${{ env.REPORT_ARTIFACT_PREFIX }}-windows-x64
           path: |
             target/m3/x86_64-pc-windows-msvc-*.json
             target/m3/x86_64-pc-windows-msvc.args.gn
@@ -109,7 +115,7 @@ jobs:
             target/dist/mdspdf-*-x86_64-pc-windows-msvc.zip
   linux:
     needs: version
-    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
+    if: github.event_name != 'push' || needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -130,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ci-reports-linux-x64
+          name: ${{ env.REPORT_ARTIFACT_PREFIX }}-linux-x64
           path: |
             target/m3/x86_64-unknown-linux-gnu-*.json
             target/m3/x86_64-unknown-linux-gnu.args.gn
@@ -138,7 +144,7 @@ jobs:
             target/dist/mdspdf-*-x86_64-unknown-linux-gnu.tar.gz
   macos:
     needs: version
-    if: github.event_name == 'workflow_dispatch' || needs.version.outputs.should_release == 'true'
+    if: github.event_name != 'push' || needs.version.outputs.should_release == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -160,30 +166,31 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ci-reports-macos-arm64
+          name: ${{ env.REPORT_ARTIFACT_PREFIX }}-macos-arm64
           path: |
             target/m3/aarch64-apple-darwin-*.json
             target/m3/aarch64-apple-darwin.args.gn
             target/dist/build-info-aarch64-apple-darwin.json
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
-  release:
+  bundle:
+    name: Verify release bundle
     needs: [version, windows, linux, macos]
-    if: >-
-      ${{ success() && (
-        needs.version.outputs.should_release == 'true' ||
-        (github.event_name == 'workflow_dispatch' &&
-          (inputs.publish_release == true || inputs.publish_release == 'true'))
-      ) }}
+    if: ${{ always() && (github.event_name != 'push' || needs.version.outputs.should_release == 'true') }}
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
+      - name: Require successful platform checks
+        if: needs.windows.result != 'success' || needs.linux.result != 'success' || needs.macos.result != 'success'
+        run: |
+          echo 'Windows, Linux, and macOS must pass before verifying the release bundle.' >&2
+          exit 1
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Sync lockfile with Cargo.toml version
         run: python3 xtask/release_version.py
       - uses: actions/download-artifact@v4
         with:
-          pattern: ci-reports-*
+          pattern: ${{ env.REPORT_ARTIFACT_PREFIX }}-*
           merge-multiple: true
           path: target/release-stage
       - name: Assemble release bundle and source archives
@@ -194,6 +201,27 @@ jobs:
           find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
           python3 xtask/source_bundle.py --pdfium-source --args-gn-dir target/release-args-gn --output-dir target/release-dist
           python3 xtask/release.py --checksums-only --verify-release-bundle --write-notes target/release-notes.md --output-dir target/release-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          if-no-files-found: error
+          path: |
+            target/release-dist/*
+            target/release-notes.md
+  release:
+    needs: [version, bundle]
+    if: >-
+      ${{ (github.event_name == 'push' && needs.version.outputs.should_release == 'true') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: target
       - name: Tag the tested commit
         env:
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
@@ -220,10 +248,3 @@ jobs:
             --tag "$INPUT_RELEASE_TAG" \
             --source-run-id "$GITHUB_RUN_ID" \
             "${EXTRA_ARGS[@]}"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: release-bundle
-          path: |
-            target/release-dist/*
-            target/release-notes.md

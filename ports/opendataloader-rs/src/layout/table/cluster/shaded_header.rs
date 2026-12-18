@@ -500,9 +500,7 @@ fn detect_banded_shaded_tables(
         let next_hdr_top = headers
             .iter()
             .skip(idx + 1)
-            .filter(|other| {
-                skip_above.is_none_or(|min_y| other.bbox.top.0 < min_y)
-            })
+            .filter(|other| skip_above.is_none_or(|min_y| other.bbox.top.0 < min_y))
             .find(|other| {
                 other.bbox.top.0 < hdr.bottom.0 - 2.0
                     && other.bbox.right.0 > hdr.left.0

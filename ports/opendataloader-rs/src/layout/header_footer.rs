@@ -250,9 +250,7 @@ fn divider_page_signature(nodes: &[LayoutNode]) -> Option<String> {
             LayoutNode::Table(_) | LayoutNode::List(_) => return None,
             LayoutNode::LineArt(_) | LayoutNode::Image(_) | LayoutNode::HeaderFooter(_) => {}
             other => {
-                let Some((_, raw, _, _)) = extract_hf_text_info(other) else {
-                    return None;
-                };
+                let (_, raw, _, _) = extract_hf_text_info(other)?;
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -444,10 +442,12 @@ fn strip_edge_page_number(text: &str) -> Option<(String, i32)> {
         return None;
     }
     let lead_digits = compact.bytes().take_while(u8::is_ascii_digit).count();
-    if lead_digits > 0 && lead_digits <= 4 && lead_digits < compact.len() {
-        if let Ok(num) = compact[..lead_digits].parse::<i32>() {
-            return Some((compact[lead_digits..].to_string(), num));
-        }
+    if lead_digits > 0
+        && lead_digits <= 4
+        && lead_digits < compact.len()
+        && let Ok(num) = compact[..lead_digits].parse::<i32>()
+    {
+        return Some((compact[lead_digits..].to_string(), num));
     }
     let trail_digits = compact.bytes().rev().take_while(u8::is_ascii_digit).count();
     if trail_digits > 0 && trail_digits <= 4 && trail_digits < compact.len() {
@@ -464,10 +464,12 @@ fn strip_edge_roman_page_number(compact: &str) -> Option<(String, i32)> {
         .bytes()
         .take_while(|b| matches!(b, b'I' | b'V' | b'X' | b'i' | b'v' | b'x'))
         .count();
-    if lead_roman > 0 && lead_roman <= 6 && lead_roman < compact.len() {
-        if let Some(num) = parse_small_roman(&compact[..lead_roman]) {
-            return Some((compact[lead_roman..].to_string(), num));
-        }
+    if lead_roman > 0
+        && lead_roman <= 6
+        && lead_roman < compact.len()
+        && let Some(num) = parse_small_roman(&compact[..lead_roman])
+    {
+        return Some((compact[lead_roman..].to_string(), num));
     }
     let trail_roman = compact
         .bytes()

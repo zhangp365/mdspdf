@@ -627,9 +627,7 @@ fn filter_overlaid_white_spans(
     remove_hidden: bool,
 ) {
     let has_white_candidate = spans.iter().any(|span| {
-        !span.is_hidden
-            && !span.is_whitespace_only()
-            && !has_visible_contrast(span, Rgba::WHITE)
+        !span.is_hidden && !span.is_whitespace_only() && !has_visible_contrast(span, Rgba::WHITE)
     });
     if !has_white_candidate {
         return;

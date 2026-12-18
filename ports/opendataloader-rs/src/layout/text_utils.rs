@@ -291,8 +291,8 @@ fn is_tightly_adjacent_by_advance(
     if !has_similar_font_size(prev, next, font_size) || tight_gap > font_size * 0.55 {
         return false;
     }
-    let has_distinct_loose = prev.loose_bbox.inner() != prev.bbox
-        || next.loose_bbox.inner() != next.bbox;
+    let has_distinct_loose =
+        prev.loose_bbox.inner() != prev.bbox || next.loose_bbox.inner() != next.bbox;
     if !has_distinct_loose {
         return false;
     }
@@ -363,12 +363,7 @@ fn is_unary_minus_digit(prev: &StyledSpan, left: char, right: char) -> bool {
 fn is_narrow_word_pair(left: char, right: char) -> bool {
     let is_word = |ch: char| ch.is_ascii_alphanumeric();
     let is_inline_sep = |ch: char| matches!(ch, '.' | '/' | ':');
-    let is_narrow = |ch: char| {
-        matches!(
-            ch,
-            '1' | 'i' | 'l' | 'I' | 'j' | 'f' | 't' | 'r'
-        )
-    };
+    let is_narrow = |ch: char| matches!(ch, '1' | 'i' | 'l' | 'I' | 'j' | 'f' | 't' | 'r');
     (is_word(left) && is_word(right) && (is_narrow(left) || is_narrow(right)))
         || (is_word(left) && is_inline_sep(right))
         || (is_inline_sep(left) && is_word(right))

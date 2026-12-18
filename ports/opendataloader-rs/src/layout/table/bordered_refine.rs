@@ -648,8 +648,7 @@ fn measure_gutter_neighbors(
             short_pairs +=
                 usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
             prose_connectors += usize::from(looks_like_prose_continuation(&lt.text, &rt.text));
-            formula_splits +=
-                usize::from(looks_like_formula_or_bracket_split(line, mid, lt, rt));
+            formula_splits += usize::from(looks_like_formula_or_bracket_split(line, mid, lt, rt));
             cjk_pairs += usize::from(contains_cjk(&lt.text) || contains_cjk(&rt.text));
             right_paren_pairs += usize::from(rt.text.trim_start().starts_with(['(', '[']));
         }
@@ -1121,8 +1120,7 @@ fn should_keep_cell_spanning_all_subcols(
         .count();
     let is_single_phrase = lines[0].tokens.len() == 1
         || max_inner_gap <= (lines[0].font_size * 0.65).max(4.5)
-        || (crossed_gutters >= 2
-            && is_continuous_prose_banner_line(&lines[0], col_w));
+        || (crossed_gutters >= 2 && is_continuous_prose_banner_line(&lines[0], col_w));
     if !is_single_phrase {
         return false;
     }

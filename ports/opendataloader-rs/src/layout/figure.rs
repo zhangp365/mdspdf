@@ -1492,11 +1492,9 @@ fn absorb_top_bottom_figure_lines(
     clamp_l: f32,
     clamp_r: f32,
 ) -> BBox {
-    let base_font = estimate_inner_font_size(box_acc, all_spans);
     let with_top = absorb_top_figure_lines(
         box_acc,
         page_w,
-        base_font,
         all_spans,
         table_boxes,
         peers,
@@ -1509,13 +1507,13 @@ fn absorb_top_bottom_figure_lines(
 fn absorb_top_figure_lines(
     mut box_acc: BBox,
     page_w: f32,
-    base_font: f32,
     all_spans: &[StyledSpan],
     table_boxes: &[BBox],
     peers: &[BBox],
     clamp_l: f32,
     clamp_r: f32,
 ) -> BBox {
+    let base_font = estimate_inner_font_size(box_acc, all_spans);
     let probe = BBox::new(clamp_l, box_acc.top.0 - 2.0, clamp_r, box_acc.top.0 + 92.0);
     let lines = group_spans_into_column_lines(probe, all_spans);
     let mut above_lines: Vec<&GroupedLine> = lines
@@ -1532,30 +1530,27 @@ fn absorb_top_figure_lines(
         })
         .collect();
     above_lines.sort_by(|a, b| a.bbox.bottom.0.total_cmp(&b.bbox.bottom.0));
-    let mut absorbed_top = 0usize;
     let mut prev_font: Option<f32> = None;
-    for (idx, line) in above_lines.iter().enumerate() {
+    for (idx, line) in above_lines.iter().take(3).enumerate() {
         let trimmed = line.text.trim();
         let gap = line.bbox.bottom.0 - box_acc.top.0;
         if trimmed.is_empty()
-            || absorbed_top >= 3
             || gap > 28.0
             || line.bbox.width().0 >= page_w * 0.85
             || is_prose_sentence(trimmed)
             || (!line.is_bold && is_body_prose(trimmed))
             || is_trailing_prose_fragment(trimmed)
             || prev_font.is_some_and(|p| line.font_size >= p * 1.22)
-            || (absorbed_top == 0
+            || (idx == 0
                 && line.font_size >= (base_font * 1.32).max(15.0)
                 && has_tight_same_size_line_above(&above_lines, idx))
-            || has_unabsorbable_continuation_above(&above_lines, idx, absorbed_top, page_w)
+            || has_unabsorbable_continuation_above(&above_lines, idx, page_w)
             || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
         {
             break;
         }
         box_acc = box_acc.union(line.bbox);
         prev_font = Some(line.font_size);
-        absorbed_top += 1;
     }
     box_acc
 }
@@ -1633,14 +1628,13 @@ fn has_tight_same_size_line_above(above_lines: &[&GroupedLine], idx: usize) -> b
 fn has_unabsorbable_continuation_above(
     above_lines: &[&GroupedLine],
     idx: usize,
-    absorbed_top: usize,
     page_w: f32,
 ) -> bool {
     if !has_tight_same_size_line_above(above_lines, idx) {
         return false;
     }
     let next = above_lines[idx + 1];
-    absorbed_top >= 2 || next.bbox.width().0 >= page_w * 0.85 || is_prose_sentence(next.text.trim())
+    idx >= 2 || next.bbox.width().0 >= page_w * 0.85 || is_prose_sentence(next.text.trim())
 }
 
 fn is_copyright_stamp(trimmed: &str) -> bool {
@@ -1813,10 +1807,9 @@ fn consume_figures_and_build_nodes(
         if figure_boxes
             .iter()
             .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(lb))
+            && let Some(slot) = used_lines.get_mut(idx)
         {
-            if let Some(slot) = used_lines.get_mut(idx) {
-                *slot = true;
-            }
+            *slot = true;
         }
     }
     nodes
@@ -1878,7 +1871,7 @@ fn group_spans_into_lines(region: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine
         .collect()
 }
 
-fn group_spans_into_rows<'a>(region: BBox, spans: &'a [StyledSpan]) -> Vec<Vec<&'a StyledSpan>> {
+fn group_spans_into_rows(region: BBox, spans: &[StyledSpan]) -> Vec<Vec<&StyledSpan>> {
     let mut inside: Vec<&StyledSpan> = spans
         .iter()
         .filter(|s| {
@@ -2579,8 +2572,10 @@ mod tests {
             rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 400.0, 430.0)],
             ..Default::default()
         };
-        let mut cfg = LayoutConfig::default();
-        cfg.detect_vector_figures = true;
+        let cfg = LayoutConfig {
+            detect_vector_figures: true,
+            ..LayoutConfig::default()
+        };
         let figures =
             extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
         assert!(
@@ -2620,8 +2615,10 @@ mod tests {
             rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 220.0, 410.0)],
             ..Default::default()
         };
-        let mut cfg = LayoutConfig::default();
-        cfg.detect_vector_figures = true;
+        let cfg = LayoutConfig {
+            detect_vector_figures: true,
+            ..LayoutConfig::default()
+        };
         let figures =
             extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
         assert!(figures.is_empty());
@@ -2711,8 +2708,10 @@ mod tests {
             "Organization for Economic Cooperation and Development (OECD)".into();
         filtered.spans[3].text = "commercial inventories of crude oil and other liquids".into();
         let mut used = vec![false; filtered.lines.len()];
-        let mut config = LayoutConfig::default();
-        config.detect_vector_figures = true;
+        let config = LayoutConfig {
+            detect_vector_figures: true,
+            ..LayoutConfig::default()
+        };
         let figures = extract_page_vector_figures(
             &mut filtered,
             &mut used,
@@ -2729,8 +2728,10 @@ mod tests {
         let mut filtered = make_three_panel_line_chart_page();
         let mut used_lines = vec![false; filtered.lines.len()];
         let mut table_nodes = Vec::new();
-        let mut config = LayoutConfig::default();
-        config.detect_vector_figures = true;
+        let config = LayoutConfig {
+            detect_vector_figures: true,
+            ..LayoutConfig::default()
+        };
         let figures = extract_page_vector_figures(
             &mut filtered,
             &mut used_lines,

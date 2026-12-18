@@ -137,8 +137,8 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
         let min_r = (hdr_count + 1).max(base_row + 2);
         for r in min_r..rows.saturating_sub(1) {
             if let Some(matched_depth) = matches_repeated_header(table, r, &h0, &h1) {
-                let caption_row = is_subtable_caption_row(table, r - 1)
-                    .then_some(SplitRowIndex(r - 1));
+                let caption_row =
+                    is_subtable_caption_row(table, r - 1).then_some(SplitRowIndex(r - 1));
                 let upper_rows = caption_row.map_or(r, |idx| idx.0);
                 if upper_rows <= base_row + matched_depth || rows - r <= matched_depth {
                     continue;
@@ -233,9 +233,9 @@ fn detected_header_row_count(table: &Table) -> usize {
 fn has_excessive_col_crossing(table: &Table, split_col: usize) -> bool {
     let mut crossing_rows = 0usize;
     for r in 0..table.row_count() {
-        let crosses = table.cell_at(r, split_col).is_some_and(|cell| {
-            cell.col < split_col && cell.col + cell.col_span > split_col
-        });
+        let crosses = table
+            .cell_at(r, split_col)
+            .is_some_and(|cell| cell.col < split_col && cell.col + cell.col_span > split_col);
         if crosses {
             crossing_rows += 1;
         }
@@ -278,10 +278,7 @@ fn median_adjacent_col_gap(table: &Table) -> f32 {
 }
 
 fn cell_content_bbox(cell: &TableCell) -> Option<BBox> {
-    cell.contents
-        .iter()
-        .map(Bounded::bbox)
-        .reduce(BBox::union)
+    cell.contents.iter().map(Bounded::bbox).reduce(BBox::union)
 }
 
 fn is_row_label_column(table: &Table, col: usize, data_start: usize) -> bool {
@@ -439,7 +436,10 @@ fn looks_like_year_header(norm: &str) -> bool {
     }
     let rest = &norm[4..];
     rest.is_empty()
-        || matches!(rest, "a" | "e" | "f" | "p" | "年" | "q1" | "q2" | "q3" | "q4")
+        || matches!(
+            rest,
+            "a" | "e" | "f" | "p" | "年" | "q1" | "q2" | "q3" | "q4"
+        )
         || rest.starts_with('年')
 }
 
@@ -647,8 +647,8 @@ fn assemble_sliced_table(
     );
     for (idx, row) in table.rows.iter_mut().enumerate() {
         let src_row = row_range.start + idx;
-        row.is_header_row = force_header_rows
-            .map_or_else(|| src.rows[src_row].is_header_row, |h| idx < h);
+        row.is_header_row =
+            force_header_rows.map_or_else(|| src.rows[src_row].is_header_row, |h| idx < h);
     }
     table.rewrite_bboxes_from_coords();
     (table.verify_topology() && table.verify_geometry()).then_some(table)
