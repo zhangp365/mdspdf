@@ -149,7 +149,7 @@ pub fn print_help(command: Option<Operation>) {
             "mdspdf licenses [--json]\n别名 license；列出项目与随发行件交付的第三方版权、许可及 NOTICE。"
         }
         Some(Operation::ExtractText) => {
-            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\n省略输出写 stdout；--json 必须指定输出文件；--allow-partial 允许跳过 OCR 页。"
+            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\n省略输出写 stdout；--json 必须指定输出文件；纯图/图表页按文档级判定省略或保留，--allow-partial 仅用于跳过真正不可读页。"
         }
         Some(Operation::ExtractImages) => {
             "mdspdf extract-images in.pdf [--pages 1-3] -o images/\nmdspdf extract-images in.pdf images/ [--pages 1-3]\n导出内嵌图片到新目录；不支持的图片通过 skipped_images 报告。"

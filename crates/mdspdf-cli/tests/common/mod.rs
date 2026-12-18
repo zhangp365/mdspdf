@@ -70,6 +70,68 @@ pub fn pdf(path: &Path, count: u32, scan_last: bool) {
     tree.set("Count", count);
     doc.save(path).unwrap();
 }
+
+/// 5 页电子正文（每页约 180 字）+ 1 页整页位图插图页：电子文字主导的
+/// 图文报告（BornDigital）形态，末页为正常视觉页而非扫描页。
+pub fn born_digital_pdf(path: &Path) {
+    let pixels = (0..32 * 32 * 3)
+        .map(|i| (80 + (i % 7) * 20) as u8)
+        .collect();
+    born_digital_with_visual_page(
+        path,
+        "q 612 0 0 792 0 0 cm /CoverArt Do Q",
+        (32, 32),
+        pixels,
+    );
+}
+
+pub fn born_digital_with_visual_page(
+    path: &Path,
+    visual: &str,
+    (width, height): (u32, u32),
+    pixels: Vec<u8>,
+) {
+    let mut doc = Document::load_mem(include_bytes!("../../../../assets/probe.pdf")).unwrap();
+    let first = *doc.get_pages().get(&1).unwrap();
+    let full_page_art = doc.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject", "Subtype"=>"Image", "Width"=>width, "Height"=>height,
+            "ColorSpace"=>"DeviceRGB", "BitsPerComponent"=>8,
+        },
+        pixels,
+    ));
+    let body = "Born digital report body paragraph carrying enough readable characters to satisfy the document level text gate. ".repeat(3);
+    let mut kids = Vec::new();
+    for n in 1..=6 {
+        let mut page = doc.get_dictionary(first).unwrap().clone();
+        let content = if n == 6 {
+            let mut resources = match page.get(b"Resources").unwrap() {
+                Object::Reference(id) => doc.get_dictionary(*id).unwrap().clone(),
+                Object::Dictionary(resources) => resources.clone(),
+                other => panic!("unexpected resources: {other:?}"),
+            };
+            resources.set("XObject", dictionary! { "CoverArt"=>full_page_art });
+            page.set("Resources", resources);
+            visual.to_owned()
+        } else {
+            format!("BT /F1 12 Tf 30 700 Td ({body}) Tj ET")
+        };
+        let stream = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        page.set("Contents", stream);
+        kids.push(Object::Reference(doc.add_object(page)));
+    }
+    let pages = doc
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let tree = doc.get_dictionary_mut(pages).unwrap();
+    tree.set("Kids", kids);
+    tree.set("Count", 6);
+    doc.save(path).unwrap();
+}
 pub fn signature(path: &Path, mode: &str) {
     let mut doc = Document::load(path).unwrap();
     let page = *doc.get_pages().get(&1).unwrap();

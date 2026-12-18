@@ -33,7 +33,8 @@ pub fn extract_file_with_source(
     layout_config: &LayoutConfig,
     md_config: &MarkdownConfig,
 ) -> Result<DocumentOutput, ExtractError> {
-    let raw = source.extract_path(path, pages)?;
+    let mut raw = source.extract_path(path, pages)?;
+    scan::reconcile_document_readability(&mut raw);
     Ok(analyze_and_render(&raw, layout_config, md_config))
 }
 
@@ -44,7 +45,8 @@ pub fn extract_bytes_with_source(
     layout_config: &LayoutConfig,
     md_config: &MarkdownConfig,
 ) -> Result<DocumentOutput, ExtractError> {
-    let raw = source.extract_bytes(bytes, pages)?;
+    let mut raw = source.extract_bytes(bytes, pages)?;
+    scan::reconcile_document_readability(&mut raw);
     Ok(analyze_and_render(&raw, layout_config, md_config))
 }
 

@@ -4,16 +4,17 @@ mod geom;
 mod handles;
 mod links;
 mod objects;
+mod raster_text;
 mod text;
 
 use crate::{
     layout,
     markdown::{DocumentOutput, MarkdownConfig, render_document},
     model::{
-        AssetExportConfig, ExtractError, ImageAssetSink, LayoutConfig, PageIndex,
-        PdfPrimitiveSource, RawDocument, RawPage,
+        AssetExportConfig, DocumentReadabilityKind, ExtractError, ImageAssetSink, LayoutConfig,
+        PageIndex, PageTextStatus, PdfPrimitiveSource, RawDocument, RawPage, VisualPageKind,
     },
-    scan::evaluate_page_stats_with_vectors,
+    scan::{evaluate_page_content, reconcile_document_readability},
 };
 use geom::PageGeometry;
 use handles::{Bitmap, Document, LibrarySession, Page, TextPage, load_error};
@@ -77,7 +78,7 @@ impl PdfPrimitiveSource for PdfiumExtractor {
     ) -> Result<RawDocument, ExtractError> {
         let library = LibrarySession::acquire();
         let document = Document::load_file(&library, path)?;
-        extract_document(&document, pages)
+        extract_document(&document, pages).map(|(raw, _)| raw)
     }
 
     fn extract_bytes(
@@ -87,7 +88,7 @@ impl PdfPrimitiveSource for PdfiumExtractor {
     ) -> Result<RawDocument, ExtractError> {
         let library = LibrarySession::acquire();
         let document = Document::load(&library, bytes)?;
-        extract_document(&document, pages)
+        extract_document(&document, pages).map(|(raw, _)| raw)
     }
 }
 
@@ -139,16 +140,23 @@ fn analyze_export_and_render(
     asset_config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<DocumentOutput, ExtractError> {
-    let raw = extract_document(document, pages)?;
+    let (raw, readability) = extract_document(document, pages)?;
     let mut layout_doc = layout::analyze_document(&raw, layout_config);
-    export::export_document_assets(document, &mut layout_doc, asset_config, sink)?;
+    export::export_document_assets(
+        document,
+        &raw.pages,
+        readability,
+        &mut layout_doc,
+        asset_config,
+        sink,
+    )?;
     Ok(render_document(&layout_doc, md_config))
 }
 
 fn extract_document(
     document: &Document<'_>,
     pages: Option<&[PageIndex]>,
-) -> Result<RawDocument, ExtractError> {
+) -> Result<(RawDocument, DocumentReadabilityKind), ExtractError> {
     let page_count = document.page_count()?;
     let selected = resolve_pages(page_count, pages)?;
     let mut extracted = Vec::with_capacity(selected.len());
@@ -158,11 +166,41 @@ fn extract_document(
         doc_encoding_issues |= page.stats.has_encoding_issues;
         extracted.push(page);
     }
-    Ok(RawDocument {
+    let mut raw = RawDocument {
         page_count,
         pages: extracted,
         has_encoding_issues: doc_encoding_issues,
-    })
+    };
+    let readability = reconcile_document_readability(&mut raw);
+    if readability.is_born_digital() {
+        mark_raster_text_pages(document, &mut raw.pages)?;
+    }
+    Ok((raw, readability))
+}
+
+fn mark_raster_text_pages(
+    document: &Document<'_>,
+    pages: &mut [RawPage],
+) -> Result<(), ExtractError> {
+    for raw in pages {
+        if !matches!(
+            raw.stats.text_status,
+            PageTextStatus::VisualOnly(
+                VisualPageKind::FullPageRaster | VisualPageKind::PartialRaster
+            )
+        ) {
+            continue;
+        }
+        let index = i32::try_from(raw.index.zero_based())
+            .map_err(|_| ExtractError::Operation("page index overflow"))?;
+        let page = Page::load(document, index)?;
+        if raster_text::contains_text_bands(&page)? {
+            raw.stats.text_status = PageTextStatus::RasterText;
+            raw.stats.needs_ocr = true;
+            raw.stats.is_visual_only = false;
+        }
+    }
+    Ok(())
 }
 
 fn resolve_pages(
@@ -198,11 +236,12 @@ fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawP
         &mut extracted_objects.lines,
     );
     let page_links = links::extract_links(document, &page, &geometry);
-    let stats = evaluate_page_stats_with_vectors(
+    let stats = evaluate_page_content(
         geometry.effective_box(),
         char_counts,
         &extracted_objects.images,
         &extracted_objects.line_arts,
+        &extracted_objects.rects,
     );
     Ok(RawPage {
         index,

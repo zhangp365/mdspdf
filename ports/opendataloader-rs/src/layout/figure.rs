@@ -3,12 +3,13 @@ use crate::{
         caption,
         filter::FilteredPage,
         line,
+        rotation::QuarterTurnFrame,
         table::{TableExtractionHints, chart_guard},
     },
     model::{
         BBox, Bounded, Caption, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
-        LineArtNode, LineOrientation, Paragraph, RawPage, StyledSpan, VectorLine,
-        is_pdf_whitespace,
+        LineArtNode, LineOrientation, NodeId, PageIndex, PageTextStatus, Paragraph, RawPage,
+        StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
     },
 };
 use std::{
@@ -27,6 +28,8 @@ const MAX_LOGO_AREA_RATIO: f32 = 0.04;
 const MAX_LOGO_WIDTH_PT: f32 = 140.0;
 const MAX_LOGO_HEIGHT_PT: f32 = 100.0;
 const MIN_LOGO_REPEAT_PAGES: usize = 3;
+const MIN_VISUAL_FIGURE_SIDE_PT: f32 = 20.0;
+const MIN_COMPOSITE_OVERLAY_ARTS: usize = 10;
 
 #[derive(Clone, Copy)]
 struct PlotSeed {
@@ -298,6 +301,183 @@ pub(crate) fn prune_document_images(
         nodes
             .retain(|node| !is_repeated_logo_node(node, page_box, &repeated_keys, &repeated_slots));
     }
+}
+
+/// 视觉页切图兜底：仅对 `is_visual_only && !needs_ocr` 的页面生效。
+/// 常规位图页直接复用 export.rs 原图导出；多图拼接/叠加矢量图形的整页
+/// 视觉页与无图无图表节点的全页矢量图（地图/示意图）合并/生成单个
+/// `LineArtNode { is_figure: true }`，交由 export.rs 一次性渲染落盘。
+/// 不改变常规图文混排页的 `MAX_FIGURE_PAGE_RATIO` 防误框保护。
+pub(crate) fn ensure_visual_page_figures(
+    raw_pages: &[RawPage],
+    page_boxes: &[Option<BBox>],
+    page_nodes: &mut [Vec<LayoutNode>],
+    next_id: &mut usize,
+) {
+    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
+        let Some(raw) = raw_pages.get(idx) else {
+            continue;
+        };
+        if !raw.stats.is_visual_only || raw.stats.needs_ocr {
+            continue;
+        }
+        let page_box = page_boxes
+            .get(idx)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| visual_page_box(raw));
+        ensure_single_visual_page(raw, page_box, nodes, next_id);
+    }
+}
+
+fn visual_page_box(raw: &RawPage) -> BBox {
+    let frame = QuarterTurnFrame::for_page(raw);
+    frame.forward_bbox(raw.effective_box())
+}
+
+fn ensure_single_visual_page(
+    raw: &RawPage,
+    page_box: BBox,
+    nodes: &mut Vec<LayoutNode>,
+    next_id: &mut usize,
+) {
+    if contains_figure_line_art(nodes) {
+        return;
+    }
+    let has_image = contains_image_node(nodes);
+    let composite = matches!(
+        raw.stats.text_status,
+        PageTextStatus::VisualOnly(VisualPageKind::FullPageRaster)
+    ) && (raw.images.len() >= 2
+        || raw.line_arts.len() >= MIN_COMPOSITE_OVERLAY_ARTS);
+    if !composite && has_image {
+        return;
+    }
+    let Some(bbox) = visual_content_union(raw) else {
+        return;
+    };
+    if bbox.width().value() < MIN_VISUAL_FIGURE_SIDE_PT
+        || bbox.height().value() < MIN_VISUAL_FIGURE_SIDE_PT
+    {
+        return;
+    }
+    let crop = bbox.intersect(page_box).unwrap_or(bbox);
+    if crop.width().value() < MIN_VISUAL_FIGURE_SIDE_PT
+        || crop.height().value() < MIN_VISUAL_FIGURE_SIDE_PT
+    {
+        return;
+    }
+    if composite && has_image {
+        remove_image_nodes(nodes);
+    }
+    insert_visual_figure_node(raw.index, crop, nodes, next_id);
+}
+
+fn contains_image_node(nodes: &[LayoutNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        LayoutNode::Image(_) => true,
+        LayoutNode::List(list) => list
+            .items
+            .iter()
+            .any(|item| contains_image_node(&item.contents)),
+        LayoutNode::Table(table) => table
+            .cells
+            .iter()
+            .any(|cell| contains_image_node(&cell.contents)),
+        LayoutNode::HeaderFooter(hf) => contains_image_node(&hf.contents),
+        _ => false,
+    })
+}
+
+fn contains_figure_line_art(nodes: &[LayoutNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        LayoutNode::LineArt(art) => art.is_figure,
+        LayoutNode::List(list) => list
+            .items
+            .iter()
+            .any(|item| contains_figure_line_art(&item.contents)),
+        LayoutNode::Table(table) => table
+            .cells
+            .iter()
+            .any(|cell| contains_figure_line_art(&cell.contents)),
+        LayoutNode::HeaderFooter(hf) => contains_figure_line_art(&hf.contents),
+        _ => false,
+    })
+}
+
+fn remove_image_nodes(nodes: &mut Vec<LayoutNode>) {
+    nodes.retain(|node| !matches!(node, LayoutNode::Image(_)));
+    for node in nodes.iter_mut() {
+        match node {
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    remove_image_nodes(&mut item.contents);
+                }
+            }
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    remove_image_nodes(&mut cell.contents);
+                }
+            }
+            LayoutNode::HeaderFooter(hf) => remove_image_nodes(&mut hf.contents),
+            _ => {}
+        }
+    }
+}
+
+/// 聚合页面所有非空图形边界（位图 ∪ 矢量路径 ∪ 线条 ∪ 填充矩形，
+/// 与页面有效区域求交），并转换到版面直立的坐标系。
+fn visual_content_union(raw: &RawPage) -> Option<BBox> {
+    let frame = QuarterTurnFrame::for_page(raw);
+    let page_box = raw.effective_box();
+    let mut acc: Option<BBox> = None;
+    for image in &raw.images {
+        acc = union_visible_box(acc, image.bbox, page_box);
+    }
+    for art in &raw.line_arts {
+        acc = union_visible_box(acc, *art, page_box);
+    }
+    for line in &raw.lines {
+        acc = union_visible_box(acc, line.bbox(), page_box);
+    }
+    for rect in &raw.rects {
+        acc = union_visible_box(acc, rect.bbox, page_box);
+    }
+    acc.map(|bbox| frame.forward_bbox(bbox))
+}
+
+fn union_visible_box(acc: Option<BBox>, source: BBox, page_box: BBox) -> Option<BBox> {
+    let Some(rect) = source.intersect(page_box) else {
+        return acc;
+    };
+    Some(match acc {
+        Some(acc) => acc.union(rect),
+        None => rect,
+    })
+}
+
+fn insert_visual_figure_node(
+    page: PageIndex,
+    bbox: BBox,
+    nodes: &mut Vec<LayoutNode>,
+    next_id: &mut usize,
+) {
+    let node = LayoutNode::LineArt(LineArtNode {
+        id: Some(NodeId(*next_id)),
+        page,
+        bbox,
+        rules: Vec::new(),
+        is_figure: true,
+        alt_text: None,
+        asset_file: None,
+    });
+    *next_id += 1;
+    let mid_y = bbox.center().1.0;
+    let insert_pos = nodes
+        .iter()
+        .position(|node| node.bbox().center().1.0 < mid_y)
+        .unwrap_or(nodes.len());
+    nodes.insert(insert_pos, node);
 }
 
 fn collect_candidate_frames(
@@ -2086,8 +2266,8 @@ fn is_light_neutral_gray(color: crate::model::Rgba) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        FillGeometry, FontSize, LooseBBox, PageIndex, PaintOrder, Pt, Rgba, RotationDeg,
-        TextFormat, TextRenderMode,
+        FillGeometry, FontSize, ImageNode, LooseBBox, PageIndex, PageStats, PageTextStatus,
+        PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
     };
 
     fn make_span(
@@ -2571,5 +2751,163 @@ mod tests {
                 .iter()
                 .any(|s| s.text.contains("in 2022, with rising momentum"))
         );
+    }
+
+    fn make_raw_page_with_stats(index: u32, stats: PageStats) -> RawPage {
+        RawPage {
+            index: PageIndex::from_zero_based(index),
+            media_box: BBox::new(0.0, 0.0, 600.0, 800.0),
+            crop_box: None,
+            rotation: crate::model::RotationDeg::ZERO,
+            texts: Vec::new(),
+            lines: Vec::new(),
+            rects: Vec::new(),
+            line_arts: Vec::new(),
+            images: Vec::new(),
+            links: Vec::new(),
+            stats,
+        }
+    }
+
+    fn make_visual_stats(kind: VisualPageKind) -> PageStats {
+        PageStats {
+            text_status: PageTextStatus::VisualOnly(kind),
+            needs_ocr: true,
+            is_visual_only: true,
+            ..PageStats::default()
+        }
+    }
+
+    fn make_readable_stats(chars: usize) -> PageStats {
+        PageStats {
+            text_status: PageTextStatus::ReadableText,
+            valid_chars: crate::model::ValidCharCount(chars),
+            non_whitespace_chars: chars,
+            visible_non_whitespace_chars: chars,
+            ..PageStats::default()
+        }
+    }
+
+    fn make_full_page_image(bottom: f32, top: f32) -> ImageBox {
+        ImageBox {
+            bbox: BBox::new(0.0, bottom, 600.0, top),
+            pixel_width: 64,
+            pixel_height: 64,
+            area_ratio: (top - bottom) / 800.0,
+            has_transparency: false,
+            paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn visual_only_pages_get_figure_fallback_nodes() {
+        let mut pages: Vec<RawPage> = (0..3)
+            .map(|idx| make_raw_page_with_stats(idx, make_readable_stats(300)))
+            .collect();
+        let mut map_page =
+            make_raw_page_with_stats(3, make_visual_stats(VisualPageKind::VectorGraphic));
+        // 全页矢量图：220 条散布图元，覆盖超过 90% 页面且无坐标轴特征。
+        map_page.line_arts = (0..220)
+            .map(|i| {
+                let x = 8.0 + ((i * 29) % 576) as f32;
+                let y = 8.0 + ((i * 53) % 776) as f32;
+                BBox::new(x, y, x + 8.0, y + 7.0)
+            })
+            .collect();
+        pages.push(map_page);
+        let mut doc = crate::model::RawDocument {
+            page_count: 4,
+            pages,
+            has_encoding_issues: false,
+        };
+        assert_eq!(
+            crate::scan::reconcile_document_readability(&mut doc),
+            crate::model::DocumentReadabilityKind::BornDigital
+        );
+        let cfg = LayoutConfig {
+            detect_vector_figures: true,
+            ..LayoutConfig::default()
+        };
+        let layout = crate::layout::analyze_document(&doc, &cfg);
+        let visual = &layout.pages[3];
+        assert!(visual.stats.is_visual_only);
+        assert!(!visual.stats.needs_ocr);
+        let figures: Vec<&LineArtNode> = visual
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                LayoutNode::LineArt(art) if art.is_figure => Some(art),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(figures.len(), 1, "视觉页应恰好兜底一个全页切图节点");
+        assert!(figures[0].bbox.area() / visual.media_box.area() > 0.90);
+        for idx in 0..3 {
+            assert!(
+                !layout.pages[idx]
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure)),
+                "正文页不应被兜底切图"
+            );
+        }
+    }
+
+    #[test]
+    fn visual_figure_fallback_respects_needs_ocr_and_existing_images() {
+        let mut blocked =
+            make_raw_page_with_stats(0, make_visual_stats(VisualPageKind::FullPageRaster));
+        blocked.stats.needs_ocr = true;
+        blocked.images = vec![make_full_page_image(0.0, 800.0)];
+        let pages = vec![blocked];
+        let mut nodes = vec![Vec::new()];
+        let mut next_id = 100usize;
+        ensure_visual_page_figures(&pages, &[None::<BBox>], &mut nodes, &mut next_id);
+        assert!(nodes[0].is_empty(), "needs_ocr 视觉页不得生成兜底切图节点");
+
+        // 常规单图视觉页：已有 Image 节点时直接复用，不再叠加整页合成节点。
+        let mut single_image =
+            make_raw_page_with_stats(0, make_visual_stats(VisualPageKind::FullPageRaster));
+        single_image.stats.needs_ocr = false;
+        single_image.images = vec![make_full_page_image(0.0, 800.0)];
+        let image_node = |id: usize, image: ImageBox| {
+            LayoutNode::Image(ImageNode {
+                id: Some(crate::model::NodeId(id)),
+                page: PageIndex::from_zero_based(0),
+                image,
+                alt_text: None,
+                asset_file: None,
+            })
+        };
+        let pages = vec![single_image];
+        let mut nodes = vec![vec![image_node(1, make_full_page_image(0.0, 800.0))]];
+        let mut next_id = 100usize;
+        ensure_visual_page_figures(&pages, &[None::<BBox>], &mut nodes, &mut next_id);
+        assert_eq!(nodes[0].len(), 1, "已有可导出位图时不得叠加兜底节点");
+        assert!(matches!(nodes[0][0], LayoutNode::Image(_)));
+
+        // 多图拼接封面：移除碎图并合成单个整页 LineArt(is_figure)。
+        let mut composite =
+            make_raw_page_with_stats(0, make_visual_stats(VisualPageKind::FullPageRaster));
+        composite.stats.needs_ocr = false;
+        composite.images = vec![
+            make_full_page_image(400.0, 800.0),
+            make_full_page_image(0.0, 400.0),
+        ];
+        let pages = vec![composite];
+        let mut nodes = vec![vec![
+            image_node(1, make_full_page_image(400.0, 800.0)),
+            image_node(2, make_full_page_image(0.0, 400.0)),
+        ]];
+        let mut next_id = 100usize;
+        ensure_visual_page_figures(&pages, &[None::<BBox>], &mut nodes, &mut next_id);
+        assert_eq!(nodes[0].len(), 1, "多图拼接封面应合并为单个合成切图");
+        let LayoutNode::LineArt(art) = &nodes[0][0] else {
+            panic!("expected composite LineArt");
+        };
+        assert!(art.is_figure);
+        assert!((art.bbox.area() / (600.0 * 800.0) - 1.0).abs() < 1e-3);
     }
 }

@@ -130,6 +130,9 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     }
     apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
     figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
+    if config.detect_vector_figures {
+        figure::ensure_visual_page_figures(&doc.pages, &page_boxes, &mut page_nodes, &mut next_id);
+    }
     sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 

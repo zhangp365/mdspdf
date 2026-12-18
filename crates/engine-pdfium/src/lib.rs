@@ -320,6 +320,8 @@ fn to_extracted_pages(output: DocumentOutput) -> Vec<ExtractedPage> {
             has_ocr_text_layer: page.has_ocr_text_layer,
             has_vector_outlined_text: page.has_vector_outlined_text,
             has_filtered_empty_output: page.has_filtered_empty_output,
+            is_visual_only: page.is_visual_only,
+            has_inline_image: page.has_inline_image,
         })
         .collect()
 }

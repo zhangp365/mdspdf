@@ -304,6 +304,207 @@ fn text_selection_stdout_partial_and_pdf_txt_match() {
 }
 
 #[test]
+fn born_digital_visual_pages_convert_and_report_without_allow_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("report.pdf");
+    born_digital_pdf(&input);
+
+    // info：视觉页透明报告，不触发 OCR 拦截
+    let info = report(&["info".as_ref(), input.as_os_str()], 0);
+    assert_eq!(info["pages_needing_ocr"], serde_json::json!([]));
+    assert_eq!(info["visual_only_pages"], serde_json::json!([6]));
+
+    // convert -> GFM 文件：不加 --allow-partial 即 exit 0，视觉页切图落盘并内联
+    let md_out = dir.path().join("report.md");
+    let assets_dir = dir.path().join("report_assets");
+    let result = report(&[input.as_os_str(), "-o".as_ref(), md_out.as_os_str()], 0);
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "visual_only_pages" && w["pages"] == serde_json::json!([6]))
+    );
+    assert!(assets_dir.is_dir(), "视觉页切图目录应落盘");
+    assert_eq!(
+        fs::read_dir(&assets_dir).unwrap().count(),
+        1,
+        "视觉页应恰好产出一张切图"
+    );
+    let md_text = fs::read_to_string(&md_out).unwrap();
+    assert!(
+        md_text.contains("](report_assets/"),
+        "视觉页切图应内联引用：{md_text}"
+    );
+    assert!(md_text.contains("Born digital report body paragraph"));
+
+    // extract-text：纯文本模式省略视觉页，仍 exit 0
+    let txt_out = dir.path().join("report.txt");
+    let result = report(
+        &[
+            "extract-text".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            txt_out.as_os_str(),
+        ],
+        0,
+    );
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "visual_only_pages_omitted"
+                && w["pages"] == serde_json::json!([6]))
+    );
+    let text = fs::read_to_string(&txt_out).unwrap();
+    assert!(text.contains("Born digital report body paragraph"));
+    assert_eq!(text.matches('\x0c').count(), 4, "5 页正文间应为 4 个分页符");
+
+    // 仅选中纯图页：选中范围 100% 无正文，拦截合理，保持 exit 4
+    report(
+        &[
+            "extract-text".as_ref(),
+            input.as_os_str(),
+            "--pages".as_ref(),
+            "6".as_ref(),
+            "-o".as_ref(),
+            dir.path().join("cover-only.txt").as_os_str(),
+        ],
+        4,
+    );
+}
+
+#[test]
+fn born_digital_embeds_scanned_page_and_reports_ocr() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("report-with-scan.pdf");
+    // Match the page box inherited from the probe fixture.
+    let (width, height) = (595, 842);
+    let pixels = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            let ink = (60..540).contains(&x) && (60..700).contains(&y) && x % 13 < 7 && y % 26 < 9;
+            [if ink { 0 } else { 255 }; 3]
+        })
+        .collect();
+    born_digital_with_visual_page(
+        &input,
+        &format!("q {width} 0 0 {height} 0 0 cm /CoverArt Do Q"),
+        (width, height),
+        pixels,
+    );
+
+    let info = report(&["info".as_ref(), input.as_os_str()], 0);
+    assert_eq!(info["pages_needing_ocr"], serde_json::json!([6]));
+
+    let markdown_path = dir.path().join("report.md");
+    let result = report(
+        &[input.as_os_str(), "-o".as_ref(), markdown_path.as_os_str()],
+        0,
+    );
+    assert_eq!(
+        result["processed_pages"],
+        serde_json::json!([1, 2, 3, 4, 5, 6])
+    );
+    assert_eq!(result["skipped_pages"], serde_json::json!([]));
+    assert_eq!(result["pages_needing_ocr"], serde_json::json!([6]));
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == "ocr_pages_embedded"
+                && warning["pages"] == serde_json::json!([6]))
+    );
+    let markdown = fs::read_to_string(markdown_path).unwrap();
+    let image = fs::read_dir(dir.path().join("report_assets"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let image_link = format!("![](report_assets/{})", image.file_name().to_str().unwrap());
+    assert!(markdown.trim_end().ends_with(&image_link));
+    let png = png::Decoder::new(std::io::BufReader::new(
+        fs::File::open(image.path()).unwrap(),
+    ))
+    .read_info()
+    .unwrap();
+    assert_eq!((png.info().width, png.info().height), (width, height));
+
+    let output = dir.path().join("report.txt");
+    report(&[input.as_os_str(), "-o".as_ref(), output.as_os_str()], 4);
+    assert!(!output.exists());
+}
+
+#[test]
+fn born_digital_writes_visuals_before_reporting_inline_images() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut markers = String::new();
+    for y in (40..750).step_by(100) {
+        for x in (35..585).step_by(18) {
+            writeln!(
+                markers,
+                "{x} {y} m {} {} l {} {y} l h f",
+                x + 3,
+                y + 7,
+                x + 6
+            )
+            .unwrap();
+        }
+    }
+    for (name, drawing, expected_inline) in [
+        (
+            "overlay",
+            "q 612 0 0 792 0 0 cm /CoverArt Do Q 1 0 0 rg 50 500 m 540 500 l 295 740 l h f",
+            true,
+        ),
+        ("blank", "q 612 0 0 792 0 0 cm /CoverArt Do Q", false),
+        (
+            "single-shape",
+            "0 0.3 0.9 rg 60 75 m 580 130 l 270 710 l h f",
+            true,
+        ),
+        ("marker-grid", markers.as_str(), true),
+    ] {
+        let input = dir.path().join(format!("{name}.pdf"));
+        let output = dir.path().join(format!("{name}.md"));
+        born_digital_with_visual_page(&input, drawing, (32, 32), vec![255; 32 * 32 * 3]);
+        let result = report(&[input.as_os_str(), "-o".as_ref(), output.as_os_str()], 0);
+        assert_eq!(
+            result["visual_only_pages"],
+            serde_json::json!([6]),
+            "{name}"
+        );
+        let warning_code = if expected_inline {
+            "visual_only_pages"
+        } else {
+            "visual_only_pages_not_exported"
+        };
+        let warnings = result["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning["code"] == warning_code
+                    && warning["pages"] == serde_json::json!([6])),
+            "{name}"
+        );
+        let markdown = fs::read_to_string(output).unwrap();
+        assert_eq!(
+            markdown.contains(&format!("]({name}_assets/")),
+            expected_inline,
+            "{name}"
+        );
+        assert!(
+            markdown.contains("Born digital report body paragraph"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn images_decode_and_report_skips_reuse_and_nested_forms() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("images.pdf");

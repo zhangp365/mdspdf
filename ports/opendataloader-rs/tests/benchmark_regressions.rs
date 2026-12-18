@@ -76,7 +76,8 @@ fn scan_detects_vector_outlined_text_and_ocr_text_layer_warning() {
             let row = (i / 22) as f32;
             let x = 60.0 + col * 20.0;
             let y = 200.0 + row * 40.0;
-            BBox::new(x, y, x + 7.0, y + 10.0)
+            let width = 5.0 + (i % 5) as f32;
+            BBox::new(x, y, x + width, y + 10.0)
         })
         .collect();
     let outlined =

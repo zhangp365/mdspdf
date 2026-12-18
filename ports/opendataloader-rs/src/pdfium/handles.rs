@@ -245,14 +245,18 @@ pub(super) struct Bitmap {
 
 impl Bitmap {
     pub fn new() -> Result<Self, PdfiumError> {
-        Self::with_size(32, 32)
+        Self::with_size(32, 32, true)
     }
 
-    pub fn with_size(width: c_int, height: c_int) -> Result<Self, PdfiumError> {
+    pub fn opaque(width: c_int, height: c_int) -> Result<Self, PdfiumError> {
+        Self::with_size(width, height, false)
+    }
+
+    fn with_size(width: c_int, height: c_int, alpha: bool) -> Result<Self, PdfiumError> {
         if width <= 0 || height <= 0 {
             return Err(PdfiumError::Operation("FPDFBitmap_Create"));
         }
-        let raw = unsafe { ffi::FPDFBitmap_Create(width, height, 1) };
+        let raw = unsafe { ffi::FPDFBitmap_Create(width, height, c_int::from(alpha)) };
         let handle = NonNull::new(raw).ok_or(PdfiumError::Operation("FPDFBitmap_Create"))?;
         Ok(Self { handle })
     }

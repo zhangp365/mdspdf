@@ -5,9 +5,9 @@ use super::{
     objects::{PageImageHandle, collect_page_image_handles},
 };
 use crate::model::{
-    AssetExportConfig, BBox, ExportedPixelFormat, ExtractError, ImageAssetSink, ImageBox,
-    ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode, OwnedExportImagePayload,
-    PageIndex,
+    AssetExportConfig, BBox, DocumentReadabilityKind, ExportedPixelFormat, ExtractError,
+    ImageAssetSink, ImageBox, ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode,
+    OwnedExportImagePayload, PageIndex, PageTextStatus, RawPage,
 };
 use std::{
     ffi::{c_int, c_ulong, c_void},
@@ -17,22 +17,44 @@ use std::{
 
 const FIGURE_PADDING_PT: f32 = 4.0;
 const MAX_RAW_JPEG_BYTES: usize = 64 * 1024 * 1024;
+const MIN_FULL_PAGE_IMAGE_OVERLAP: f32 = 0.995;
 
 pub(super) fn export_document_assets(
     document: &Document<'_>,
+    raw_pages: &[RawPage],
+    readability: DocumentReadabilityKind,
     layout_doc: &mut LayoutDocument,
     config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
-    for page in &mut layout_doc.pages {
-        if page.stats.needs_ocr || !page_has_exportable_assets(&page.nodes) {
+    debug_assert_eq!(raw_pages.len(), layout_doc.pages.len());
+    for (raw, page) in raw_pages.iter().zip(&mut layout_doc.pages) {
+        debug_assert_eq!(raw.index, page.index);
+        let preserve_ocr_page = readability.is_born_digital()
+            && matches!(
+                page.stats.text_status,
+                PageTextStatus::RasterText | PageTextStatus::VectorOutlinedText
+            );
+        if !preserve_ocr_page
+            && (page.stats.needs_ocr
+                || (!page.stats.is_visual_only && !has_asset_node(&page.nodes, is_exportable)))
+        {
             continue;
         }
         let raw_index = i32::try_from(page.index.zero_based())
             .map_err(|_| ExtractError::Operation("page index overflow"))?;
         let pdf_page = Page::load(document, raw_index)?;
         let geometry = PageGeometry::read(&pdf_page);
-        let handles = if page_has_raster_images(&page.nodes) {
+        if preserve_ocr_page {
+            // 仅在图像成功落盘后替换版面，避免把零碎文本或局部配图视为整页交付。
+            if let Some(image) = export_ocr_page(document, &pdf_page, &geometry, raw, config, sink)?
+            {
+                page.nodes.clear();
+                page.nodes.push(image);
+            }
+            continue;
+        }
+        let handles = if has_asset_node(&page.nodes, |node| matches!(node, LayoutNode::Image(_))) {
             collect_page_image_handles(&pdf_page, &geometry)
         } else {
             Vec::new()
@@ -47,45 +69,126 @@ pub(super) fn export_document_assets(
             config,
             sink,
         )?;
+        if page.stats.is_visual_only
+            && !has_asset_node(&page.nodes, has_asset_file)
+            && let Some(image) =
+                export_full_page_image(&pdf_page, &geometry, page.index, config, sink, true)?
+        {
+            page.nodes.push(image);
+        }
     }
     Ok(())
 }
 
-fn page_has_exportable_assets(nodes: &[LayoutNode]) -> bool {
-    nodes.iter().any(node_has_exportable_assets)
+fn has_asset_node(nodes: &[LayoutNode], predicate: fn(&LayoutNode) -> bool) -> bool {
+    nodes.iter().any(|node| {
+        predicate(node)
+            || match node {
+                LayoutNode::List(list) => list
+                    .items
+                    .iter()
+                    .any(|item| has_asset_node(&item.contents, predicate)),
+                LayoutNode::Table(table) => table
+                    .cells
+                    .iter()
+                    .any(|cell| has_asset_node(&cell.contents, predicate)),
+                LayoutNode::HeaderFooter(hf) => has_asset_node(&hf.contents, predicate),
+                _ => false,
+            }
+    })
 }
 
-fn node_has_exportable_assets(node: &LayoutNode) -> bool {
+fn is_exportable(node: &LayoutNode) -> bool {
     match node {
         LayoutNode::Image(_) => true,
         LayoutNode::LineArt(art) => art.is_figure,
-        LayoutNode::List(list) => list
-            .items
-            .iter()
-            .any(|item| page_has_exportable_assets(&item.contents)),
-        LayoutNode::Table(table) => table
-            .cells
-            .iter()
-            .any(|cell| page_has_exportable_assets(&cell.contents)),
-        LayoutNode::HeaderFooter(hf) => page_has_exportable_assets(&hf.contents),
         _ => false,
     }
 }
 
-fn page_has_raster_images(nodes: &[LayoutNode]) -> bool {
-    nodes.iter().any(|node| match node {
-        LayoutNode::Image(_) => true,
-        LayoutNode::List(list) => list
-            .items
-            .iter()
-            .any(|item| page_has_raster_images(&item.contents)),
-        LayoutNode::Table(table) => table
-            .cells
-            .iter()
-            .any(|cell| page_has_raster_images(&cell.contents)),
-        LayoutNode::HeaderFooter(hf) => page_has_raster_images(&hf.contents),
+fn has_asset_file(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::Image(image) => image.asset_file.is_some(),
+        LayoutNode::LineArt(art) => art.is_figure && art.asset_file.is_some(),
         _ => false,
-    })
+    }
+}
+
+fn export_ocr_page(
+    document: &Document<'_>,
+    pdf_page: &Page<'_>,
+    geometry: &PageGeometry,
+    raw: &RawPage,
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<Option<LayoutNode>, ExtractError> {
+    let page_box = geometry.effective_box();
+    if let [image] = raw.images.as_slice()
+        && raw.stats.visible_non_whitespace_chars == 0
+        && raw.line_arts.is_empty()
+        && raw.lines.is_empty()
+        && raw.rects.is_empty()
+        && page_box.overlap_ratio(image.bbox) >= MIN_FULL_PAGE_IMAGE_OVERLAP
+        && image.bbox.overlap_ratio(page_box) >= MIN_FULL_PAGE_IMAGE_OVERLAP
+    {
+        let handles = collect_page_image_handles(pdf_page, geometry);
+        if let Some(handle) = image
+            .object_slot
+            .and_then(|slot| handles.get(slot.value() as usize))
+            && is_upright_unclipped(geometry, handle, image.has_transparency)
+        {
+            let mut node = ImageNode {
+                id: None,
+                page: raw.index,
+                image: *image,
+                alt_text: None,
+                asset_file: None,
+            };
+            export_image_node(
+                document, pdf_page, raw.index, geometry, &handles, &mut node, config, sink,
+            )?;
+            if node.asset_file.is_some() {
+                return Ok(Some(LayoutNode::Image(node)));
+            }
+        }
+    }
+    export_full_page_image(
+        pdf_page,
+        geometry,
+        raw.index,
+        config,
+        sink,
+        raw.stats.text_status == PageTextStatus::VectorOutlinedText,
+    )
+}
+
+fn export_full_page_image(
+    pdf_page: &Page<'_>,
+    geometry: &PageGeometry,
+    page: PageIndex,
+    config: &AssetExportConfig,
+    sink: &mut dyn ImageAssetSink,
+    is_vector_figure: bool,
+) -> Result<Option<LayoutNode>, ExtractError> {
+    let bbox = geometry.effective_box();
+    let Some((width, height, format, pixels)) =
+        render_page_crop(pdf_page, geometry, bbox, config, config.max_figure_pixels)?
+    else {
+        return Ok(None);
+    };
+    if is_visually_blank_image(format, &pixels) {
+        return Ok(None);
+    }
+    let file = write_exported_image(sink, page, width, height, format, pixels, is_vector_figure)?;
+    Ok(Some(LayoutNode::LineArt(LineArtNode {
+        id: None,
+        page,
+        bbox,
+        rules: Vec::new(),
+        is_figure: true,
+        alt_text: None,
+        asset_file: Some(file),
+    })))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -340,7 +443,7 @@ fn export_figure_node(
     Ok(())
 }
 
-fn render_page_crop(
+pub(super) fn render_page_crop(
     pdf_page: &Page<'_>,
     geometry: &PageGeometry,
     crop: BBox,
@@ -356,7 +459,8 @@ fn render_page_crop(
     if px_w == 0 || px_h == 0 {
         return Ok(None);
     }
-    let bitmap = Bitmap::with_size(px_w as c_int, px_h as c_int)?;
+    // 在白底上直接合成，保留 PDFium 在透明目标上会漏绘的渐变等效果。
+    let bitmap = Bitmap::opaque(px_w as c_int, px_h as c_int)?;
     let raw = bitmap.handle.as_ptr();
     if unsafe { ffi::FPDFBitmap_FillRect(raw, 0, 0, px_w as c_int, px_h as c_int, 0xffff_ffff) }
         == 0
@@ -437,6 +541,9 @@ fn compute_render_dimensions(
     let limit = max_pixels.max(1) as f64;
     if raw_pixels > limit {
         scale *= (limit / raw_pixels).sqrt() as f32;
+        let px_w = (w_pt * scale).floor().clamp(1.0, 16384.0) as u32;
+        let px_h = (h_pt * scale).floor().clamp(1.0, 16384.0) as u32;
+        return (px_w, px_h, scale);
     }
     let px_w = (w_pt * scale).round().clamp(1.0, 16384.0) as u32;
     let px_h = (h_pt * scale).round().clamp(1.0, 16384.0) as u32;

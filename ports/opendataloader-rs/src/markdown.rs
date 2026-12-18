@@ -54,6 +54,8 @@ pub struct PageOutput {
     pub has_ocr_text_layer: bool,
     pub has_vector_outlined_text: bool,
     pub has_filtered_empty_output: bool,
+    pub is_visual_only: bool,
+    pub has_inline_image: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,7 +85,7 @@ impl DocumentOutput {
     pub fn combined_markdown(&self) -> String {
         let mut out = String::new();
         for page in &self.pages {
-            if page.needs_ocr {
+            if page.needs_ocr && !page.has_inline_image {
                 continue;
             }
             let trimmed = page.markdown.trim();
@@ -103,7 +105,9 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
     let covered_by_tables = collect_merged_table_pages(doc);
     let mut pages = Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
-        let markdown = render_page(page, config);
+        let renderer = render_blocks(&page.nodes, config);
+        let has_inline_image = renderer.has_inline_image;
+        let markdown = renderer.finish();
         let needs_ocr = page.stats.needs_ocr;
         let has_filtered_empty_output =
             detect_filtered_empty_output(page, &markdown, &covered_by_tables);
@@ -115,6 +119,8 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             has_ocr_text_layer: page.stats.has_ocr_text_layer,
             has_vector_outlined_text: page.stats.has_vector_outlined_text,
             has_filtered_empty_output,
+            is_visual_only: page.stats.is_visual_only,
+            has_inline_image,
         });
     }
     DocumentOutput {
@@ -201,9 +207,13 @@ pub fn render_page(page: &LayoutPage, config: &MarkdownConfig) -> String {
 }
 
 pub fn render_nodes(nodes: &[LayoutNode], config: &MarkdownConfig) -> String {
+    render_blocks(nodes, config).finish()
+}
+
+fn render_blocks<'a>(nodes: &[LayoutNode], config: &'a MarkdownConfig) -> MarkdownRenderer<'a> {
     let mut renderer = MarkdownRenderer::new(config);
     renderer.write_block_slice(nodes, false);
-    renderer.finish()
+    renderer
 }
 
 pub fn render_table(table: &Table, mode: TableRenderMode) -> String {
@@ -513,6 +523,7 @@ struct MarkdownRenderer<'a> {
     writer: IndentingWriter,
     table_nesting: usize,
     open_ordered_delimiter: Option<char>,
+    has_inline_image: bool,
 }
 
 impl<'a> MarkdownRenderer<'a> {
@@ -522,6 +533,7 @@ impl<'a> MarkdownRenderer<'a> {
             writer: IndentingWriter::new(),
             table_nesting: 0,
             open_ordered_delimiter: None,
+            has_inline_image: false,
         }
     }
 
@@ -682,6 +694,7 @@ impl<'a> MarkdownRenderer<'a> {
         self.writer.write_str("](");
         self.writer.write_str(&formatted_target);
         self.writer.write_str(")");
+        self.has_inline_image = true;
         true
     }
 

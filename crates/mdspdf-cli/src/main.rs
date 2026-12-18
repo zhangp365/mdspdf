@@ -277,13 +277,14 @@ fn render_result(
     }
     if operation == Operation::Info {
         let text = format!(
-            "{} 页；PDF {}；加密：{}\n标题：{}\n作者：{}\n需 OCR 页面：{}；签名：{}\n",
+            "{} 页；PDF {}；加密：{}\n标题：{}\n作者：{}\n需 OCR 页面：{}；纯图/图表页：{}；签名：{}\n",
             report["pages"],
             report["pdf_version"].as_str().unwrap_or("?"),
             report["encrypted"],
             report["metadata"]["Title"].as_str().unwrap_or("未设置"),
             report["metadata"]["Author"].as_str().unwrap_or("未设置"),
             report["pages_needing_ocr"],
+            report["visual_only_pages"],
             report["signatures"]
         );
         let _ = console::write_stdout_text(&text);

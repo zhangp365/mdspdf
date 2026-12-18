@@ -16,6 +16,10 @@ pub struct ExtractedPage {
     pub has_vector_outlined_text: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_filtered_empty_output: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_visual_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_inline_image: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

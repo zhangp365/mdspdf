@@ -672,6 +672,89 @@ pub struct LinkAnnot {
     pub uri: String,
 }
 
+/// 可读有效字符数：非空白字符扣除编码损坏字符后的剩余量。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ValidCharCount(pub usize);
+
+impl ValidCharCount {
+    pub const fn value(self) -> usize {
+        self.0
+    }
+}
+
+/// 页面几何占比（0..=1），如图像覆盖率。
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub struct PageRatio(pub f32);
+
+impl PageRatio {
+    pub const fn value(self) -> f32 {
+        self.0
+    }
+}
+
+/// 视觉主导页的具体形态，仅作信号分类，不直接决定 OCR。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VisualPageKind {
+    /// 整页/大面积位图主导（coverage >= 0.70 或单图 >= 0.65，且 valid_chars < 20）。
+    FullPageRaster,
+    /// 局部/中幅纯图无字（coverage >= 0.05 且 valid_chars == 0）。
+    PartialRaster,
+    /// 无字/少字但含大量非字形行排列矢量图元（地图、复杂图表、矢量插画）。
+    VectorGraphic,
+}
+
+/// 单页文本信号的孤立分类结果；文档级重判会随后修正 needs_ocr。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PageTextStatus {
+    /// 正常电子文本页。
+    #[default]
+    ReadableText,
+    /// 带隐形 OCR 层的扫描页。
+    OcrLayered,
+    /// 空白页。
+    Blank,
+    /// 位图中有扫描文字特征，但缺少可读文字层。
+    RasterText,
+    /// 纯图/图表视觉页（弱信号，交由文档级重判定性）。
+    VisualOnly(VisualPageKind),
+    /// 高置信度矢量转曲正文（硬不可读）。
+    VectorOutlinedText,
+    /// 严重字体编码损坏（硬不可读）。
+    EncodingCorrupted,
+}
+
+impl PageTextStatus {
+    pub const fn is_hard_unreadable(self) -> bool {
+        matches!(
+            self,
+            Self::RasterText | Self::VectorOutlinedText | Self::EncodingCorrupted
+        )
+    }
+
+    pub const fn is_visual_only(self) -> bool {
+        matches!(self, Self::VisualOnly(_))
+    }
+}
+
+/// 文档级可读性定性，决定视觉弱信号页最终是切图交付还是拦截。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DocumentReadabilityKind {
+    /// 电子文字主导的图文文档：视觉页放行为切图。
+    BornDigital,
+    /// 电子文字与扫描混排：视觉页按扫描页拦截。
+    MixedWithScans,
+    /// 扫描主导（含纯扫描件）。
+    ScanDominant,
+    /// 选中范围内没有非空白页。
+    Empty,
+}
+
+impl DocumentReadabilityKind {
+    pub const fn is_born_digital(self) -> bool {
+        matches!(self, Self::BornDigital)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PageStats {
     pub total_chars: usize,
@@ -690,6 +773,9 @@ pub struct PageStats {
     pub has_ocr_text_layer: bool,
     pub has_encoding_issues: bool,
     pub needs_ocr: bool,
+    pub valid_chars: ValidCharCount,
+    pub text_status: PageTextStatus,
+    pub is_visual_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -731,6 +817,14 @@ impl RawDocument {
         self.pages
             .iter()
             .filter(|page| page.stats.needs_ocr)
+            .map(|page| page.index)
+            .collect()
+    }
+
+    pub fn visual_only_pages(&self) -> Vec<PageIndex> {
+        self.pages
+            .iter()
+            .filter(|page| page.stats.is_visual_only)
             .map(|page| page.index)
             .collect()
     }

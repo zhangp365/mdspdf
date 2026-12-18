@@ -1,5 +1,24 @@
 use super::*;
 
+/// 视觉页（纯图/图表页）在当前交付模式下的告知方式。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisualPageNotice {
+    /// 探测类入口（如 info）：仅报告字段，不产出交付语义告警。
+    Silent,
+    /// 带切图模式：根据 Markdown 实际内联结果报告。
+    WithImages,
+    /// 纯文本 / 标准输出模式：不提供页面图片。
+    Omitted,
+}
+
+fn visual_only_page_numbers(pages: &[mdspdf_core::ExtractedPage]) -> Vec<u32> {
+    pages
+        .iter()
+        .filter(|p| p.is_visual_only && !p.needs_ocr)
+        .map(|p| p.page)
+        .collect()
+}
+
 fn record_extractor_engines(report: &mut Value) {
     report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
     report["engines"]["opendataloader-rs"] = json!(versions::OPENDATALOADER_RS_VERSION);
@@ -29,7 +48,8 @@ pub(super) fn run_info(
                     .map(|p| p.page)
                     .collect::<Vec<_>>()
             );
-            emit_page_quality_warnings(&pages, warnings);
+            report["visual_only_pages"] = json!(visual_only_page_numbers(&pages));
+            emit_page_quality_warnings(&pages, warnings, VisualPageNotice::Silent);
         }
         Err(e) => {
             report["pages_needing_ocr"] = Value::Null;
@@ -40,7 +60,11 @@ pub(super) fn run_info(
     Ok(())
 }
 
-fn emit_page_quality_warnings(pages: &[mdspdf_core::ExtractedPage], warnings: &mut Vec<Value>) {
+fn emit_page_quality_warnings(
+    pages: &[mdspdf_core::ExtractedPage],
+    warnings: &mut Vec<Value>,
+    visual_notice: VisualPageNotice,
+) {
     let encoding_pages: Vec<u32> = pages
         .iter()
         .filter(|p| p.has_encoding_issues && !p.needs_ocr)
@@ -89,6 +113,55 @@ fn emit_page_quality_warnings(pages: &[mdspdf_core::ExtractedPage], warnings: &m
             "message": "页面原始文本层含可见字符，但过滤排版后输出为空，请核对原页或改用 OCR"
         }));
     }
+    emit_visual_only_warning(pages, warnings, visual_notice);
+}
+
+fn emit_visual_only_warning(
+    pages: &[mdspdf_core::ExtractedPage],
+    warnings: &mut Vec<Value>,
+    notice: VisualPageNotice,
+) {
+    match notice {
+        VisualPageNotice::Silent => {}
+        VisualPageNotice::WithImages => {
+            let mut embedded = Vec::new();
+            let mut missing = Vec::new();
+            for page in pages
+                .iter()
+                .filter(|page| page.is_visual_only && !page.needs_ocr)
+            {
+                if page.has_inline_image {
+                    embedded.push(page.page);
+                } else {
+                    missing.push(page.page);
+                }
+            }
+            push_visual_warning(
+                warnings,
+                "visual_only_pages",
+                embedded,
+                "页面以图片或图表为主，已按图片导出并内联引用",
+            );
+            push_visual_warning(
+                warnings,
+                "visual_only_pages_not_exported",
+                missing,
+                "这些视觉页没有成功内联图片，请核对原页",
+            );
+        }
+        VisualPageNotice::Omitted => push_visual_warning(
+            warnings,
+            "visual_only_pages_omitted",
+            visual_only_page_numbers(pages),
+            "纯文本或标准输出模式省略了这些页的图片，保留可提取的正文；如需保留图片请转换为文件型 Markdown、DOCX 或 HTML",
+        ),
+    }
+}
+
+fn push_visual_warning(warnings: &mut Vec<Value>, code: &str, pages: Vec<u32>, message: &str) {
+    if !pages.is_empty() {
+        warnings.push(json!({"code": code, "pages": pages, "message": message}));
+    }
 }
 
 pub(super) fn run_convert(
@@ -135,7 +208,7 @@ pub(super) fn run_convert(
             }
     );
     let mut markdown = String::new();
-    for page in extracted.into_iter().filter(|p| !p.needs_ocr) {
+    for page in extracted {
         let page_body = if plain {
             text::plain_text(&page.markdown)
         } else {
@@ -223,7 +296,13 @@ fn extract_pages_with_images(
     let doc = task
         .extract_with_images(extractor, &pages, &options)
         .map_err(map_extract_error)?;
-    let pages = finalize_readable_pages(task, doc.pages, report, warnings)?;
+    let pages = finalize_readable_pages(
+        task,
+        doc.pages,
+        report,
+        warnings,
+        VisualPageNotice::WithImages,
+    )?;
     Ok(mdspdf_core::ExtractedDocument {
         pages,
         images: doc.images,
@@ -239,7 +318,7 @@ fn readable_pages(
 ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
     let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
     let extracted = task.extract(extractor, &pages).map_err(map_extract_error)?;
-    finalize_readable_pages(task, extracted, report, warnings)
+    finalize_readable_pages(task, extracted, report, warnings, VisualPageNotice::Omitted)
 }
 
 fn map_extract_error(err: anyhow::Error) -> anyhow::Error {
@@ -255,32 +334,60 @@ fn finalize_readable_pages(
     extracted: Vec<mdspdf_core::ExtractedPage>,
     report: &mut Value,
     warnings: &mut Vec<Value>,
+    visual_notice: VisualPageNotice,
 ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
-    let skipped = extracted
-        .iter()
-        .filter(|p| p.needs_ocr)
-        .map(|p| p.page)
-        .collect::<Vec<_>>();
-    let processed = extracted
-        .iter()
-        .filter(|p| !p.needs_ocr)
-        .map(|p| p.page)
-        .collect::<Vec<_>>();
+    let can_deliver = |page: &mdspdf_core::ExtractedPage| {
+        !page.needs_ocr || (visual_notice == VisualPageNotice::WithImages && page.has_inline_image)
+    };
+    let mut needs_ocr = Vec::new();
+    let mut ocr_as_image = Vec::new();
+    let mut processed = Vec::new();
+    let mut skipped = Vec::new();
+    for page in &extracted {
+        if page.needs_ocr {
+            needs_ocr.push(page.page);
+        }
+        if can_deliver(page) {
+            processed.push(page.page);
+            if page.needs_ocr {
+                ocr_as_image.push(page.page);
+            }
+        } else {
+            skipped.push(page.page);
+        }
+    }
     if !skipped.is_empty() && (!task.spec.allow_partial() || processed.is_empty()) {
         return Err(Failure::from_code(
             ErrorCode::NeedsOcr,
             "所选页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件",
         )
-        .with_details(json!({"skipped_pages": skipped, "processed_pages": []}))
+        .with_details(json!({
+            "skipped_pages": skipped,
+            "processed_pages": [],
+            "pages_needing_ocr": needs_ocr,
+        }))
         .into());
     }
     report["processed_pages"] = json!(processed);
     report["skipped_pages"] = json!(skipped);
+    if !needs_ocr.is_empty() {
+        report["pages_needing_ocr"] = json!(needs_ocr);
+    }
     record_extractor_engines(report);
     if !skipped.is_empty() {
         report["status"] = json!("partial");
         warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
     }
-    emit_page_quality_warnings(&extracted, warnings);
-    Ok(extracted.into_iter().filter(|p| !p.needs_ocr).collect())
+    let visual_pages = visual_only_page_numbers(&extracted);
+    if !visual_pages.is_empty() {
+        report["visual_only_pages"] = json!(visual_pages);
+    }
+    push_visual_warning(
+        warnings,
+        "ocr_pages_embedded",
+        ocr_as_image,
+        "这些页面已按图像在原页序保留，如需提取其中的文字可对原页进行 OCR",
+    );
+    emit_page_quality_warnings(&extracted, warnings, visual_notice);
+    Ok(extracted.into_iter().filter(can_deliver).collect())
 }
