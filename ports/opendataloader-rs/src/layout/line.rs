@@ -309,7 +309,7 @@ pub(crate) fn build_page_lines_with_used(
     used_lines: &[bool],
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
-    build_page_lines_with_context(filtered, used_lines, &[], config)
+    build_page_lines_with_context(filtered, used_lines, &[], config, false)
 }
 
 pub(crate) fn build_page_lines_with_context(
@@ -317,6 +317,7 @@ pub(crate) fn build_page_lines_with_context(
     used_lines: &[bool],
     table_boxes: &[BBox],
     config: &LayoutConfig,
+    has_ocr_text_layer: bool,
 ) -> Vec<LayoutNode> {
     let (mut lines, used_arts) = process_text_lines_with_usage(
         filtered.page,
@@ -324,6 +325,7 @@ pub(crate) fn build_page_lines_with_context(
         &filtered.line_arts,
         &filtered.lines,
         config,
+        has_ocr_text_layer,
     );
     if config.include_links && !filtered.links.is_empty() {
         bind_uri_links(&mut lines, &filtered.links);
@@ -352,7 +354,7 @@ pub fn process_text_lines(
     vector_lines: &[VectorLine],
     config: &LayoutConfig,
 ) -> Vec<TextLine> {
-    process_text_lines_with_usage(page, spans, line_arts, vector_lines, config).0
+    process_text_lines_with_usage(page, spans, line_arts, vector_lines, config, false).0
 }
 
 fn process_text_lines_with_usage(
@@ -361,11 +363,12 @@ fn process_text_lines_with_usage(
     line_arts: &[BBox],
     vector_lines: &[VectorLine],
     config: &LayoutConfig,
+    has_ocr_text_layer: bool,
 ) -> (Vec<TextLine>, Vec<bool>) {
     let mut lines = group_spans_into_lines(page, spans);
     keep_labels_with_their_text(&mut lines);
     for line in &mut lines {
-        sort_and_insert_spaces(line, config.space_ratio);
+        sort_and_insert_spaces(line, config.space_ratio, has_ocr_text_layer);
     }
     lines = keep_lines_of_wrapped_cells_together(lines);
     lines = join_rows_with_leaders(lines, line_arts, vector_lines);
@@ -488,30 +491,59 @@ fn find_text_of_label(
     best
 }
 
-fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32) {
+const OCR_FRAGMENT_GAP_RATIO: f32 = 0.45;
+
+fn is_fragmented_ocr_line(spans: &[StyledSpan], font_size: f32) -> bool {
+    let mut alphabetic_pairs = 0;
+    let mut fragmented_pairs = 0;
+    for pair in spans.windows(2) {
+        let (left, right) = (&pair[0], &pair[1]);
+        if !left.render_mode.is_invisible()
+            || !right.render_mode.is_invisible()
+            || !left.text.ends_with(|ch: char| ch.is_ascii_alphabetic())
+            || !right.text.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        alphabetic_pairs += 1;
+        let gap = right.bbox.left.0 - left.bbox.right.0;
+        if !left.followed_by_space
+            && !right.preceded_by_space
+            && (left.text.len() == 1 || right.text.len() == 1)
+            && (0.0..=font_size * OCR_FRAGMENT_GAP_RATIO).contains(&gap)
+        {
+            fragmented_pairs += 1;
+        }
+    }
+    fragmented_pairs >= 5 && fragmented_pairs * 2 >= alphabetic_pairs
+}
+
+fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_layer: bool) {
     if line.spans.len() <= 1 {
         return;
     }
     line.spans
         .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let font_size = line.font_size.0;
-    let old = std::mem::take(&mut line.spans);
+    let fragmented = has_ocr_text_layer && is_fragmented_ocr_line(&line.spans, font_size);
+    let mut old = std::mem::take(&mut line.spans).into_iter();
     let mut spaced = Vec::with_capacity(old.len() * 2);
-    let mut prev_end = old[0].bbox.right.0;
-    let mut prev_followed = old[0].followed_by_space;
-    spaced.push(old[0].clone());
-    for span in old.into_iter().skip(1) {
+    let first = old.next().unwrap();
+    let mut prev_end = first.bbox.right.0;
+    let mut prev_followed = first.followed_by_space;
+    spaced.push(first);
+    for span in old {
         let gap = span.bbox.left.0 - prev_end;
         let had_space = span.preceded_by_space || prev_followed;
         let prev_ref = spaced.last().unwrap();
-        if should_insert_space_between_spans(
-            prev_ref,
-            &span,
-            gap,
-            font_size,
-            space_ratio,
-            had_space,
-        ) {
+        let ratio =
+            if fragmented && prev_ref.render_mode.is_invisible() && span.render_mode.is_invisible()
+            {
+                space_ratio.max(OCR_FRAGMENT_GAP_RATIO)
+            } else {
+                space_ratio
+            };
+        if should_insert_space_between_spans(prev_ref, &span, gap, font_size, ratio, had_space) {
             spaced.push(StyledSpan::space(prev_end, span.bbox.left.0, &span));
         }
         prev_end = span.bbox.right.0;

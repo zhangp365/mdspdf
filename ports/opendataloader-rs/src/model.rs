@@ -753,6 +753,10 @@ impl DocumentReadabilityKind {
     pub const fn is_born_digital(self) -> bool {
         matches!(self, Self::BornDigital)
     }
+
+    pub const fn has_readable_pages(self) -> bool {
+        matches!(self, Self::BornDigital | Self::MixedWithScans)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -943,6 +947,7 @@ pub struct AssetExportConfig {
     pub max_figure_pixels: u64,
     pub min_image_pixels: u32,
     pub min_image_pt: f32,
+    pub export_header_footer_images: bool,
 }
 
 impl Default for AssetExportConfig {
@@ -953,6 +958,7 @@ impl Default for AssetExportConfig {
             max_figure_pixels: 4_000_000,
             min_image_pixels: 16,
             min_image_pt: 12.0,
+            export_header_footer_images: false,
         }
     }
 }
@@ -2475,15 +2481,22 @@ impl Table {
     }
 
     pub fn is_simple_table(&self) -> bool {
-        if self.has_merged_cells() {
+        if self.has_merged_cells() || self.col_count <= 1 {
+            return false;
+        }
+        let header_rows = self
+            .rows
+            .iter()
+            .take_while(|row| row.is_header_row)
+            .count();
+        if header_rows > 1 {
             return false;
         }
         self.cells.iter().all(|cell| {
-            cell.contents.len() <= 1
-                && !cell
-                    .contents
-                    .iter()
-                    .any(|n| matches!(n, LayoutNode::List(_) | LayoutNode::Table(_)))
+            !cell
+                .contents
+                .iter()
+                .any(|n| matches!(n, LayoutNode::List(_) | LayoutNode::Table(_)))
         })
     }
 

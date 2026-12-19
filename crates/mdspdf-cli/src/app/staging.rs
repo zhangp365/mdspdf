@@ -55,6 +55,7 @@ pub(super) fn prepare_staged_output(
     let assets_dir_name = if route.operation == Operation::Convert
         && route.source == Some(Format::Pdf)
         && matches!(route.target, Some(Format::Gfm | Format::Markdown))
+        && !args.no_images
     {
         file.as_ref()
             .map(|f| markdown_assets_dir_name(f.destination()))

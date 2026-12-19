@@ -305,6 +305,7 @@ fn task_spec(
         Operation::Convert => TaskSpec::ConvertPdf {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
+            no_images: args.no_images,
             target: match route.target {
                 Some(Format::Docx) => PdfTarget::Docx,
                 Some(Format::Html) => PdfTarget::Html,

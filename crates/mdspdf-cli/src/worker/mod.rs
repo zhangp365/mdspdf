@@ -71,6 +71,7 @@ pub enum TaskSpec {
     ConvertPdf {
         pages: Option<String>,
         allow_partial: bool,
+        no_images: bool,
         target: PdfTarget,
     },
     Baseline,

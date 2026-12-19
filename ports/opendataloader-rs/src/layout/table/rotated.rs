@@ -630,6 +630,7 @@ fn build_companion_paragraphs(
         local_used_lines,
         local_table_boxes,
         config,
+        false,
     );
     paragraph::process_page_paragraphs(line_nodes)
         .into_iter()

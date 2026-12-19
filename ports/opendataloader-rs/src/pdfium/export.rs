@@ -10,6 +10,7 @@ use crate::model::{
     OwnedExportImagePayload, PageIndex, PageTextStatus, RawPage,
 };
 use std::{
+    collections::{HashMap, HashSet},
     ffi::{c_int, c_ulong, c_void},
     hash::{DefaultHasher, Hasher},
     ptr::NonNull,
@@ -18,6 +19,20 @@ use std::{
 const FIGURE_PADDING_PT: f32 = 4.0;
 const MAX_RAW_JPEG_BYTES: usize = 64 * 1024 * 1024;
 const MIN_FULL_PAGE_IMAGE_OVERLAP: f32 = 0.995;
+const MARGIN_LOGO_MIN_PAGES: usize = 3;
+const MARGIN_LOGO_BAND_RATIO: f32 = 0.14;
+const MARGIN_LOGO_MAX_WIDTH_RATIO: f32 = 0.45;
+const MARGIN_LOGO_MAX_HEIGHT_RATIO: f32 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RepeatedMarginLogoKey {
+    left_q: i32,
+    bottom_q: i32,
+    right_q: i32,
+    top_q: i32,
+    pixel_width: u32,
+    pixel_height: u32,
+}
 
 pub(super) struct ImageData {
     pub(super) width: u32,
@@ -35,16 +50,22 @@ pub(super) fn export_document_assets(
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     debug_assert_eq!(raw_pages.len(), layout_doc.pages.len());
+    let repeated_logos = if config.export_header_footer_images {
+        HashSet::new()
+    } else {
+        collect_repeated_margin_logos(layout_doc)
+    };
     for (raw, page) in raw_pages.iter().zip(&mut layout_doc.pages) {
         debug_assert_eq!(raw.index, page.index);
-        let preserve_ocr_page = readability.is_born_digital()
-            && matches!(
-                page.stats.text_status,
-                PageTextStatus::RasterText | PageTextStatus::VectorOutlinedText
-            );
+        let preserve_ocr_page = readability.has_readable_pages() && page.stats.needs_ocr;
         if !preserve_ocr_page
             && (page.stats.needs_ocr
-                || (!page.stats.is_visual_only && !has_asset_node(&page.nodes, is_exportable)))
+                || (!page.stats.is_visual_only
+                    && !has_asset_node(
+                        &page.nodes,
+                        config.export_header_footer_images,
+                        is_exportable,
+                    )))
         {
             continue;
         }
@@ -61,7 +82,11 @@ pub(super) fn export_document_assets(
             }
             continue;
         }
-        let handles = if has_asset_node(&page.nodes, |node| matches!(node, LayoutNode::Image(_))) {
+        let handles = if has_asset_node(
+            &page.nodes,
+            config.export_header_footer_images,
+            |node| matches!(node, LayoutNode::Image(_)),
+        ) {
             collect_page_image_handles(&pdf_page, &geometry)
         } else {
             Vec::new()
@@ -74,12 +99,16 @@ pub(super) fn export_document_assets(
             &handles,
             &mut page.nodes,
             config,
+            &repeated_logos,
             sink,
         )?;
         if page.stats.is_visual_only
-            && !has_asset_node(&page.nodes, has_asset_file)
-            && let Some(image) =
-                export_full_page_image(&pdf_page, &geometry, page.index, config, sink, true)?
+            && !has_asset_node(
+                &page.nodes,
+                config.export_header_footer_images,
+                has_asset_file,
+            )
+            && let Some(image) = export_full_page_image(&pdf_page, &geometry, raw, config, sink)?
         {
             page.nodes.push(image);
         }
@@ -87,22 +116,109 @@ pub(super) fn export_document_assets(
     Ok(())
 }
 
-fn has_asset_node(nodes: &[LayoutNode], predicate: fn(&LayoutNode) -> bool) -> bool {
+fn has_asset_node(
+    nodes: &[LayoutNode],
+    include_header_footer: bool,
+    predicate: fn(&LayoutNode) -> bool,
+) -> bool {
     nodes.iter().any(|node| {
         predicate(node)
             || match node {
                 LayoutNode::List(list) => list
                     .items
                     .iter()
-                    .any(|item| has_asset_node(&item.contents, predicate)),
+                    .any(|item| has_asset_node(&item.contents, include_header_footer, predicate)),
                 LayoutNode::Table(table) => table
                     .cells
                     .iter()
-                    .any(|cell| has_asset_node(&cell.contents, predicate)),
-                LayoutNode::HeaderFooter(hf) => has_asset_node(&hf.contents, predicate),
+                    .any(|cell| has_asset_node(&cell.contents, include_header_footer, predicate)),
+                LayoutNode::HeaderFooter(hf) if include_header_footer => {
+                    has_asset_node(&hf.contents, include_header_footer, predicate)
+                }
                 _ => false,
             }
     })
+}
+
+fn margin_logo_key(page_box: BBox, img: ImageBox) -> Option<RepeatedMarginLogoKey> {
+    let page_w = page_box.width().0;
+    let page_h = page_box.height().0;
+    if page_w <= 0.0 || page_h <= 0.0 {
+        return None;
+    }
+    let w = img.bbox.width().0;
+    let h = img.bbox.height().0;
+    if w <= 0.0
+        || h <= 0.0
+        || w > page_w * MARGIN_LOGO_MAX_WIDTH_RATIO
+        || h > page_h * MARGIN_LOGO_MAX_HEIGHT_RATIO
+    {
+        return None;
+    }
+    let top_band = page_box.top.0 - page_h * MARGIN_LOGO_BAND_RATIO;
+    let bottom_band = page_box.bottom.0 + page_h * MARGIN_LOGO_BAND_RATIO;
+    let in_margin = img.bbox.bottom.0 >= top_band || img.bbox.top.0 <= bottom_band;
+    if !in_margin {
+        return None;
+    }
+    let quantize = |v: f32| (v / 4.0).round() as i32;
+    Some(RepeatedMarginLogoKey {
+        left_q: quantize(img.bbox.left.0 - page_box.left.0),
+        bottom_q: quantize(img.bbox.bottom.0 - page_box.bottom.0),
+        right_q: quantize(img.bbox.right.0 - page_box.left.0),
+        top_q: quantize(img.bbox.top.0 - page_box.bottom.0),
+        pixel_width: img.pixel_width,
+        pixel_height: img.pixel_height,
+    })
+}
+
+fn collect_page_margin_logo_keys(
+    nodes: &[LayoutNode],
+    page_box: BBox,
+    out: &mut HashSet<RepeatedMarginLogoKey>,
+) {
+    for node in nodes {
+        match node {
+            LayoutNode::Image(img) => {
+                if let Some(key) = margin_logo_key(page_box, img.image) {
+                    out.insert(key);
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &list.items {
+                    collect_page_margin_logo_keys(&item.contents, page_box, out);
+                }
+            }
+            LayoutNode::Table(table) => {
+                for cell in &table.cells {
+                    collect_page_margin_logo_keys(&cell.contents, page_box, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_repeated_margin_logos(layout_doc: &LayoutDocument) -> HashSet<RepeatedMarginLogoKey> {
+    if layout_doc.pages.len() < MARGIN_LOGO_MIN_PAGES {
+        return HashSet::new();
+    }
+    let mut counts: HashMap<RepeatedMarginLogoKey, usize> = HashMap::new();
+    let mut page_keys = HashSet::new();
+    for page in &layout_doc.pages {
+        if page.stats.needs_ocr || page.stats.is_visual_only {
+            continue;
+        }
+        page_keys.clear();
+        collect_page_margin_logo_keys(&page.nodes, page.media_box, &mut page_keys);
+        for key in &page_keys {
+            *counts.entry(*key).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(key, count)| (count >= MARGIN_LOGO_MIN_PAGES).then_some(key))
+        .collect()
 }
 
 fn is_exportable(node: &LayoutNode) -> bool {
@@ -151,44 +267,47 @@ fn export_ocr_page(
                 alt_text: None,
                 asset_file: None,
             };
+            let empty_logos = HashSet::new();
             export_image_node(
-                document, pdf_page, raw.index, geometry, &handles, &mut node, config, sink,
+                document,
+                pdf_page,
+                raw.index,
+                geometry,
+                &handles,
+                &mut node,
+                config,
+                &empty_logos,
+                sink,
             )?;
             if node.asset_file.is_some() {
                 return Ok(Some(LayoutNode::Image(node)));
             }
         }
     }
-    export_full_page_image(
-        pdf_page,
-        geometry,
-        raw.index,
-        config,
-        sink,
-        raw.stats.text_status == PageTextStatus::VectorOutlinedText,
-    )
+    export_full_page_image(pdf_page, geometry, raw, config, sink)
 }
 
 fn export_full_page_image(
     pdf_page: &Page<'_>,
     geometry: &PageGeometry,
-    page: PageIndex,
+    raw: &RawPage,
     config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
-    is_vector_figure: bool,
 ) -> Result<Option<LayoutNode>, ExtractError> {
     let bbox = geometry.effective_box();
     let Some(image) = render_page_crop(pdf_page, geometry, bbox, config, config.max_figure_pixels)?
     else {
         return Ok(None);
     };
-    if is_visually_blank_image(image.format, &image.data) {
+    if !raw.stats.needs_ocr && is_visually_blank_image(image.format, &image.data) {
         return Ok(None);
     }
-    let file = write_exported_image(sink, page, image, is_vector_figure)?;
+    let is_vector_figure =
+        raw.stats.is_visual_only || raw.stats.text_status == PageTextStatus::VectorOutlinedText;
+    let file = write_exported_image(sink, raw.index, image, is_vector_figure)?;
     Ok(Some(LayoutNode::LineArt(LineArtNode {
         id: None,
-        page,
+        page: raw.index,
         bbox,
         rules: Vec::new(),
         is_figure: true,
@@ -206,13 +325,22 @@ fn export_nodes(
     handles: &[PageImageHandle],
     nodes: &mut [LayoutNode],
     config: &AssetExportConfig,
+    repeated_logos: &HashSet<RepeatedMarginLogoKey>,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     for node in nodes {
         match node {
             LayoutNode::Image(img) => {
                 export_image_node(
-                    document, pdf_page, page_index, geometry, handles, img, config, sink,
+                    document,
+                    pdf_page,
+                    page_index,
+                    geometry,
+                    handles,
+                    img,
+                    config,
+                    repeated_logos,
+                    sink,
                 )?;
             }
             LayoutNode::LineArt(art) if art.is_figure => {
@@ -228,6 +356,7 @@ fn export_nodes(
                         handles,
                         &mut item.contents,
                         config,
+                        repeated_logos,
                         sink,
                     )?;
                 }
@@ -242,11 +371,12 @@ fn export_nodes(
                         handles,
                         &mut cell.contents,
                         config,
+                        repeated_logos,
                         sink,
                     )?;
                 }
             }
-            LayoutNode::HeaderFooter(hf) => {
+            LayoutNode::HeaderFooter(hf) if config.export_header_footer_images => {
                 export_nodes(
                     document,
                     pdf_page,
@@ -255,6 +385,7 @@ fn export_nodes(
                     handles,
                     &mut hf.contents,
                     config,
+                    repeated_logos,
                     sink,
                 )?;
             }
@@ -262,6 +393,19 @@ fn export_nodes(
         }
     }
     Ok(())
+}
+
+fn is_decorative_strip(img: ImageBox) -> bool {
+    let w_pt = img.bbox.width().0.abs();
+    let h_pt = img.bbox.height().0.abs();
+    let min_pt = w_pt.min(h_pt);
+    let max_pt = w_pt.max(h_pt);
+    if min_pt > 0.0 && min_pt < 18.0 && max_pt / min_pt > 20.0 {
+        return true;
+    }
+    let min_px = img.pixel_width.min(img.pixel_height) as f32;
+    let max_px = img.pixel_width.max(img.pixel_height) as f32;
+    min_px > 0.0 && min_px < 24.0 && max_px / min_px > 20.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -273,6 +417,7 @@ fn export_image_node(
     handles: &[PageImageHandle],
     node: &mut ImageNode,
     config: &AssetExportConfig,
+    repeated_logos: &HashSet<RepeatedMarginLogoKey>,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     let img = node.image;
@@ -280,8 +425,16 @@ fn export_image_node(
         || img.pixel_height < config.min_image_pixels
         || img.bbox.width().0 < config.min_image_pt
         || img.bbox.height().0 < config.min_image_pt
+        || is_decorative_strip(img)
     {
         sink.record_skipped(page_index, "decorative_image");
+        return Ok(());
+    }
+    if !repeated_logos.is_empty()
+        && let Some(key) = margin_logo_key(geometry.effective_box(), img)
+        && repeated_logos.contains(&key)
+    {
+        sink.record_skipped(page_index, "repeated_margin_logo");
         return Ok(());
     }
     if u64::from(img.pixel_width) * u64::from(img.pixel_height) > config.max_image_pixels {
@@ -893,6 +1046,81 @@ mod tests {
             false,
         );
         assert_eq!(rgb, [12, 12, 12, 34, 34, 34]);
+    }
+
+    #[test]
+    fn decorative_strip_and_repeated_margin_logo_filters_ignore_body_images() {
+        use crate::model::{LayoutPage, PageStats, PaintOrder};
+
+        let strip = ImageBox {
+            bbox: BBox::new(36.0, 740.0, 560.0, 752.0),
+            pixel_width: 600,
+            pixel_height: 16,
+            area_ratio: 0.01,
+            has_transparency: false,
+            paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
+        };
+        assert!(is_decorative_strip(strip));
+
+        let chart = ImageBox {
+            bbox: BBox::new(72.0, 260.0, 480.0, 520.0),
+            pixel_width: 800,
+            pixel_height: 500,
+            area_ratio: 0.22,
+            has_transparency: false,
+            paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
+        };
+        assert!(!is_decorative_strip(chart));
+
+        let page_box = BBox::new(0.0, 0.0, 612.0, 792.0);
+        let logo = ImageBox {
+            bbox: BBox::new(36.0, 730.0, 120.0, 770.0),
+            pixel_width: 168,
+            pixel_height: 80,
+            area_ratio: 0.007,
+            has_transparency: false,
+            paint_order: PaintOrder::default(),
+            object_slot: None,
+            fingerprint: None,
+        };
+        let make_page = |idx: u32, with_chart: bool| {
+            let page_idx = PageIndex::from_zero_based(idx);
+            let mut nodes = vec![LayoutNode::Image(ImageNode {
+                id: None,
+                page: page_idx,
+                image: logo,
+                alt_text: None,
+                asset_file: None,
+            })];
+            if with_chart {
+                nodes.push(LayoutNode::Image(ImageNode {
+                    id: None,
+                    page: page_idx,
+                    image: chart,
+                    alt_text: None,
+                    asset_file: None,
+                }));
+            }
+            LayoutPage {
+                index: page_idx,
+                media_box: page_box,
+                nodes,
+                headers_footers: Vec::new(),
+                stats: PageStats::default(),
+            }
+        };
+        let doc = LayoutDocument {
+            page_count: 3,
+            pages: vec![make_page(0, true), make_page(1, false), make_page(2, false)],
+            has_encoding_issues: false,
+        };
+        let repeated = collect_repeated_margin_logos(&doc);
+        assert!(repeated.contains(&margin_logo_key(page_box, logo).unwrap()));
+        assert!(margin_logo_key(page_box, chart).is_none());
     }
 
     fn fake_jpeg(components: u8, adobe_transform: Option<u8>) -> Vec<u8> {

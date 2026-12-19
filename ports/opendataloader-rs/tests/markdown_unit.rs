@@ -454,8 +454,13 @@ fn dual_mode_table_rendering_gfm_and_html() {
         ],
     )
     .unwrap();
-    assert!(!multi_block.is_simple_table());
-    let multi_html = render_table(&multi_block, TableRenderMode::Auto);
+    assert!(multi_block.is_simple_table());
+    let multi_gfm = render_table(&multi_block, TableRenderMode::Auto);
+    assert_eq!(
+        multi_gfm,
+        "|条款|说明|\n|---|---|\n|第一条|第一段说明<br>第二段 & 备注|"
+    );
+    let multi_html = render_table(&multi_block, TableRenderMode::AlwaysHtml);
     assert!(multi_html.starts_with("<table>\n<thead>\n"), "{multi_html}");
     assert!(
         multi_html.contains("<td>第一段说明<br>第二段 &amp; 备注</td>"),

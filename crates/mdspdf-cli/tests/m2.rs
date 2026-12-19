@@ -304,6 +304,42 @@ fn text_selection_stdout_partial_and_pdf_txt_match() {
 }
 
 #[test]
+fn mixed_pdf_embeds_ocr_pages_without_a_native_text_majority() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("mixed.pdf");
+    let out = dir.path().join("mixed.md");
+    pdf(&input, 2, true);
+
+    let result = report(&[input.as_os_str(), "-o".as_ref(), out.as_os_str()], 0);
+    assert_eq!(result["processed_pages"], serde_json::json!([1, 2]));
+    assert_eq!(result["skipped_pages"], serde_json::json!([]));
+    assert_eq!(result["pages_needing_ocr"], serde_json::json!([2]));
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| { w["code"] == "ocr_pages_embedded" && w["pages"] == serde_json::json!([2]) })
+    );
+    let markdown = fs::read_to_string(&out).unwrap();
+    assert!(markdown.find("Unique source page 1").unwrap() < markdown.find("![").unwrap());
+
+    let scan_only = dir.path().join("scan-only.md");
+    report(
+        &[
+            input.as_os_str(),
+            "--pages".as_ref(),
+            "2".as_ref(),
+            "--allow-partial".as_ref(),
+            "-o".as_ref(),
+            scan_only.as_os_str(),
+        ],
+        4,
+    );
+    assert!(!scan_only.exists());
+}
+
+#[test]
 fn born_digital_visual_pages_convert_and_report_without_allow_partial() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("report.pdf");
@@ -728,13 +764,19 @@ fn pdf_docx_templates_media_and_partial_delivery() {
     );
     let mixed = dir.path().join("mixed.pdf");
     pdf(&mixed, 2, true);
-    let partial = dir.path().join("partial.docx");
-    let args = [mixed.as_os_str(), "-o".as_ref(), partial.as_os_str()];
-    report(&args, 4);
-    assert!(!partial.exists());
-    let mut args = args.to_vec();
-    args.push("--allow-partial".as_ref());
-    assert_eq!(report(&args, 7)["processed_pages"], serde_json::json!([1]));
+    let mixed_docx = dir.path().join("mixed.docx");
+    let args = [mixed.as_os_str(), "-o".as_ref(), mixed_docx.as_os_str()];
+    let result = report(&args, 0);
+    assert_eq!(result["processed_pages"], serde_json::json!([1, 2]));
+    assert_eq!(result["pages_needing_ocr"], serde_json::json!([2]));
+    let mut package = zip::ZipArchive::new(fs::File::open(mixed_docx).unwrap()).unwrap();
+    assert!((0..package.len()).any(|i| {
+        package
+            .by_index(i)
+            .unwrap()
+            .name()
+            .starts_with("word/media/")
+    }));
 }
 
 #[test]
@@ -827,6 +869,41 @@ fn pdf_to_markdown_extracts_images_to_assets_and_respects_overwrite() {
         0,
     );
     assert!(!dir.path().join("text_assets").exists());
+
+    let no_img_md = dir.path().join("no_img.md");
+    let no_img_report = report(
+        &[
+            image_pdf.as_os_str(),
+            "-o".as_ref(),
+            no_img_md.as_os_str(),
+            "--no-images".as_ref(),
+        ],
+        0,
+    );
+    assert!(no_img_report["images"].is_null(), "{no_img_report}");
+    assert!(!dir.path().join("no_img_assets").exists());
+    let no_img_text = fs::read_to_string(&no_img_md).unwrap();
+    assert!(no_img_text.contains("Introductory paragraph above embedded images"));
+    assert!(no_img_text.contains("Concluding paragraph below embedded images"));
+    assert!(!no_img_text.contains("!["), "{no_img_text}");
+
+    let rejected_non_pdf = report(
+        &[
+            "convert".as_ref(),
+            no_img_md.as_os_str(),
+            "-o".as_ref(),
+            dir.path().join("out.html").as_os_str(),
+            "--no-images".as_ref(),
+        ],
+        2,
+    );
+    assert_eq!(rejected_non_pdf["error"]["code"], "invalid_arguments");
+
+    let rejected_non_convert = report(
+        &["info".as_ref(), image_pdf.as_os_str(), "--no-images".as_ref()],
+        2,
+    );
+    assert_eq!(rejected_non_convert["error"]["code"], "invalid_arguments");
 }
 
 #[cfg(feature = "test-hooks")]

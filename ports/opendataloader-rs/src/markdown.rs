@@ -1,11 +1,14 @@
 use crate::{
-    layout::text_utils::{
-        HyphenAction, HyphenationPolicy, is_cjk_punctuation, is_monospace_code_lines,
-        last_word_token, leading_word_token, should_join_without_space,
+    layout::{
+        table::bordered::repeated_margin_header_rows,
+        text_utils::{
+            HyphenAction, HyphenationPolicy, is_cjk_punctuation, is_monospace_code_lines,
+            last_word_token, leading_word_token, should_join_without_space,
+        },
     },
     model::{
         Caption, HeaderFooter, Heading, LayoutDocument, LayoutNode, LayoutPage, ListBlock,
-        ListItem, NumberingStyle, PageIndex, Paragraph, Table, TableCell, TextLine,
+        ListItem, NodeId, NumberingStyle, PageIndex, Paragraph, Table, TableCell, TextLine,
         is_pdf_whitespace,
     },
 };
@@ -104,8 +107,20 @@ impl DocumentOutput {
 pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> DocumentOutput {
     let covered_by_tables = collect_merged_table_pages(doc);
     let mut pages = Vec::with_capacity(doc.pages.len());
+    let mut previous_margin_table = None;
     for page in &doc.pages {
-        let renderer = render_blocks(&page.nodes, config);
+        let mut renderer = MarkdownRenderer::new(config);
+        let margin_table = top_margin_table(page);
+        if !config.include_header_footer
+            && let Some(previous) = previous_margin_table
+            && let Some(current) = margin_table
+            && let Some(id) = current.id
+        {
+            renderer.repeated_table_header =
+                Some((id, repeated_margin_header_rows(previous, current)));
+        }
+        previous_margin_table = margin_table;
+        renderer.write_block_slice(&page.nodes, false);
         let has_inline_image = renderer.has_inline_image;
         let markdown = renderer.finish();
         let needs_ocr = page.stats.needs_ocr;
@@ -128,6 +143,19 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
         pages,
         has_encoding_issues: doc.has_encoding_issues,
     }
+}
+
+fn top_margin_table(page: &LayoutPage) -> Option<&Table> {
+    let margin = page.media_box.top.0 - page.media_box.height().0 * 0.14;
+    page.nodes.iter().find_map(|node| match node {
+        LayoutNode::Table(table)
+            if table.bbox.top.0 >= margin
+                && table.rows.first().is_some_and(|row| row.is_header_row) =>
+        {
+            Some(table)
+        }
+        _ => None,
+    })
 }
 
 fn detect_filtered_empty_output(
@@ -217,6 +245,9 @@ fn render_blocks<'a>(nodes: &[LayoutNode], config: &'a MarkdownConfig) -> Markdo
 }
 
 pub fn render_table(table: &Table, mode: TableRenderMode) -> String {
+    if mode == TableRenderMode::Auto && table.col_count == 1 {
+        return render_single_column_table_blocks(table, &MarkdownConfig::default());
+    }
     let use_html = match mode {
         TableRenderMode::Auto => !table.is_simple_table(),
         TableRenderMode::AlwaysGfm => false,
@@ -234,14 +265,18 @@ pub fn render_gfm_table(table: &Table) -> String {
 }
 
 pub fn render_html_table(table: &Table) -> String {
+    render_html_table_rows(table, 0)
+}
+
+fn render_html_table_rows(table: &Table, skip_header_rows: usize) -> String {
     if table.rows.is_empty() || table.col_count == 0 {
         return String::new();
     }
     let header_end = leading_header_row_count(table);
     let mut out = String::from("<table>\n");
-    if header_end > 0 {
+    if header_end > skip_header_rows {
         out.push_str("<thead>\n");
-        for r in 0..header_end {
+        for r in skip_header_rows..header_end {
             push_html_row(&mut out, table, r);
         }
         out.push_str("</thead>\n");
@@ -518,12 +553,17 @@ impl IndentingWriter {
     }
 }
 
+fn is_private_use(ch: char) -> bool {
+    matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
 struct MarkdownRenderer<'a> {
     config: &'a MarkdownConfig,
     writer: IndentingWriter,
     table_nesting: usize,
     open_ordered_delimiter: Option<char>,
     has_inline_image: bool,
+    repeated_table_header: Option<(NodeId, usize)>,
 }
 
 impl<'a> MarkdownRenderer<'a> {
@@ -534,6 +574,7 @@ impl<'a> MarkdownRenderer<'a> {
             table_nesting: 0,
             open_ordered_delimiter: None,
             has_inline_image: false,
+            repeated_table_header: None,
         }
     }
 
@@ -542,7 +583,16 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn finish(self) -> String {
-        self.writer.into_string().trim_end_matches('\n').to_string()
+        let mut markdown = self.writer.into_string();
+        markdown.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'));
+        markdown.truncate(markdown.trim_end_matches('\n').len());
+        if markdown.chars().any(is_private_use) {
+            markdown = markdown
+                .chars()
+                .map(|ch| if is_private_use(ch) { '\u{FFFD}' } else { ch })
+                .collect();
+        }
+        markdown
     }
 
     fn is_supported(&self, node: &LayoutNode) -> bool {
@@ -793,16 +843,31 @@ impl<'a> MarkdownRenderer<'a> {
             self.writer.write_str(flat.trim());
             return true;
         }
+        if self.config.table_mode == TableRenderMode::Auto && table.col_count == 1 {
+            let rendered = render_single_column_table_blocks(table, self.config);
+            if rendered.is_empty() {
+                return false;
+            }
+            self.writer.write_str(&rendered);
+            return true;
+        }
+        let skip_header_rows = self
+            .repeated_table_header
+            .filter(|&(id, _)| table.id == Some(id))
+            .map_or(0, |(_, rows)| rows);
+        if skip_header_rows >= table.rows.len() {
+            return false;
+        }
         let rendered = match self.config.table_mode {
             TableRenderMode::Auto => {
-                if table.is_simple_table() {
+                if skip_header_rows == 0 && table.is_simple_table() {
                     render_gfm_table_with_config(table, self.config)
                 } else {
-                    render_html_table(table)
+                    render_html_table_rows(table, skip_header_rows)
                 }
             }
             TableRenderMode::AlwaysGfm => render_gfm_table_with_config(table, self.config),
-            TableRenderMode::AlwaysHtml => render_html_table(table),
+            TableRenderMode::AlwaysHtml => render_html_table_rows(table, skip_header_rows),
         };
         if rendered.is_empty() {
             return false;
@@ -1506,6 +1571,33 @@ fn is_markdown_punct(ch: char) -> bool {
                 | 0xFF3B..=0xFF40
                 | 0xFF5B..=0xFF65
         )
+}
+
+fn render_single_column_table_blocks(table: &Table, config: &MarkdownConfig) -> String {
+    let mut renderer = MarkdownRenderer::new(config);
+    let mut wrote_any = false;
+    for (r, row) in table.rows.iter().enumerate() {
+        let Some(cell) = row
+            .cell_ids
+            .first()
+            .and_then(|id| table.cells.get(id.index()))
+            .filter(|cell| cell.row == r && cell.col == 0)
+        else {
+            continue;
+        };
+        let mut cell_renderer = MarkdownRenderer::new(config);
+        cell_renderer.write_block_slice(&cell.contents, false);
+        let block = cell_renderer.finish();
+        if block.trim().is_empty() {
+            continue;
+        }
+        if wrote_any {
+            renderer.writer.write_str("\n\n");
+        }
+        renderer.writer.write_str(block.trim());
+        wrote_any = true;
+    }
+    renderer.finish()
 }
 
 fn render_gfm_table_with_config(table: &Table, config: &MarkdownConfig) -> String {

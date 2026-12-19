@@ -228,12 +228,17 @@ pub(super) fn extract_text_page(
             &mut fallback_style,
             &mut font_buf,
         );
-        if (sample.ch == '\u{FFFD}' || is_pua(sample.ch))
-            && is_dingbat_font(&style.font_name)
-            && let Some(recovered) = recover_dingbat_checkbox(document, page, text_obj)
-        {
-            sample.ch = recovered;
-            sample.has_unicode_map_error = false;
+        if is_pua(sample.ch) || sample.ch == '\u{FFFD}' {
+            let font = normalized_font_tail(&style.font_name);
+            let recovered = map_legacy_symbol(&font, sample.ch).or_else(|| {
+                is_dingbat_font(&font)
+                    .then(|| recover_dingbat_checkbox(document, page, text_obj))
+                    .flatten()
+            });
+            if let Some(ch) = recovered {
+                sample.ch = ch;
+                sample.has_unicode_map_error = false;
+            }
         }
         collector.push_char(sample, style);
         index += consumed;
@@ -388,9 +393,52 @@ fn decode_unicode(
     }
 }
 
-fn is_dingbat_font(font_name: &str) -> bool {
-    let lower = normalized_font_tail(font_name);
-    lower.contains("wingding") || lower.contains("dingbat") || lower.contains("webding")
+fn is_dingbat_font(normalized_font: &str) -> bool {
+    normalized_font.contains("wingding")
+        || normalized_font.contains("dingbat")
+        || normalized_font.contains("webding")
+}
+
+fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
+    // The same Windows symbol code can refer to a different glyph in each font.
+    if matches!(normalized_font, "wingdings" | "wingdings-regular") {
+        return match ch {
+            '\u{F06C}' => Some('●'),
+            '\u{F06E}' => Some('■'),
+            '\u{F06F}'..='\u{F072}' => Some('☐'),
+            '\u{F076}' => Some('❖'),
+            '\u{F0A7}' => Some('▪'),
+            '\u{F0D8}' => Some('⮚'),
+            '\u{F0FB}' => Some('✗'),
+            '\u{F0FC}' => Some('✓'),
+            '\u{F0FD}' => Some('☒'),
+            '\u{F0FE}' => Some('☑'),
+            _ => None,
+        };
+    }
+    if normalized_font.starts_with("marlett") {
+        return match ch {
+            '\u{F067}' => Some('■'),
+            '\u{F068}' => Some('•'),
+            _ => None,
+        };
+    }
+    if matches!(
+        normalized_font,
+        "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular"
+    ) {
+        return match ch {
+            '\u{F0B4}' => Some('×'),
+            '\u{F0B7}' => Some('•'),
+            '\u{F0B8}' => Some('÷'),
+            '\u{F0BE}' | '\u{F8E7}' => Some('—'),
+            '\u{F0D2}' | '\u{F0E2}' | '\u{F6DA}' | '\u{F8E8}' => Some('®'),
+            '\u{F0D3}' | '\u{F0E3}' | '\u{F6D9}' | '\u{F8E9}' => Some('©'),
+            '\u{F0D4}' | '\u{F0E4}' | '\u{F6DB}' | '\u{F8EA}' => Some('™'),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn recover_dingbat_checkbox(

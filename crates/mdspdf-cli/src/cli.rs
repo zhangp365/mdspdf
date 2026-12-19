@@ -33,8 +33,22 @@ pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
 PDF：-p/--pages N-M,odd,even,last；拆分：--every/--size/--pages-per-part N；旋转：--degrees/--angle 90|180|270（顺时针）
 加密：--password-file/--user-password-file FILE、--owner-password-file FILE
 改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。
-转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR、--docx-template auto|default|zh
+转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR、--docx-template auto|default|zh、--no-images
+PDF 文件转 Markdown、HTML 或 DOCX 时，选中范围有可读文字就按页序嵌入需 OCR 页的整页图像；--no-images 跳过图片提取且不生成图片资源目录。
+--allow-partial：PDF 转换或 extract-text 可跳过无法交付的 OCR 页，须使用 -o FILE。
 --json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。
+
+退出码：
+    0  成功，包含以整页图像交付的 OCR 页
+    1  内部错误
+    2  参数、格式或输出路径错误
+    3  输入、PDF 结构或密码错误
+    4  需要 OCR，未写入产物
+    5  引擎失败或写入失败
+    6  超时或触发资源限制
+    7  部分成功，已写入可读内容，跳过的页见 skipped_pages
+    8  依赖缺失或不兼容
+  130  用户中断
 
 转换：PDF → GFM / Markdown / HTML / TXT / DOCX；MD、DOCX、HTML 之间转换及纯文本导出。
 需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。
@@ -124,7 +138,7 @@ pub fn print_help(command: Option<Operation>) {
             "mdspdf info in.pdf [--json]\n默认显示页数、PDF 版本、标题、作者、加密、OCR 页与签名；--json 获取完整元数据。"
         }
         Some(Operation::Convert) => {
-            "mdspdf convert in.pdf -o out.md\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\n可用 -f/--from、-t/--to 指定格式；PDF 可用 --pages 选页。"
+            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\n可用 -f/--from、-t/--to 指定格式；PDF 可用 --pages 选页，--no-images 跳过图片提取。"
         }
         Some(Operation::Merge) => {
             "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\n保留输入顺序；末尾输出须为不存在的 PDF 路径，已有目标请明确使用 -o。"
@@ -215,6 +229,8 @@ pub struct Args {
     pub ignore_signatures: bool,
     #[arg(long)]
     pub allow_partial: bool,
+    #[arg(long)]
+    pub no_images: bool,
     #[arg(long, default_value="60", value_parser=clap::value_parser!(u64).range(1..=86400))]
     pub timeout_seconds: u64,
     #[arg(long, short = 'h')]
@@ -670,10 +686,11 @@ fn validate_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
         || args.reference_doc.is_some()
         || args.resource_path.is_some()
         || args.from.is_some()
-        || args.to.is_some())
+        || args.to.is_some()
+        || args.no_images)
         && operation != Operation::Convert
     {
-        return Err(op_fail(operation, "格式、模板和资源参数仅用于 convert"));
+        return Err(op_fail(operation, "格式、模板、图片和资源参数仅用于 convert"));
     }
     Ok(())
 }
@@ -702,6 +719,9 @@ fn validate_convert(
     }
     if args.allow_partial && source != Format::Pdf {
         return Err(op_fail(op, "--allow-partial 仅支持 PDF 输入"));
+    }
+    if args.no_images && source != Format::Pdf {
+        return Err(op_fail(op, "--no-images 仅支持 PDF 输入"));
     }
     if args.json && args.output.is_none() {
         return Err(op_fail(op, "--json 独占 stdout，转换须指定 -o 文件路径"));

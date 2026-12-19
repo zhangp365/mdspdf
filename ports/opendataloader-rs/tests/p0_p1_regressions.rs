@@ -361,3 +361,159 @@ fn watermarked_ocr_scan_retains_invisible_text_and_emits_ocr_layer_flag() {
         output.combined_markdown()
     );
 }
+
+#[test]
+fn fragmented_ocr_rejoins_letters_and_keeps_word_spaces() {
+    let mut spans = Vec::new();
+    let mut x = 50.0;
+    for ch in "rubber sheets".chars() {
+        if ch == ' ' {
+            x += 5.0;
+            continue;
+        }
+        let mut span = make_raw_span(&ch.to_string(), x, 500.0, x + 4.0, 510.0, 10.0, 500.0);
+        span.render_mode = TextRenderMode::Invisible;
+        spans.push(span);
+        x += 7.0;
+    }
+    let mut page = make_raw_page(0, 600.0, 800.0, spans);
+    page.stats.has_ocr_text_layer = true;
+    let markdown = analyze_and_render(
+        &make_raw_document(vec![page]),
+        &LayoutConfig::default(),
+        &MarkdownConfig::default(),
+    )
+    .combined_markdown();
+    assert!(markdown.contains("rubber sheets"), "{markdown}");
+}
+
+#[test]
+fn multi_row_single_column_callout_box_is_demoted_to_paragraphs() {
+    let mut page = make_raw_page(
+        0,
+        595.0,
+        842.0,
+        vec![
+            make_raw_span("SUBURB TRENDS", 80.0, 700.0, 220.0, 712.0, 12.0, 700.0),
+            make_raw_span(
+                "The Suburb Trend graphs show median price changes over time.",
+                80.0,
+                660.0,
+                420.0,
+                671.0,
+                10.5,
+                660.0,
+            ),
+        ],
+    );
+    page.lines = vec![
+        make_horizontal_line(70.0, 450.0, 720.0, 1.0),
+        make_horizontal_line(70.0, 450.0, 685.0, 1.0),
+        make_horizontal_line(70.0, 450.0, 645.0, 1.0),
+        make_vertical_line(70.0, 645.0, 720.0, 1.0),
+        make_vertical_line(450.0, 645.0, 720.0, 1.0),
+    ];
+    let md = analyze_and_render(
+        &make_raw_document(vec![page]),
+        &LayoutConfig::default(),
+        &MarkdownConfig::default(),
+    )
+    .combined_markdown();
+    assert!(md.contains("SUBURB TRENDS"), "{md}");
+    assert!(md.contains("The Suburb Trend graphs"), "{md}");
+    assert!(!md.contains("|---|"), "{md}");
+}
+
+#[test]
+fn direct_single_column_table_renders_as_blocks_in_auto_mode() {
+    use opendataloader_rs::{
+        markdown::{TableRenderMode, render_table},
+        model::{PageIndex, Paragraph, StyledSpan, Table, TableCell, TableCellKind, TextLine},
+    };
+    let p0 = PageIndex::from_zero_based(0);
+    let make_p = |text: &str, y: f32| {
+        let span = StyledSpan::from_raw(&make_raw_span(text, 72.0, y, 300.0, y + 10.0, 10.0, y));
+        LayoutNode::Paragraph(Paragraph::from_line(TextLine::from_span(p0, span)))
+    };
+    let table = Table::from_cells(
+        p0,
+        2,
+        1,
+        vec![
+            {
+                let mut c = TableCell::new(p0, 0, 0, 1, 1, BBox::new(72.0, 685.0, 450.0, 720.0));
+                c.kind = TableCellKind::Header;
+                c.contents.push(make_p("CALLOUT TITLE", 700.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 1, 0, 1, 1, BBox::new(72.0, 645.0, 450.0, 685.0));
+                c.contents.push(make_p("Callout body text.", 660.0));
+                c
+            },
+        ],
+    )
+    .unwrap();
+    assert!(!table.is_simple_table());
+    let rendered = render_table(&table, TableRenderMode::Auto);
+    assert_eq!(rendered, "CALLOUT TITLE\n\nCallout body text.");
+}
+
+#[test]
+fn multi_row_header_table_still_uses_html_while_regular_multi_para_uses_gfm() {
+    use opendataloader_rs::{
+        markdown::{TableRenderMode, render_table},
+        model::{PageIndex, Paragraph, StyledSpan, Table, TableCell, TableCellKind, TextLine},
+    };
+    let p0 = PageIndex::from_zero_based(0);
+    let make_p = |text: &str, y: f32| {
+        let span = StyledSpan::from_raw(&make_raw_span(text, 72.0, y, 200.0, y + 10.0, 10.0, y));
+        LayoutNode::Paragraph(Paragraph::from_line(TextLine::from_span(p0, span)))
+    };
+    let mut table = Table::from_cells(
+        p0,
+        3,
+        2,
+        vec![
+            {
+                let mut c = TableCell::new(p0, 0, 0, 1, 1, BBox::new(0.0, 60.0, 100.0, 80.0));
+                c.kind = TableCellKind::Header;
+                c.contents.push(make_p("Group A", 65.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 0, 1, 1, 1, BBox::new(100.0, 60.0, 200.0, 80.0));
+                c.kind = TableCellKind::Header;
+                c.contents.push(make_p("Group B", 65.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 1, 0, 1, 1, BBox::new(0.0, 40.0, 100.0, 60.0));
+                c.kind = TableCellKind::Header;
+                c.contents.push(make_p("Unit A", 45.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 1, 1, 1, 1, BBox::new(100.0, 40.0, 200.0, 60.0));
+                c.kind = TableCellKind::Header;
+                c.contents.push(make_p("Unit B", 45.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 2, 0, 1, 1, BBox::new(0.0, 0.0, 100.0, 40.0));
+                c.contents.push(make_p("10", 20.0));
+                c
+            },
+            {
+                let mut c = TableCell::new(p0, 2, 1, 1, 1, BBox::new(100.0, 0.0, 200.0, 40.0));
+                c.contents.push(make_p("20", 20.0));
+                c
+            },
+        ],
+    )
+    .unwrap();
+    table.rows[0].is_header_row = true;
+    table.rows[1].is_header_row = true;
+    assert!(!table.is_simple_table());
+    assert!(render_table(&table, TableRenderMode::Auto).starts_with("<table>\n"));
+}

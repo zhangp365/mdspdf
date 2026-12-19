@@ -162,7 +162,7 @@ impl Operation {
             "-i" | "--input" => !self.expects_no_inputs(),
             "-o" | "--output" | "--out" => !self.rejects_output(),
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
-            | "--docx-template" => self == Self::Convert,
+            | "--docx-template" | "--no-images" => self == Self::Convert,
             "-p" | "--pages" => self.allows_pages(),
             "--every" | "--size" | "--pages-per-part" => self == Self::Split,
             "--password-file" => !self.expects_no_inputs(),

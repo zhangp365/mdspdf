@@ -83,7 +83,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     let slot_map = PageSlotMap::from_raw_pages(&doc.pages);
     let mut page_nodes = map_pages_parallel(&doc.pages, workers, |page| {
         let filtered = filter::filter_page(page, config);
-        build_page_layout(filtered, config)
+        build_page_layout(filtered, config, page.stats.has_ocr_text_layer)
     });
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
@@ -91,6 +91,9 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         .map(|page| Some(rotation::page_box(page)))
         .collect();
 
+    if !config.include_header_footer {
+        header_footer::remove_repeated_underscore_dividers(&mut page_nodes);
+    }
     header_footer::process_headers_and_footers_with_slots(&mut page_nodes, &page_boxes, &slot_map);
     list::process_lists_with_slots(&mut page_nodes, &slot_map, false);
 
@@ -143,10 +146,20 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     }
 }
 
-fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) -> Vec<LayoutNode> {
+fn build_page_layout(
+    mut filtered: filter::FilteredPage,
+    config: &LayoutConfig,
+    has_ocr_text_layer: bool,
+) -> Vec<LayoutNode> {
     if table::is_cad_blueprint_page(&filtered) {
         let used_lines = vec![false; filtered.lines.len()];
-        return line::build_page_lines_with_context(filtered, &used_lines, &[], config);
+        return line::build_page_lines_with_context(
+            filtered,
+            &used_lines,
+            &[],
+            config,
+            has_ocr_text_layer,
+        );
     }
     let protected_rules = table::protect_filled_form_rules(&filtered);
     let mut used_lines = line::apply_text_decorations_with_protected_lines(
@@ -172,8 +185,13 @@ fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) 
         &table_hints,
         config,
     );
-    let mut nodes =
-        line::build_page_lines_with_context(filtered, &used_lines, &table_boxes, config);
+    let mut nodes = line::build_page_lines_with_context(
+        filtered,
+        &used_lines,
+        &table_boxes,
+        config,
+        has_ocr_text_layer,
+    );
     nodes = table::bordered::detect_special_tables(nodes, config);
     for table_node in table_nodes {
         table::bordered::insert_by_vertical_center(&mut nodes, table_node);

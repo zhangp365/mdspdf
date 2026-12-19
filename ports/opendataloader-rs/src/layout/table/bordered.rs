@@ -3112,6 +3112,25 @@ fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {
     0
 }
 
+pub(crate) fn repeated_margin_header_rows(previous: &Table, current: &Table) -> usize {
+    if current.page.zero_based() != previous.end_page.zero_based().saturating_add(1)
+        || !tables_match_column_geometry(previous, current)
+    {
+        return 0;
+    }
+    let prefix = repeated_header_prefix_rows(previous, current);
+    if current
+        .rows
+        .iter()
+        .take(prefix)
+        .all(|row| row.is_header_row)
+    {
+        prefix
+    } else {
+        0
+    }
+}
+
 fn rows_match_header_block(
     head: &Table,
     head_start: usize,

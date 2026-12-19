@@ -231,6 +231,9 @@ pub(super) fn run_convert(
 fn media_extraction_plan(spec: &TaskSpec) -> Option<(&'static str, String)> {
     match spec {
         TaskSpec::ConvertPdf {
+            no_images: true, ..
+        } => None,
+        TaskSpec::ConvertPdf {
             target: PdfTarget::Docx | PdfTarget::Html,
             ..
         } => Some(("media", "media".to_owned())),
@@ -356,17 +359,22 @@ fn finalize_readable_pages(
             skipped.push(page.page);
         }
     }
-    if !skipped.is_empty() && (!task.spec.allow_partial() || processed.is_empty()) {
-        return Err(Failure::from_code(
-            ErrorCode::NeedsOcr,
-            "所选页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件",
-        )
-        .with_details(json!({
-            "skipped_pages": skipped,
-            "processed_pages": [],
-            "pages_needing_ocr": needs_ocr,
-        }))
-        .into());
+    let has_readable_content = extracted
+        .iter()
+        .any(|page| !page.needs_ocr && !page.is_visual_only && !page.markdown.trim().is_empty());
+    if !skipped.is_empty() && (!task.spec.allow_partial() || !has_readable_content) {
+        let message = if has_readable_content {
+            "部分页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件"
+        } else {
+            "所选页面没有可交付的文本，需要 OCR，未提交产物"
+        };
+        return Err(Failure::from_code(ErrorCode::NeedsOcr, message)
+            .with_details(json!({
+                "skipped_pages": skipped,
+                "processed_pages": [],
+                "pages_needing_ocr": needs_ocr,
+            }))
+            .into());
     }
     report["processed_pages"] = json!(processed);
     report["skipped_pages"] = json!(skipped);

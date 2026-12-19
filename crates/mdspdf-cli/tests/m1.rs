@@ -611,7 +611,7 @@ fn errors_stdout_overwrite_and_partial_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("mixed.pdf");
     pdf(&input, 2, true);
-    let output = dir.path().join("out.md");
+    let output = dir.path().join("out.txt");
     assert_eq!(
         report(&[input.as_os_str(), "-o".as_ref(), output.as_os_str()], 4)["error"]["code"],
         "needs_ocr"

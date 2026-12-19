@@ -2759,6 +2759,11 @@ fn build_borderless_table_from_block(
     rects: &[FilledRect],
     precision: BorderlessPrecision,
 ) -> Option<Table> {
+    let block = if block.first().is_some_and(is_numbered_table_intro) {
+        &block[1..]
+    } else {
+        block
+    };
     if block.len() < 2 {
         return None;
     }
@@ -2807,6 +2812,26 @@ fn build_borderless_table_from_block(
             None
         }
     })
+}
+
+fn is_numbered_table_intro(band: &RowBand) -> bool {
+    if band.runs.len() > 2 {
+        return false;
+    }
+    let text = band.text();
+    let Some((marker, rest)) = text
+        .trim_start()
+        .strip_prefix('(')
+        .and_then(|line| line.split_once(')'))
+    else {
+        return false;
+    };
+    let marker = marker.trim();
+    !marker.is_empty()
+        && marker.len() <= 3
+        && marker.bytes().all(|byte| byte.is_ascii_digit())
+        && rest.trim_end().ends_with(':')
+        && rest.split_whitespace().take(6).count() == 6
 }
 
 fn build_borderless_with_schema(

@@ -11,6 +11,73 @@ use crate::model::{
 use std::collections::{BTreeSet, HashMap};
 
 const MAX_HEADER_FOOTER_GAP: f32 = 30.0;
+const REPEATED_MARGIN_RATIO: f32 = 0.14;
+const REPEATED_MARGIN_TOLERANCE_PT: f32 = 3.0;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct DividerLength(usize);
+
+pub(crate) fn remove_repeated_underscore_dividers(pages: &mut [Vec<LayoutNode>]) {
+    if pages.len() < 3 {
+        return;
+    }
+    let mut repeated = HashMap::new();
+    let mut page_counts = HashMap::new();
+    for page in pages.iter() {
+        page_counts.clear();
+        for divider in page.iter().filter_map(underscore_divider_length) {
+            *page_counts.entry(divider).or_insert(0) += 1;
+        }
+        for (&divider, &count) in &page_counts {
+            if count >= 2 {
+                *repeated.entry(divider).or_insert(0) += 1;
+            }
+        }
+    }
+    repeated.retain(|_, pages| *pages >= 3);
+    if repeated.is_empty() {
+        return;
+    }
+    for page in pages {
+        page_counts.clear();
+        for divider in page.iter().filter_map(underscore_divider_length) {
+            *page_counts.entry(divider).or_insert(0) += 1;
+        }
+        page.retain(|node| {
+            !underscore_divider_length(node).is_some_and(|divider| {
+                repeated.contains_key(&divider) && page_counts[&divider] >= 2
+            })
+        });
+    }
+}
+
+fn underscore_divider_length(node: &LayoutNode) -> Option<DividerLength> {
+    let LayoutNode::TextLine(line) = node else {
+        return None;
+    };
+    let mut length = 0;
+    for span in &line.spans {
+        for byte in span.text.trim().bytes() {
+            if byte != b'_' {
+                return None;
+            }
+            length += 1;
+        }
+    }
+    (length >= 8).then_some(DividerLength(length))
+}
+
+struct MarginOccurrence {
+    slot: usize,
+    index: usize,
+    bbox: BBox,
+}
+
+#[derive(Default)]
+struct RepeatedMarginNodes {
+    headers: Vec<usize>,
+    footers: Vec<usize>,
+}
 
 pub fn process_headers_and_footers(pages: &mut [Vec<LayoutNode>], page_boxes: &[Option<BBox>]) {
     let slot_map = PageSlotMap::from_pages(pages);
@@ -41,6 +108,7 @@ pub fn process_headers_and_footers_with_slots(
 
     let footer_counts = detect_counts(pages, &filtered_sorted, false);
     let header_counts = detect_counts(pages, &filtered_sorted, true);
+    let repeated = find_repeated_margin_nodes(pages, page_boxes);
 
     for slot_idx in 0..pages.len() {
         if filtered_sorted[slot_idx].len() <= 1 {
@@ -48,20 +116,27 @@ pub fn process_headers_and_footers_with_slots(
         }
         let slot = SelectedPageSlot::new(slot_idx);
         let page_box = page_boxes.get(slot_idx).copied().flatten();
-        let header_indices = select_region_indices(
+        let mut header_indices = select_region_indices(
             &pages[slot_idx],
             &filtered_sorted[slot_idx],
             header_counts[slot_idx],
             page_box,
             true,
         );
-        let footer_indices = select_region_indices(
+        let mut footer_indices = select_region_indices(
             &pages[slot_idx],
             &filtered_sorted[slot_idx],
             footer_counts[slot_idx],
             page_box,
             false,
         );
+        header_indices.extend(&repeated[slot_idx].headers);
+        footer_indices.extend(&repeated[slot_idx].footers);
+        for indices in [&mut header_indices, &mut footer_indices] {
+            indices.sort_by(|&a, &b| {
+                compare_layout_position(&pages[slot_idx][a], &pages[slot_idx][b])
+            });
+        }
         let mut taken: BTreeSet<usize> = BTreeSet::new();
         let header_indices: Vec<usize> = header_indices
             .into_iter()
@@ -88,6 +163,117 @@ pub fn process_headers_and_footers_with_slots(
         pages[slot_idx] = updated;
     }
     apply_repeated_divider_slots(pages, &divider_slots, slot_map);
+}
+
+fn find_repeated_margin_nodes(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+) -> Vec<RepeatedMarginNodes> {
+    let mut result: Vec<_> = (0..pages.len())
+        .map(|_| RepeatedMarginNodes::default())
+        .collect();
+    if pages.len() < 3 {
+        return result;
+    }
+    let mut groups: HashMap<(bool, bool, String), Vec<Vec<MarginOccurrence>>> = HashMap::new();
+    for (slot, nodes) in pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
+            continue;
+        };
+        let margin = page_box.height().0 * REPEATED_MARGIN_RATIO;
+        for (index, node) in nodes.iter().enumerate() {
+            let bbox = node.bbox();
+            let header = bbox.bottom.0 >= page_box.top.0 - margin;
+            let footer = bbox.top.0 <= page_box.bottom.0 + margin;
+            if !header && !footer {
+                continue;
+            }
+            let (is_table, text) = match node {
+                LayoutNode::Table(table) if table.row_count() <= 3 => {
+                    (true, margin_table_text(table))
+                }
+                LayoutNode::TextLine(line) => (false, line.text()),
+                _ => continue,
+            };
+            if text.trim().is_empty() || (!is_table && has_reference_number_or_date(&text)) {
+                continue;
+            }
+            let relative = BBox::new(
+                bbox.left.0 - page_box.left.0,
+                bbox.bottom.0 - page_box.bottom.0,
+                bbox.right.0 - page_box.left.0,
+                bbox.top.0 - page_box.bottom.0,
+            );
+            let by_position = groups.entry((header, is_table, text)).or_default();
+            let occurrence = MarginOccurrence {
+                slot,
+                index,
+                bbox: relative,
+            };
+            if let Some(group) = by_position.iter_mut().find(|group| {
+                group[0]
+                    .bbox
+                    .is_close_to(relative, REPEATED_MARGIN_TOLERANCE_PT)
+            }) {
+                if group.last().is_some_and(|previous| previous.slot != slot) {
+                    group.push(occurrence);
+                }
+            } else {
+                by_position.push(vec![occurrence]);
+            }
+        }
+    }
+    for ((header, is_table, _), by_position) in groups {
+        for group in by_position.into_iter().filter(|group| group.len() >= 3) {
+            // Keep the first complete copy of shared table metadata.
+            for occurrence in group.into_iter().skip(usize::from(is_table)) {
+                let page = &mut result[occurrence.slot];
+                if header {
+                    page.headers.push(occurrence.index);
+                } else {
+                    page.footers.push(occurrence.index);
+                }
+            }
+        }
+    }
+    result
+}
+
+fn margin_table_text(table: &crate::model::Table) -> String {
+    use std::fmt::Write as _;
+    let mut signature = String::new();
+    for cell in &table.cells {
+        let content = cell.text();
+        let text = if is_table_pagination(&content) {
+            ""
+        } else {
+            &content
+        };
+        let _ = write!(
+            signature,
+            "{},{},{},{}:{}:{}",
+            cell.row,
+            cell.col,
+            cell.row_span,
+            cell.col_span,
+            text.len(),
+            text
+        );
+    }
+    signature
+}
+
+fn is_table_pagination(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let is_number = |word: &str| word.bytes().all(|byte| byte.is_ascii_digit());
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("page"))
+        && words.next().is_some_and(is_number)
+        && (words.next().is_none_or(|word| {
+            word.eq_ignore_ascii_case("of") && words.next().is_some_and(is_number)
+        }))
+        && words.next().is_none()
 }
 
 fn sorted_candidate_indices(page: &[LayoutNode]) -> Vec<usize> {
@@ -389,6 +575,9 @@ fn are_possible_headers_or_footers(a: &LayoutNode, b: &LayoutNode, increment: i3
         if !are_close(fs_a, fs_b) {
             return false;
         }
+        if has_reference_number_or_date(&text_a) || has_reference_number_or_date(&text_b) {
+            return false;
+        }
         let overlaps = a.bbox().overlaps(b.bbox());
         if !overlaps {
             return same_vertical_band(a.bbox(), b.bbox())
@@ -411,13 +600,55 @@ fn are_possible_headers_or_footers(a: &LayoutNode, b: &LayoutNode, increment: i3
         ];
         return get_header_footer_intervals(&infos, increment).len() == 1;
     }
-    if let (LayoutNode::Table(ta), LayoutNode::Table(tb)) = (a, b) {
-        return ta.bbox.is_close_to(tb.bbox, EPSILON) && ta.text() == tb.text();
+    matches!((a, b), (LayoutNode::Image(_), LayoutNode::Image(_)))
+        && a.bbox().is_close_to(b.bbox(), EPSILON)
+}
+
+fn has_reference_number_or_date(text: &str) -> bool {
+    const MONTHS: &[&str] = &[
+        "jan",
+        "january",
+        "feb",
+        "february",
+        "mar",
+        "march",
+        "apr",
+        "april",
+        "may",
+        "jun",
+        "june",
+        "jul",
+        "july",
+        "aug",
+        "august",
+        "sep",
+        "sept",
+        "september",
+        "oct",
+        "october",
+        "nov",
+        "november",
+        "dec",
+        "december",
+    ];
+    let mut has_month = false;
+    let mut has_year = false;
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+        let bytes = word.as_bytes();
+        if bytes.windows(3).any(|seq| {
+            seq[0].is_ascii_digit() && matches!(seq[1], b'-' | b'/') && seq[2].is_ascii_digit()
+        }) || (bytes.iter().any(u8::is_ascii_alphabetic)
+            && bytes
+                .windows(4)
+                .any(|digits| digits.iter().all(u8::is_ascii_digit)))
+        {
+            return true;
+        }
+        has_month |= MONTHS.iter().any(|month| word.eq_ignore_ascii_case(month));
+        has_year |= bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit);
     }
-    if matches!(a, LayoutNode::Table(_)) || matches!(b, LayoutNode::Table(_)) {
-        return false;
-    }
-    a.bbox().is_close_to(b.bbox(), EPSILON)
+    has_month && has_year
 }
 
 fn same_vertical_band(a: BBox, b: BBox) -> bool {
