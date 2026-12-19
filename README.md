@@ -15,7 +15,7 @@ Single static binary · Zero training required · Token-efficient by design · N
 
 **English** | [简体中文](README_ZH.md)
 
-[Why mdspdf](#why-mdspdf) · [Benchmarks](#performance-benchmarks) · [Toolkit](#comprehensive-pdf-toolkit) · [Quick Start](#quick-start) · [AI Agents](#built-for-ai-agents) · [Commands](#command-reference) · [Build](#building-from-source) · [Acknowledgements](#acknowledgements)
+[Why mdspdf](#why-mdspdf) · [Benchmarks](#performance-benchmarks) · [Toolkit](#comprehensive-pdf-toolkit) · [Quick Start](#quick-start) · [AI Agents](#built-for-ai-agents) · [Commands](#command-reference) · [Build](#building-from-source) · [Changelog](CHANGELOG.md) · [Acknowledgements](#acknowledgements)
 
 </div>
 

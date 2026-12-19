@@ -12,3 +12,7 @@
 
 # git
     git commit 用英文
+
+# CI
+
+- Rust 改动提交前，用 `rust-toolchain.toml` 固定的工具链执行 `cargo fmt --all -- --check`。严格 Clippy 要跑两遍。用 `cargo clippy --locked --workspace --all-targets -- -D warnings` 检查默认配置，再在 `--` 前加 
