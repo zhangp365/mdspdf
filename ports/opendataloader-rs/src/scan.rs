@@ -100,6 +100,17 @@ pub(crate) fn evaluate_page_content(
     line_arts: &[BBox],
     rects: &[FilledRect],
 ) -> PageStats {
+    evaluate_page_content_with_annotations(page_box, metrics, images, line_arts, rects, false)
+}
+
+pub(crate) fn evaluate_page_content_with_annotations(
+    page_box: BBox,
+    metrics: CharMetrics,
+    images: &[ImageBox],
+    line_arts: &[BBox],
+    rects: &[FilledRect],
+    has_visible_annotations: bool,
+) -> PageStats {
     let corrupted = metrics.unicode_map_error_chars
         + metrics.replacement_chars
         + metrics.pua_chars
@@ -144,7 +155,8 @@ pub(crate) fn evaluate_page_content(
         dominant_image,
         has_ocr_text_layer,
         significant_vector_graphic: vector_gate_met
-            || (valid_chars == 0 && has_large_vector_shape(page_box, line_arts, rects)),
+            || (valid_chars == 0
+                && (has_visible_annotations || has_large_vector_shape(page_box, line_arts, rects))),
         has_vector_outlined_text,
     };
     let text_status = classify_page_text_status(&signals);

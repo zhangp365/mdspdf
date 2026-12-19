@@ -1,3 +1,4 @@
+mod annots;
 mod export;
 mod ffi;
 mod geom;
@@ -14,10 +15,10 @@ use crate::{
         AssetExportConfig, DocumentReadabilityKind, ExtractError, ImageAssetSink, LayoutConfig,
         PageIndex, PageTextStatus, PdfPrimitiveSource, RawDocument, RawPage, VisualPageKind,
     },
-    scan::{evaluate_page_content, reconcile_document_readability},
+    scan::{evaluate_page_content_with_annotations, reconcile_document_readability},
 };
 use geom::PageGeometry;
-use handles::{Bitmap, Document, LibrarySession, Page, TextPage, load_error};
+use handles::{Bitmap, Document, FormFillEnv, LibrarySession, Page, TextPage, load_error};
 use std::{ffi::c_ulong, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,10 +160,11 @@ fn extract_document(
 ) -> Result<(RawDocument, DocumentReadabilityKind), ExtractError> {
     let page_count = document.page_count()?;
     let selected = resolve_pages(page_count, pages)?;
+    let form_env = FormFillEnv::init(document);
     let mut extracted = Vec::with_capacity(selected.len());
     let mut doc_encoding_issues = false;
     for index in selected {
-        let page = extract_single_page(document, index)?;
+        let page = extract_single_page(document, form_env.as_ref(), index)?;
         doc_encoding_issues |= page.stats.has_encoding_issues;
         extracted.push(page);
     }
@@ -220,28 +222,52 @@ fn resolve_pages(
     }
 }
 
-fn extract_single_page(document: &Document<'_>, index: PageIndex) -> Result<RawPage, ExtractError> {
+fn extract_single_page(
+    document: &Document<'_>,
+    form_env: Option<&FormFillEnv<'_>>,
+    index: PageIndex,
+) -> Result<RawPage, ExtractError> {
     let raw_index = i32::try_from(index.zero_based())
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
     let page = Page::load(document, raw_index)?;
     let geometry = PageGeometry::read(&page);
+    let page_links = links::extract_links(document, &page, &geometry);
+    let page_annots = annots::inspect_page_annotations(&page, form_env, &geometry);
+
+    let mut text_page = TextPage::load(&page)?;
+    // SAFETY: text_page 在会话锁内有效。
+    let initial_chars = unsafe { ffi::FPDFText_CountChars(text_page.handle.as_ptr()) };
+    let needs_flatten = page_annots.should_flatten_for_ap
+        || (initial_chars <= 0 && page_annots.has_visible_non_link_annots);
+    if needs_flatten {
+        drop(text_page);
+        // SAFETY: page 在会话锁内有效；将 Stamp/FreeText 等注释外观流扁平化至页面内容流以便提取文本与坐标。
+        let _ = unsafe { ffi::FPDFPage_Flatten(page.handle.as_ptr(), ffi::FLAT_NORMALDISPLAY) };
+        text_page = TextPage::load(&page)?;
+    }
+
     let mut extracted_objects = objects::extract_page_objects(&page, &geometry);
-    let text_page = TextPage::load(&page)?;
-    let (mut texts, char_counts) =
-        text::extract_text_page(&text_page, &geometry, &extracted_objects.text_paint_orders);
+    let (mut texts, mut char_counts) = text::extract_text_page(
+        document,
+        &page,
+        &text_page,
+        &geometry,
+        &extracted_objects.text_paint_orders,
+    );
+    annots::append_annotation_spans(&page_annots.entries, &mut texts, &mut char_counts);
     objects::vector_marks::append_table_marks(&extracted_objects.vector_marks, &mut texts);
     objects::raster_rules::append_with_text(
         &extracted_objects.raster_rules,
         &texts,
         &mut extracted_objects.lines,
     );
-    let page_links = links::extract_links(document, &page, &geometry);
-    let stats = evaluate_page_content(
+    let stats = evaluate_page_content_with_annotations(
         geometry.effective_box(),
         char_counts,
         &extracted_objects.images,
         &extracted_objects.line_arts,
         &extracted_objects.rects,
+        page_annots.has_visible_non_link_annots,
     );
     Ok(RawPage {
         index,

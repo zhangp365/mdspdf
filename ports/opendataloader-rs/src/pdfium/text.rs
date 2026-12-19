@@ -1,4 +1,8 @@
-use super::{ffi, geom::PageGeometry, handles::TextPage};
+use super::{
+    ffi,
+    geom::PageGeometry,
+    handles::{Bitmap, Document, Page, TextPage},
+};
 use crate::{
     model::{
         BBox, FontFlags, FontSize, PaintOrder, Pt, Rgba, RotationDeg, TextRenderMode, TextSpan,
@@ -6,7 +10,7 @@ use crate::{
     scan::CharMetrics,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{c_int, c_uint, c_ulong, c_void},
 };
 
@@ -73,6 +77,9 @@ impl SpanCollector {
             self.flush();
             return;
         }
+        if self.is_duplicate_overprint(&sample, style) {
+            return;
+        }
         record_char_counts(&mut self.counts, &sample, style);
         if sample.ch == '\r' || sample.ch == '\n' || sample.ch == '\t' {
             self.flush();
@@ -89,6 +96,30 @@ impl SpanCollector {
             return;
         }
         self.append_visible_char(sample, style);
+    }
+
+    fn is_duplicate_overprint(&self, sample: &CharSample, style: &CachedObjStyle) -> bool {
+        let Some(open) = self.current.as_ref() else {
+            return false;
+        };
+        if open.pending_spaces > 0
+            || open.span.font_name != style.font_name
+            || (open.span.font_size.0 - style.font_size.0).abs() > 0.1
+            || !open.span.text.ends_with(sample.ch)
+        {
+            return false;
+        }
+        let em = open.span.font_size.0.max(4.0);
+        let dx = (sample.origin.0.0 - open.last_origin.0.0).abs();
+        let dy = (sample.origin.1.0 - open.last_origin.1.0).abs();
+        if dx <= em * 0.18 && dy <= em * 0.18 {
+            return true;
+        }
+        // CambriaMath / Word SMP surrogate export often emits a zero-width phantom duplicate right
+        // at the trailing edge of the previous identical glyph.
+        sample.bbox.width().0 <= 0.05
+            && (sample.bbox.left.0 - open.last_bbox.right.0).abs() <= em * 0.15
+            && dy <= em * 0.18
     }
 
     fn append_visible_char(&mut self, sample: CharSample, style: &CachedObjStyle) {
@@ -128,6 +159,9 @@ impl SpanCollector {
 
     fn finish(mut self) -> (Vec<TextSpan>, CharMetrics) {
         self.flush();
+        recover_caesar_shifted_spans(&mut self.spans, &mut self.counts);
+        recover_latin_unmapped_chars(&mut self.spans, &mut self.counts);
+        reconcile_readable_unmapped_prose(&mut self.spans, &mut self.counts);
         self.counts.decorative_unmapped_chars = self
             .spans
             .iter()
@@ -139,6 +173,8 @@ impl SpanCollector {
 }
 
 pub(super) fn extract_text_page(
+    document: &Document<'_>,
+    page: &Page<'_>,
     text_page: &TextPage<'_>,
     geometry: &PageGeometry,
     text_paint_orders: &HashMap<usize, PaintOrder>,
@@ -178,7 +214,7 @@ pub(super) fn extract_text_page(
             index += 1;
             continue;
         }
-        let (sample, consumed) =
+        let (mut sample, consumed) =
             read_char_sample(handle, index, count, raw_code, is_generated, geometry);
         // SAFETY: index 在 0..count 范围内。
         let text_obj = unsafe { ffi::FPDFText_GetTextObject(handle, index) };
@@ -192,6 +228,13 @@ pub(super) fn extract_text_page(
             &mut fallback_style,
             &mut font_buf,
         );
+        if (sample.ch == '\u{FFFD}' || is_pua(sample.ch))
+            && is_dingbat_font(&style.font_name)
+            && let Some(recovered) = recover_dingbat_checkbox(document, page, text_obj)
+        {
+            sample.ch = recovered;
+            sample.has_unicode_map_error = false;
+        }
         collector.push_char(sample, style);
         index += consumed;
     }
@@ -230,6 +273,83 @@ fn read_char_sample(
     (sample, consumed)
 }
 
+fn is_valid_mapped_char(ch: char) -> bool {
+    ch != '\u{FFFD}' && !is_pua(ch) && !ch.is_control()
+}
+
+fn is_cjk_ideograph(ch: char) -> bool {
+    matches!(ch as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
+}
+
+fn reconcile_readable_unmapped_prose(spans: &mut [TextSpan], counts: &mut CharMetrics) {
+    if counts.unicode_map_error_chars == 0 {
+        return;
+    }
+    const STOPWORDS: &[&str] = &[
+        "the", "and", "of", "to", "in", "for", "with", "that", "from", "are", "was", "were", "is",
+        "by", "as", "on", "or", "this", "be", "at", "not", "have", "which", "can", "will", "it",
+    ];
+    let mut valid_non_ws = 0usize;
+    let mut alpha_total = 0usize;
+    let mut lower_total = 0usize;
+    let mut cjk_total = 0usize;
+    let mut matched_stops: HashSet<&'static str> = HashSet::new();
+
+    for span in spans.iter().filter(|s| s.has_unicode_map_error) {
+        for ch in span.text.chars() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            if is_valid_mapped_char(ch) {
+                valid_non_ws += 1;
+                if ch.is_ascii_alphabetic() {
+                    alpha_total += 1;
+                    if ch.is_ascii_lowercase() {
+                        lower_total += 1;
+                    }
+                } else if is_cjk_ideograph(ch) {
+                    cjk_total += 1;
+                }
+            }
+        }
+        for raw_word in span
+            .text
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| w.len() >= 2 && w.len() <= 6)
+        {
+            let lower = raw_word.to_ascii_lowercase();
+            if let Some(&stop) = STOPWORDS.iter().find(|&&sw| sw == lower) {
+                matched_stops.insert(stop);
+            }
+        }
+    }
+
+    let is_readable_latin = valid_non_ws >= 40
+        && alpha_total >= 25
+        && (lower_total as f32 / alpha_total as f32) >= 0.45
+        && matched_stops.len() >= 3;
+    let is_readable_cjk = cjk_total >= 20;
+
+    if !is_readable_latin && !is_readable_cjk {
+        return;
+    }
+
+    let mut cleared = 0usize;
+    for span in spans.iter_mut().filter(|s| s.has_unicode_map_error) {
+        if span
+            .text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .all(is_valid_mapped_char)
+        {
+            let non_ws = span.text.chars().filter(|c| !c.is_whitespace()).count();
+            span.has_unicode_map_error = false;
+            cleared += non_ws;
+        }
+    }
+    counts.unicode_map_error_chars = counts.unicode_map_error_chars.saturating_sub(cleared);
+}
+
 fn decode_unicode(
     handle: *mut c_void,
     index: c_int,
@@ -266,6 +386,676 @@ fn decode_unicode(
             ('\u{FFFD}', 1)
         }
     }
+}
+
+fn is_dingbat_font(font_name: &str) -> bool {
+    let lower = normalized_font_tail(font_name);
+    lower.contains("wingding") || lower.contains("dingbat") || lower.contains("webding")
+}
+
+fn recover_dingbat_checkbox(
+    document: &Document<'_>,
+    page: &Page<'_>,
+    text_obj: *mut c_void,
+) -> Option<char> {
+    if text_obj.is_null() {
+        return None;
+    }
+    // SAFETY: document、page 与 text_obj 在会话锁内有效；返回位图由 Bitmap RAII 释放。
+    let raw_bmp = unsafe {
+        ffi::FPDFTextObj_GetRenderedBitmap(
+            document.handle.as_ptr(),
+            page.handle.as_ptr(),
+            text_obj,
+            3.0,
+        )
+    };
+    let bitmap = Bitmap::from_raw(raw_bmp)?;
+    let handle = bitmap.handle.as_ptr();
+    // SAFETY: bitmap 有效。
+    let (width, height, stride, format, buffer) = unsafe {
+        (
+            ffi::FPDFBitmap_GetWidth(handle),
+            ffi::FPDFBitmap_GetHeight(handle),
+            ffi::FPDFBitmap_GetStride(handle),
+            ffi::FPDFBitmap_GetFormat(handle),
+            ffi::FPDFBitmap_GetBuffer(handle),
+        )
+    };
+    if width < 6 || height < 6 || stride <= 0 || buffer.is_null() {
+        return None;
+    }
+    let bpp = match format {
+        ffi::FPDF_BITMAP_GRAY => 1usize,
+        ffi::FPDF_BITMAP_BGR => 3usize,
+        ffi::FPDF_BITMAP_BGRX | ffi::FPDF_BITMAP_BGRA => 4usize,
+        _ => return None,
+    };
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    if s < w * bpp {
+        return None;
+    }
+    // SAFETY: 位图持有 h 行、每行 s 字节。
+    let bytes = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), s * h) };
+    let is_ink = |x: usize, y: usize| -> bool {
+        let off = y * s + x * bpp;
+        match format {
+            ffi::FPDF_BITMAP_BGRA => bytes[off + 3] > 32,
+            ffi::FPDF_BITMAP_GRAY => bytes[off] < 220,
+            _ => bytes[off] < 220 || bytes[off + 1] < 220 || bytes[off + 2] < 220,
+        }
+    };
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if is_ink(x, y) {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let bw = max_x - min_x + 1;
+    let bh = max_y - min_y + 1;
+    if bw < 5 || bh < 5 {
+        return None;
+    }
+    // Check ink density in the inner 40% x 40% core: empty box has 0% interior ink,
+    // while a checked/crossed box has checkmark/X strokes crossing the center.
+    let cx0 = min_x + (bw * 3) / 10;
+    let cx1 = (min_x + (bw * 7) / 10).max(cx0 + 1).min(max_x + 1);
+    let cy0 = min_y + (bh * 3) / 10;
+    let cy1 = (min_y + (bh * 7) / 10).max(cy0 + 1).min(max_y + 1);
+    let mut core_ink = 0usize;
+    let mut core_total = 0usize;
+    for y in cy0..cy1 {
+        for x in cx0..cx1 {
+            core_total += 1;
+            if is_ink(x, y) {
+                core_ink += 1;
+            }
+        }
+    }
+    if core_total == 0 {
+        return None;
+    }
+    let core_ratio = core_ink as f32 / core_total as f32;
+    Some(if core_ratio >= 0.04 { '☑' } else { '☐' })
+}
+
+fn recover_caesar_shifted_spans(spans: &mut [TextSpan], counts: &mut CharMetrics) {
+    let mut shifted_fonts: HashSet<String> = HashSet::new();
+    let mut total_recovered_ctrl = 0usize;
+    for i in 0..spans.len() {
+        if !spans[i].text.contains('\x03') {
+            continue;
+        }
+        if spans[i].text.chars().all(|c| c == '\x03') {
+            let font = &spans[i].font_name;
+            let adj_shifted = [i.checked_sub(1), Some(i + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| spans.get(j))
+                .any(|adj| adj.font_name == *font && is_caesar_plus29_candidate(&adj.text, false));
+            if adj_shifted {
+                shifted_fonts.insert(font.clone());
+            }
+        } else if let Some((decoded, ctrl)) = decode_caesar_plus29_segments(&spans[i].text) {
+            shifted_fonts.insert(spans[i].font_name.clone());
+            spans[i].text = decoded;
+            spans[i].char_count = spans[i].text.chars().count();
+            total_recovered_ctrl += ctrl;
+        }
+    }
+    if !shifted_fonts.is_empty() {
+        for span in spans.iter_mut() {
+            if !shifted_fonts.contains(&span.font_name) {
+                continue;
+            }
+            if span.text.chars().all(|c| c == '\x03') {
+                let n = span.text.chars().count();
+                span.text = " ".repeat(n);
+                span.char_count = n;
+                total_recovered_ctrl += n;
+                continue;
+            }
+            if let Some((decoded, ctrl)) = decode_caesar_plus29_segments(&span.text) {
+                span.text = decoded;
+                span.char_count = span.text.chars().count();
+                total_recovered_ctrl += ctrl;
+                continue;
+            }
+            if !is_caesar_plus29_candidate(&span.text, false) {
+                continue;
+            }
+            let mut ctrl = 0usize;
+            let decoded: String = span
+                .text
+                .chars()
+                .map(|c| {
+                    if c.is_control() {
+                        ctrl += 1;
+                    }
+                    char::from_u32((c as u32) + 29).unwrap_or(c)
+                })
+                .collect();
+            span.text = decoded;
+            span.char_count = span.text.chars().count();
+            total_recovered_ctrl += ctrl;
+        }
+    }
+    if total_recovered_ctrl > 0 {
+        counts.control_chars = counts.control_chars.saturating_sub(total_recovered_ctrl);
+    }
+}
+
+fn decode_caesar_plus29_segments(text: &str) -> Option<(String, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut any_changed = false;
+    let mut recovered_ctrl = 0usize;
+    while i < chars.len() {
+        let code = chars[i] as u32;
+        if !(0x03..=0x61).contains(&code) || chars[i] == ' ' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < chars.len() {
+            let c = chars[end];
+            let cc = c as u32;
+            if !(0x03..=0x61).contains(&cc) || c == ' ' {
+                break;
+            }
+            end += 1;
+        }
+        // If immediately preceded by a normal lowercase ASCII letter, keep leading punctuation
+        // (e.g. '.' in "unit.6HH\x03WKH") as part of the preceding normal sentence.
+        let mut seg_start = i;
+        if i > 0 && chars[i - 1].is_ascii_lowercase() {
+            while seg_start < end && matches!(chars[seg_start], '.' | ',' | ':' | ';' | ')') {
+                out.push(chars[seg_start]);
+                seg_start += 1;
+            }
+        }
+        let segment: String = chars[seg_start..end].iter().collect();
+        if is_caesar_plus29_candidate(&segment, true) {
+            any_changed = true;
+            for c in segment.chars() {
+                if c.is_control() {
+                    recovered_ctrl += 1;
+                }
+                out.push(char::from_u32((c as u32) + 29).unwrap_or(c));
+            }
+        } else {
+            out.push_str(&segment);
+        }
+        i = end;
+    }
+    any_changed.then_some((out, recovered_ctrl))
+}
+
+fn is_caesar_plus29_candidate(text: &str, require_space_marker: bool) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let has_etx = text.contains('\x03');
+    if require_space_marker && !has_etx {
+        return false;
+    }
+    let mut total = 0usize;
+    let mut decoded_alpha = 0usize;
+    let mut decoded_lower = 0usize;
+    let mut decoded_non_space = 0usize;
+    for ch in text.chars() {
+        let code = ch as u32;
+        if !(0x03..=0x61).contains(&code) {
+            return false;
+        }
+        total += 1;
+        let shifted = char::from_u32(code + 29).unwrap();
+        if !shifted.is_whitespace() {
+            decoded_non_space += 1;
+            if shifted.is_ascii_alphabetic() {
+                decoded_alpha += 1;
+            }
+            if shifted.is_ascii_lowercase() {
+                decoded_lower += 1;
+            }
+        }
+    }
+    if total < 2 || decoded_non_space == 0 {
+        return false;
+    }
+    let alpha_ratio = decoded_alpha as f32 / decoded_non_space as f32;
+    if has_etx {
+        alpha_ratio >= 0.50 && decoded_lower >= 1
+    } else {
+        alpha_ratio >= 0.75 && decoded_lower >= 2
+    }
+}
+
+fn recover_latin_unmapped_chars(spans: &mut [TextSpan], counts: &mut CharMetrics) {
+    let mut recovered_total = 0usize;
+    let len = spans.len();
+    for span_idx in 0..len {
+        if !spans[span_idx].text.contains('\u{FFFD}') || is_dingbat_font(&spans[span_idx].font_name)
+        {
+            continue;
+        }
+        let lower_font = normalized_font_tail(&spans[span_idx].font_name);
+        if lower_font.contains("math") || lower_font.contains("symbol") {
+            continue;
+        }
+        let prev_ctx = adjacent_prev_ascii_tail(spans, span_idx);
+        let next_ctx = adjacent_next_ascii_head(spans, span_idx);
+        let prev_font_size = span_idx
+            .checked_sub(1)
+            .map(|p| spans[p].font_size.0)
+            .unwrap_or(spans[span_idx].font_size.0);
+
+        let span = &mut spans[span_idx];
+        let chars: Vec<char> = span.text.chars().collect();
+        let mut out = String::with_capacity(span.text.len() + 4);
+        let mut changed = false;
+        let mut recovered_here = 0usize;
+        for (i, &ch) in chars.iter().enumerate() {
+            if ch != '\u{FFFD}' {
+                out.push(ch);
+                continue;
+            }
+            let local_before = collect_ascii_before(&chars, i);
+            let local_after = collect_ascii_after(&chars, i);
+            let before_raw = if i == 0 && local_before.is_empty() {
+                prev_ctx.as_str()
+            } else {
+                local_before.as_str()
+            };
+            let after_raw = if i + 1 == chars.len() && local_after.is_empty() {
+                next_ctx.as_str()
+            } else {
+                local_after.as_str()
+            };
+            if let Some(replacement) =
+                infer_latin_unmapped(before_raw, after_raw, span, i, prev_font_size)
+            {
+                out.push_str(replacement);
+                changed = true;
+                recovered_here += 1;
+            } else {
+                out.push(ch);
+            }
+        }
+        if changed {
+            span.text = out;
+            span.char_count = span.text.chars().count();
+            if !span.text.contains('\u{FFFD}') {
+                span.has_unicode_map_error = false;
+            }
+            recovered_total += recovered_here;
+        }
+    }
+    if recovered_total > 0 {
+        let dec_repl = counts.replacement_chars.min(recovered_total);
+        counts.replacement_chars -= dec_repl;
+        let rem = recovered_total - dec_repl;
+        if rem > 0 {
+            counts.unicode_map_error_chars = counts.unicode_map_error_chars.saturating_sub(rem);
+        }
+    }
+}
+
+fn adjacent_prev_ascii_tail(spans: &[TextSpan], idx: usize) -> String {
+    let Some(prev) = idx.checked_sub(1).and_then(|p| spans.get(p)) else {
+        return String::new();
+    };
+    let curr = &spans[idx];
+    if prev.followed_by_space {
+        return String::new();
+    }
+    let em = prev.font_size.0.max(curr.font_size.0).max(4.0);
+    let gap = curr.bbox.left.0 - prev.bbox.right.0;
+    let dy = (curr.origin.1.0 - prev.origin.1.0).abs();
+    let max_dy = if curr.font_size.0 < prev.font_size.0 * 0.92 {
+        em * 1.15
+    } else {
+        em * 0.65
+    };
+    if gap < -em * 0.45 || gap > em * 0.45 || dy > max_dy {
+        return String::new();
+    }
+    let chars: Vec<char> = prev.text.chars().collect();
+    let mut start = chars.len();
+    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    chars[start..].iter().collect()
+}
+
+fn adjacent_next_ascii_head(spans: &[TextSpan], idx: usize) -> String {
+    let Some(next) = spans.get(idx + 1) else {
+        return String::new();
+    };
+    let curr = &spans[idx];
+    if curr.followed_by_space {
+        return String::new();
+    }
+    let em = curr.font_size.0.max(next.font_size.0).max(4.0);
+    let gap = next.bbox.left.0 - curr.bbox.right.0;
+    let dy = (next.origin.1.0 - curr.origin.1.0).abs();
+    if gap < -em * 0.45 || gap > em * 0.45 || dy > em * 0.65 {
+        return String::new();
+    }
+    next.text
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect()
+}
+
+fn infer_latin_unmapped(
+    before_raw: &str,
+    after_raw: &str,
+    span: &TextSpan,
+    idx: usize,
+    prev_font_size: f32,
+) -> Option<&'static str> {
+    if before_raw.is_empty() && after_raw.is_empty() {
+        return None;
+    }
+    // Superscript ® immediately after a CamelCase brand/trademark token (e.g. FlowTriever®).
+    if !before_raw.is_empty() && after_raw.is_empty() {
+        let is_camel_brand = before_raw.len() >= 4
+            && before_raw
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+            && before_raw.chars().skip(1).any(|c| c.is_ascii_uppercase());
+        let is_small_or_raised = span.font_size.0 < prev_font_size * 0.90
+            || span
+                .glyph_boxes
+                .get(idx)
+                .is_some_and(|gb| gb.height().0 <= prev_font_size * 0.72);
+        if is_camel_brand && is_small_or_raised {
+            return Some("®");
+        }
+    }
+    let before = before_raw.to_ascii_lowercase();
+    let after = after_raw.to_ascii_lowercase();
+    if is_ft_ligature(&before, &after) {
+        return Some("ft");
+    }
+    if is_tt_ligature(&before, &after) {
+        return Some("tt");
+    }
+    if is_ti_ligature(&before, &after) {
+        return Some("ti");
+    }
+    None
+}
+
+fn collect_ascii_before(chars: &[char], idx: usize) -> String {
+    let mut start = idx;
+    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    chars[start..idx].iter().collect()
+}
+
+fn collect_ascii_after(chars: &[char], idx: usize) -> String {
+    let mut end = idx + 1;
+    while end < chars.len() && chars[end].is_ascii_alphabetic() {
+        end += 1;
+    }
+    chars[idx + 1..end].iter().collect()
+}
+
+fn is_ft_ligature(before: &str, after: &str) -> bool {
+    if after.is_empty() {
+        return matches!(
+            before,
+            "aircra"
+                | "spacecra"
+                | "watercra"
+                | "cra"
+                | "dra"
+                | "sha"
+                | "le"
+                | "so"
+                | "shi"
+                | "li"
+                | "gi"
+                | "dri"
+                | "swi"
+                | "lo"
+                | "ra"
+                | "the"
+                | "upli"
+                | "fifteen"
+        ) || before.ends_with("cra")
+            || before.ends_with("dra")
+            || before.ends_with("shi");
+    }
+    (before == "a" && (after.starts_with("er") || after == "ward"))
+        || (before == "o" && after == "en")
+        || (before == "so" && after.starts_with("ware"))
+        || ((before == "fi" || before.is_empty()) && after == "h")
+        || (before == "fi" && (after == "y" || after == "een" || after == "ies"))
+        || (before == "pla" && after.starts_with("orm"))
+        || (before == "though" && after.starts_with("ul"))
+        || (before.ends_with("shi") && (after == "s" || after == "ed" || after == "ing"))
+        || (before.ends_with("dra") && (after == "s" || after == "ed" || after == "ing"))
+        || (before.ends_with("gi") && (after == "s" || after == "ed"))
+        || (before.ends_with("li") && (after == "s" || after == "ed" || after == "ing"))
+}
+
+fn is_tt_ligature(before: &str, after: &str) -> bool {
+    if after.starts_with("ee") {
+        return before.ends_with("commi") || before.ends_with("subcommi") || before.ends_with("a");
+    }
+    if matches!(
+        after,
+        "end"
+            | "ends"
+            | "ended"
+            | "ending"
+            | "endance"
+            | "endee"
+            | "endees"
+            | "ention"
+            | "orney"
+            | "orneys"
+            | "ach"
+            | "ached"
+            | "achment"
+            | "ain"
+            | "ained"
+            | "ainment"
+            | "empt"
+            | "empted"
+            | "empting"
+            | "empts"
+            | "ribute"
+            | "ributes"
+            | "ributed"
+            | "ributable"
+            | "itude"
+            | "ract"
+            | "ractive"
+            | "raction"
+    ) && before.ends_with('a')
+    {
+        return true;
+    }
+    if matches!(
+        after,
+        "er" | "ers"
+            | "ered"
+            | "ering"
+            | "ern"
+            | "erns"
+            | "le"
+            | "les"
+            | "led"
+            | "ling"
+            | "lement"
+            | "lements"
+            | "en"
+            | "ens"
+            | "om"
+            | "oms"
+    ) && matches!(
+        before,
+        "ma" | "le"
+            | "be"
+            | "pa"
+            | "la"
+            | "ba"
+            | "ca"
+            | "se"
+            | "li"
+            | "bo"
+            | "bu"
+            | "co"
+            | "wri"
+            | "rewri"
+            | "unwri"
+            | "go"
+            | "forgo"
+            | "bi"
+            | "ki"
+            | "mi"
+            | "cu"
+            | "pu"
+            | "si"
+            | "hi"
+            | "ge"
+            | "ne"
+            | "pe"
+            | "pre"
+            | "wi"
+            | "u"
+            | "clu"
+            | "flu"
+            | "shu"
+            | "sca"
+            | "cha"
+            | "fla"
+            | "pla"
+            | "spo"
+            | "plo"
+            | "res"
+            | "unse"
+            | "rese"
+            | "newsle"
+    ) {
+        return true;
+    }
+    if matches!(after, "ed" | "ing" | "er" | "ers")
+        && (before.ends_with("submi")
+            || before.ends_with("commi")
+            || before.ends_with("permi")
+            || before.ends_with("admi")
+            || before.ends_with("omi")
+            || before.ends_with("transmi")
+            || before.ends_with("remi")
+            || before.ends_with("se")
+            || before.ends_with("ge")
+            || before.ends_with("cu")
+            || before.ends_with("pu")
+            || before.ends_with("si")
+            || before.ends_with("wri")
+            || before.ends_with("forma")
+            || before.ends_with("ve"))
+    {
+        return true;
+    }
+    (before == "a" && after == "aining")
+        || (matches!(after, "on" | "ons") && matches!(before, "bu" | "co" | "mu" | "glu"))
+        || (before == "parre" && after.is_empty())
+        || (before == "pane" && after == "a")
+}
+
+fn is_ti_ligature(before: &str, after: &str) -> bool {
+    if after.is_empty() {
+        return matches!(before, "an" | "mul");
+    }
+    let after_ti_suffix = after.starts_with("on")
+        || after.starts_with("ve")
+        || after.starts_with("ng")
+        || after.starts_with("al")
+        || after.starts_with("es")
+        || after.starts_with("ce")
+        || after.starts_with("cs")
+        || after.starts_with("me")
+        || after.starts_with("le")
+        || after.starts_with("fy")
+        || after.starts_with("fi")
+        || after.starts_with("ty")
+        || after.starts_with("sm")
+        || after.starts_with("st")
+        || after.starts_with("ze")
+        || after.starts_with("zi")
+        || after.starts_with("za")
+        || after.starts_with("re")
+        || after.starts_with("ed")
+        || after.starts_with("er")
+        || after.starts_with("ly")
+        || after.starts_with("an")
+        || after.starts_with("ar")
+        || after.starts_with("at")
+        || after.starts_with("de")
+        || after.starts_with("ge")
+        || after.starts_with("ke")
+        || after.starts_with("la")
+        || after.starts_with("ma")
+        || after.starts_with("mi")
+        || after.starts_with("mo")
+        || after.starts_with("na")
+        || after.starts_with("ne")
+        || after.starts_with("no")
+        || after.starts_with("nu")
+        || after.starts_with("pa")
+        || after.starts_with("pe")
+        || after.starts_with("pl")
+        || after.starts_with("po")
+        || after.starts_with("ra")
+        || after.starts_with("ri")
+        || after.starts_with("ro")
+        || after.starts_with("sa")
+        || after.starts_with("se")
+        || after.starts_with("si")
+        || after.starts_with("so")
+        || after.starts_with("ta")
+        || after.starts_with("te")
+        || after.starts_with("ti")
+        || after.starts_with("tl")
+        || after.starts_with("cu")
+        || after.starts_with("ci")
+        || after.starts_with("ca")
+        || after.starts_with("bl")
+        || after.starts_with("sf")
+        || after.starts_with("o")
+        || after.starts_with("to")
+        || after.starts_with("tu")
+        || after.starts_with("va")
+        || after.starts_with("vi")
+        || after.starts_with("vo")
+        || after == "l"
+        || after == "ll"
+        || after == "m"
+        || after == "n"
+        || after == "p"
+        || after == "r"
+        || after == "s";
+    after_ti_suffix && (before.is_empty() || !before.is_empty())
 }
 
 fn read_char_boxes(handle: *mut c_void, index: c_int, geometry: &PageGeometry) -> (BBox, BBox) {
@@ -788,6 +1578,34 @@ fn name_indicates_italic(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn dummy_span(text: &str, font: &str) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            bbox: BBox::new(0.0, 0.0, 50.0, 12.0),
+            loose_bbox: BBox::new(0.0, 0.0, 50.0, 12.0),
+            origin: (Pt(0.0), Pt(0.0)),
+            font_name: font.to_string(),
+            raw_font_size: FontSize::new(12.0),
+            font_size: FontSize::new(12.0),
+            font_weight: None,
+            font_flags: FontFlags::default(),
+            is_bold: false,
+            is_italic: false,
+            rotation: RotationDeg::normalized(0.0),
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::default(),
+            has_unicode_map_error: false,
+            is_generated: false,
+            char_count: text.chars().count(),
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        }
+    }
+
     #[test]
     fn faux_italic_shear_keeps_zero_rotation_and_true_height() {
         let m = ffi::FsMatrix {
@@ -814,5 +1632,86 @@ mod tests {
         let r_metrics = compute_matrix_metrics(1.0, Some(rot90));
         assert!((r_metrics.baseline_deg.unwrap() - 90.0).abs() < 1e-3);
         assert!(!r_metrics.is_faux_italic);
+    }
+
+    #[test]
+    fn recovers_caesar_plus29_shifted_spans() {
+        let mut spans = vec![
+            dummy_span("6HH\x03WKH\x035HVLGHQWLDO", "BrokenTT"),
+            dummy_span("IRU", "BrokenTT"),
+        ];
+        let mut counts = CharMetrics {
+            control_chars: 2,
+            ..Default::default()
+        };
+        recover_caesar_shifted_spans(&mut spans, &mut counts);
+        assert_eq!(spans[0].text, "See the Residential");
+        assert_eq!(spans[1].text, "for");
+        assert_eq!(counts.control_chars, 0);
+    }
+
+    #[test]
+    fn recovers_calibri_ligatures_from_replacement_chars() {
+        let mut spans = vec![dummy_span(
+            "a\u{FFFD}end Mee\u{FFFD}ng Commi\u{FFFD}ee aircra\u{FFFD} Corpora\u{FFFD}on",
+            "MBLQNK+Calibri",
+        )];
+        let mut counts = CharMetrics {
+            replacement_chars: 5,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut spans, &mut counts);
+        assert_eq!(
+            spans[0].text,
+            "attend Meeting Committee aircraft Corporation"
+        );
+        assert_eq!(counts.replacement_chars, 0);
+    }
+
+    #[test]
+    fn deduplicates_zero_width_math_phantom_chars() {
+        let mut collector = SpanCollector::new();
+        let style = CachedObjStyle {
+            object: std::ptr::null_mut(),
+            font_name: "CambriaMath".to_string(),
+            raw_font_size: FontSize::new(12.0),
+            font_size: FontSize::new(12.0),
+            font_flags: FontFlags::default(),
+            font_weight: None,
+            is_bold: false,
+            is_italic: false,
+            rotation: RotationDeg::normalized(0.0),
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::default(),
+        };
+        collector.push_char(
+            CharSample {
+                ch: '𝑏',
+                bbox: BBox::new(100.0, 10.0, 106.5, 22.0),
+                loose_bbox: BBox::new(100.0, 10.0, 106.5, 22.0),
+                origin: (Pt(100.0), Pt(12.0)),
+                is_generated: false,
+                is_hyphen: false,
+                has_unicode_map_error: false,
+            },
+            &style,
+        );
+        collector.push_char(
+            CharSample {
+                ch: '𝑏',
+                bbox: BBox::new(106.5, 10.0, 106.5, 22.0),
+                loose_bbox: BBox::new(106.5, 10.0, 106.5, 22.0),
+                origin: (Pt(106.5), Pt(12.0)),
+                is_generated: false,
+                is_hyphen: false,
+                has_unicode_map_error: false,
+            },
+            &style,
+        );
+        let (spans, _) = collector.finish();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "𝑏");
     }
 }

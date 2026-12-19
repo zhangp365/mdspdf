@@ -101,7 +101,10 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
                 underline_candidates[line_idx].push(idx);
             }
         }
-        if detect_strikethrough && is_valid_decoration_match(rule, spans, &strike_matches) {
+        if detect_strikethrough
+            && is_valid_decoration_match(rule, spans, &strike_matches)
+            && !is_math_fraction_bar(rule, spans, &strike_matches)
+        {
             used[line_idx] = true;
             for &idx in &strike_matches {
                 spans[idx].is_strikethrough = true;
@@ -219,6 +222,14 @@ fn is_strikethrough_rule(rule: HorizontalRule, span: &StyledSpan) -> bool {
     if rule.thickness > max_thickness {
         return false;
     }
+    let fs = span.font_size.0;
+    if fs > 0.0 {
+        let ink_low = span.baseline.0 - fs * 0.10;
+        let ink_high = span.baseline.0 + fs * 0.85;
+        if rule.center_y < ink_low || rule.center_y > ink_high {
+            return false;
+        }
+    }
     let center_y = span.bbox.center().1.0;
     if (rule.center_y - center_y).abs() > height * VERTICAL_CENTER_TOLERANCE {
         return false;
@@ -243,6 +254,33 @@ fn is_underline_rule(rule: HorizontalRule, span: &StyledSpan) -> bool {
     }
     let overlap = (rule.right - span.bbox.left.0).min(span.bbox.right.0 - rule.left);
     overlap > UNDERLINED_TEXT_EPSILONS[0] * span.bbox.width().0
+}
+
+fn is_math_font_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("math")
+        || lower.contains("cmmi")
+        || lower.contains("cmsy")
+        || lower.contains("cmex")
+        || lower.contains("stix")
+        || lower.contains("mtex")
+}
+
+fn is_math_fraction_bar(rule: HorizontalRule, spans: &[StyledSpan], indices: &[usize]) -> bool {
+    if !indices
+        .iter()
+        .any(|&i| is_math_font_name(&spans[i].font_name))
+    {
+        return false;
+    }
+    spans.iter().enumerate().any(|(i, s)| {
+        !indices.contains(&i)
+            && !s.is_empty()
+            && !s.is_whitespace_only()
+            && rule.right.min(s.bbox.right.0) - rule.left.max(s.bbox.left.0) > 0.0
+            && s.baseline.0 >= rule.center_y
+            && s.baseline.0 <= rule.center_y + (s.font_size.0.max(8.0) * 2.0)
+    })
 }
 
 fn is_valid_decoration_match(

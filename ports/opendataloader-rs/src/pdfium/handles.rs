@@ -191,6 +191,34 @@ impl Drop for Document<'_> {
     }
 }
 
+pub(super) struct FormFillEnv<'a> {
+    pub handle: NonNull<c_void>,
+    _info: Box<ffi::FpdfFormFillInfo>,
+    _document: &'a Document<'a>,
+}
+
+impl<'a> FormFillEnv<'a> {
+    pub fn init(document: &'a Document<'a>) -> Option<Self> {
+        let mut info = Box::new(ffi::FpdfFormFillInfo::default());
+        // SAFETY: document 有效且 info 堆地址在 FormFillEnv 生命周期内稳定。
+        let raw =
+            unsafe { ffi::FPDFDOC_InitFormFillEnvironment(document.handle.as_ptr(), &mut *info) };
+        let handle = NonNull::new(raw)?;
+        Some(Self {
+            handle,
+            _info: info,
+            _document: document,
+        })
+    }
+}
+
+impl Drop for FormFillEnv<'_> {
+    fn drop(&mut self) {
+        // SAFETY: 表单环境在文档关闭前释放，且 info 仍有效。
+        unsafe { ffi::FPDFDOC_ExitFormFillEnvironment(self.handle.as_ptr()) };
+    }
+}
+
 pub(super) struct Page<'a> {
     pub handle: NonNull<c_void>,
     _document: &'a Document<'a>,
@@ -239,6 +267,30 @@ impl Drop for TextPage<'_> {
     }
 }
 
+pub(super) struct Annotation<'a> {
+    pub handle: NonNull<c_void>,
+    _page: &'a Page<'a>,
+}
+
+impl<'a> Annotation<'a> {
+    pub fn get(page: &'a Page<'a>, index: c_int) -> Option<Self> {
+        // SAFETY: page 有效，index 处于 0..annot_count。
+        let raw = unsafe { ffi::FPDFPage_GetAnnot(page.handle.as_ptr(), index) };
+        let handle = NonNull::new(raw)?;
+        Some(Self {
+            handle,
+            _page: page,
+        })
+    }
+}
+
+impl Drop for Annotation<'_> {
+    fn drop(&mut self) {
+        // SAFETY: 注释句柄唯一所有权，所属页面仍有效。
+        unsafe { ffi::FPDFPage_CloseAnnot(self.handle.as_ptr()) };
+    }
+}
+
 pub(super) struct Bitmap {
     pub handle: NonNull<c_void>,
 }
@@ -250,6 +302,10 @@ impl Bitmap {
 
     pub fn opaque(width: c_int, height: c_int) -> Result<Self, PdfiumError> {
         Self::with_size(width, height, false)
+    }
+
+    pub fn from_raw(raw: *mut c_void) -> Option<Self> {
+        NonNull::new(raw).map(|handle| Self { handle })
     }
 
     fn with_size(width: c_int, height: c_int, alpha: bool) -> Result<Self, PdfiumError> {

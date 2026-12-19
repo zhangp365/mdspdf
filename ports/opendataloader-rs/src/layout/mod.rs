@@ -144,6 +144,10 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
 }
 
 fn build_page_layout(mut filtered: filter::FilteredPage, config: &LayoutConfig) -> Vec<LayoutNode> {
+    if table::is_cad_blueprint_page(&filtered) {
+        let used_lines = vec![false; filtered.lines.len()];
+        return line::build_page_lines_with_context(filtered, &used_lines, &[], config);
+    }
     let protected_rules = table::protect_filled_form_rules(&filtered);
     let mut used_lines = line::apply_text_decorations_with_protected_lines(
         &mut filtered.spans,

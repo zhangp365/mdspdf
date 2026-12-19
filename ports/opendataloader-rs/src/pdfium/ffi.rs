@@ -24,6 +24,30 @@ pub const PDFACTION_URI: c_ulong = 3;
 
 pub const FPDF_ANNOT: c_int = 0x01;
 
+pub const FPDF_ANNOT_TEXT: c_int = 1;
+pub const FPDF_ANNOT_LINK: c_int = 2;
+pub const FPDF_ANNOT_FREETEXT: c_int = 3;
+pub const FPDF_ANNOT_LINE: c_int = 4;
+pub const FPDF_ANNOT_SQUARE: c_int = 5;
+pub const FPDF_ANNOT_CIRCLE: c_int = 6;
+pub const FPDF_ANNOT_POLYGON: c_int = 7;
+pub const FPDF_ANNOT_POLYLINE: c_int = 8;
+pub const FPDF_ANNOT_STAMP: c_int = 13;
+pub const FPDF_ANNOT_POPUP: c_int = 16;
+pub const FPDF_ANNOT_WIDGET: c_int = 20;
+
+pub const FPDF_ANNOT_FLAG_INVISIBLE: c_int = 1 << 0;
+pub const FPDF_ANNOT_FLAG_HIDDEN: c_int = 1 << 1;
+pub const FPDF_ANNOT_FLAG_NOVIEW: c_int = 1 << 5;
+
+pub const FPDF_FORMFIELD_CHECKBOX: c_int = 2;
+pub const FPDF_FORMFIELD_RADIOBUTTON: c_int = 3;
+pub const FPDF_FORMFIELD_COMBOBOX: c_int = 4;
+pub const FPDF_FORMFIELD_LISTBOX: c_int = 5;
+pub const FPDF_FORMFIELD_TEXTFIELD: c_int = 6;
+
+pub const FLAT_NORMALDISPLAY: c_int = 0;
+
 pub const FPDF_BITMAP_GRAY: c_int = 1;
 pub const FPDF_BITMAP_BGR: c_int = 2;
 pub const FPDF_BITMAP_BGRX: c_int = 3;
@@ -32,6 +56,23 @@ pub const FPDF_BITMAP_BGRA: c_int = 4;
 pub const FPDF_COLORSPACE_DEVICEGRAY: c_int = 1;
 pub const FPDF_COLORSPACE_DEVICERGB: c_int = 2;
 pub const FPDF_COLORSPACE_DEVICECMYK: c_int = 3;
+
+#[repr(C)]
+pub struct FpdfFormFillInfo {
+    pub version: c_int,
+    _pad: c_int,
+    _callbacks: [*const c_void; 48],
+}
+
+impl Default for FpdfFormFillInfo {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            _pad: 0,
+            _callbacks: [std::ptr::null(); 48],
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -113,6 +154,34 @@ unsafe extern "C" {
         top: *mut f32,
     ) -> c_int;
     pub fn FPDFPage_GetRotation(page: *mut c_void) -> c_int;
+    pub fn FPDFPage_Flatten(page: *mut c_void, n_flag: c_int) -> c_int;
+
+    pub fn FPDFDOC_InitFormFillEnvironment(
+        document: *mut c_void,
+        form_info: *mut FpdfFormFillInfo,
+    ) -> *mut c_void;
+    pub fn FPDFDOC_ExitFormFillEnvironment(h_handle: *mut c_void);
+
+    pub fn FPDFPage_GetAnnotCount(page: *mut c_void) -> c_int;
+    pub fn FPDFPage_GetAnnot(page: *mut c_void, index: c_int) -> *mut c_void;
+    pub fn FPDFPage_CloseAnnot(annot: *mut c_void);
+    pub fn FPDFAnnot_GetSubtype(annot: *mut c_void) -> c_int;
+    pub fn FPDFAnnot_GetRect(annot: *mut c_void, rect: *mut FsRectF) -> c_int;
+    pub fn FPDFAnnot_GetFlags(annot: *mut c_void) -> c_int;
+    pub fn FPDFAnnot_GetStringValue(
+        annot: *mut c_void,
+        key: *const c_char,
+        buffer: *mut u16,
+        buflen: c_ulong,
+    ) -> c_ulong;
+    pub fn FPDFAnnot_GetFormFieldType(h_handle: *mut c_void, annot: *mut c_void) -> c_int;
+    pub fn FPDFAnnot_GetFormFieldValue(
+        h_handle: *mut c_void,
+        annot: *mut c_void,
+        buffer: *mut u16,
+        buflen: c_ulong,
+    ) -> c_ulong;
+    pub fn FPDFAnnot_IsChecked(h_handle: *mut c_void, annot: *mut c_void) -> c_int;
 
     pub fn FPDFText_LoadPage(page: *mut c_void) -> *mut c_void;
     pub fn FPDFText_ClosePage(text: *mut c_void);
@@ -171,6 +240,12 @@ unsafe extern "C" {
         alpha: *mut c_uint,
     ) -> c_int;
     pub fn FPDFTextObj_GetTextRenderMode(text_object: *mut c_void) -> c_int;
+    pub fn FPDFTextObj_GetRenderedBitmap(
+        document: *mut c_void,
+        page: *mut c_void,
+        text_object: *mut c_void,
+        scale: f32,
+    ) -> *mut c_void;
 
     pub fn FPDFPage_CountObjects(page: *mut c_void) -> c_int;
     pub fn FPDFPage_GetObject(page: *mut c_void, index: c_int) -> *mut c_void;

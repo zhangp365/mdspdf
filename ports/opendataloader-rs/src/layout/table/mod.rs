@@ -342,11 +342,38 @@ pub fn extract_page_tables(
     extract_page_tables_with_hints(filtered, used_lines, config).0
 }
 
+const CAD_LARGE_SHEET_MIN_LONG_SIDE_PT: f32 = 1100.0;
+const CAD_LARGE_SHEET_MIN_SHORT_SIDE_PT: f32 = 800.0;
+const CAD_LARGE_SHEET_MIN_AREA_PT2: f32 = 1_200_000.0;
+const CAD_EXTREME_LINE_COUNT: usize = 1500;
+const CAD_LARGE_SHEET_VECTOR_THRESHOLD: usize = 300;
+
+pub(crate) fn is_cad_blueprint_page(filtered: &FilteredPage) -> bool {
+    let w = filtered.page_box.width().0;
+    let h = filtered.page_box.height().0;
+    let long_side = w.max(h);
+    let short_side = w.min(h);
+    let area = w * h;
+    if filtered.lines.len() >= CAD_EXTREME_LINE_COUNT {
+        return true;
+    }
+    let is_large_format = long_side >= CAD_LARGE_SHEET_MIN_LONG_SIDE_PT
+        && short_side >= CAD_LARGE_SHEET_MIN_SHORT_SIDE_PT
+        && area >= CAD_LARGE_SHEET_MIN_AREA_PT2;
+    if !is_large_format {
+        return false;
+    }
+    filtered.lines.len() + filtered.line_arts.len() >= CAD_LARGE_SHEET_VECTOR_THRESHOLD
+}
+
 pub fn extract_page_tables_with_hints(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     config: &LayoutConfig,
 ) -> (Vec<LayoutNode>, TableExtractionHints) {
+    if is_cad_blueprint_page(filtered) {
+        return (Vec::new(), TableExtractionHints::default());
+    }
     let (mut rotated_nodes, mut rotated_hints) =
         rotated::extract_local_rotated_tables(filtered, used_lines, config);
     let (upright_nodes, upright_hints) =
@@ -392,6 +419,9 @@ pub(super) fn extract_upright_page_tables_with_hints(
 /// Filled form outlines can pass through the loose font boxes of field labels.
 /// Protect their connected rules before underlining/strikethrough consumes them.
 pub(crate) fn protect_filled_form_rules(filtered: &FilteredPage) -> Vec<bool> {
+    if is_cad_blueprint_page(filtered) {
+        return Vec::new();
+    }
     let has_outline = filtered.rects.iter().any(|r| {
         matches!(r.geometry, crate::model::FillGeometry::OpaqueApprox)
             && r.bbox.width().0 >= 40.0
