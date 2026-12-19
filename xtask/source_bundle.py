@@ -24,25 +24,33 @@ def fetch_cached(url: str, expected_sha256: str | None, cache: Path, filename: s
     cache.mkdir(parents=True, exist_ok=True)
     name = filename or url.rsplit("/", 1)[1]
     dest = cache / name
-    if not dest.exists():
-        print(f"下载源码归档：{name}", flush=True)
-        part = dest.with_suffix(dest.suffix + ".part")
-        last_err = None
-        for attempt in range(3):
-            try:
-                urllib.request.urlretrieve(url, part)
-                part.replace(dest)
-                last_err = None
-                break
-            except OSError as err:
-                last_err = err
-                part.unlink(missing_ok=True)
-                if attempt < 2:
-                    time.sleep(2 * (attempt + 1))
-        if last_err is not None:
-            raise last_err
-    if expected_sha256 and sha256_file(dest) != expected_sha256:
-        raise RuntimeError(f"{dest} SHA-256 不匹配")
+    if dest.exists():
+        if not expected_sha256 or sha256_file(dest) == expected_sha256:
+            return dest
+        dest.unlink(missing_ok=True)
+    print(f"下载源码归档：{name}", flush=True)
+    part = dest.with_suffix(dest.suffix + ".part")
+    last_err = None
+    for attempt in range(3):
+        try:
+            urllib.request.urlretrieve(url, part)
+            if expected_sha256:
+                actual = sha256_file(part)
+                if actual != expected_sha256:
+                    size = part.stat().st_size
+                    raise RuntimeError(
+                        f"{dest} SHA-256 不匹配：期望 {expected_sha256}，实际 {actual}（{size} bytes）"
+                    )
+            part.replace(dest)
+            last_err = None
+            break
+        except (OSError, RuntimeError) as err:
+            last_err = err
+            part.unlink(missing_ok=True)
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    if last_err is not None:
+        raise last_err
     return dest
 
 
