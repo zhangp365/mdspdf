@@ -265,25 +265,37 @@ fn estimate_annot_font_size(bbox: BBox, text: &str, is_widget: bool) -> f32 {
 
 fn build_annot_span(text: &str, bbox: BBox, font_size: f32, paint_order: PaintOrder) -> TextSpan {
     let char_count = text.chars().count();
+    let estimated_width = (char_count as f32) * font_size * 0.56;
+    let actual_width = if bbox.width().0 > 0.0 && estimated_width > 0.0 {
+        estimated_width.min(bbox.width().0)
+    } else {
+        bbox.width().0
+    };
+    let span_bbox = BBox::new(
+        bbox.left.0,
+        bbox.bottom.0,
+        bbox.left.0 + actual_width,
+        bbox.top.0,
+    );
     let mut glyph_boxes = Vec::with_capacity(char_count);
     let mut symbol_ends = Vec::with_capacity(char_count + 1);
     let step = if char_count > 0 {
-        bbox.width().0 / (char_count as f32)
+        actual_width / (char_count as f32)
     } else {
         0.0
     };
-    symbol_ends.push(bbox.left.0);
+    symbol_ends.push(span_bbox.left.0);
     for i in 0..char_count {
-        let x0 = bbox.left.0 + (i as f32) * step;
-        let x1 = bbox.left.0 + ((i + 1) as f32) * step;
-        glyph_boxes.push(BBox::new(x0, bbox.bottom.0, x1, bbox.top.0));
+        let x0 = span_bbox.left.0 + (i as f32) * step;
+        let x1 = span_bbox.left.0 + ((i + 1) as f32) * step;
+        glyph_boxes.push(BBox::new(x0, span_bbox.bottom.0, x1, span_bbox.top.0));
         symbol_ends.push(x1);
     }
     TextSpan {
         text: text.to_string(),
-        bbox,
-        loose_bbox: bbox,
-        origin: (bbox.left, bbox.bottom),
+        bbox: span_bbox,
+        loose_bbox: span_bbox,
+        origin: (span_bbox.left, span_bbox.bottom),
         font_name: "Annotation".to_string(),
         raw_font_size: FontSize::new(font_size),
         font_size: FontSize::new(font_size),
@@ -353,5 +365,14 @@ mod tests {
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].text, "SUBMITTALS");
         assert_eq!(counts.visible_non_whitespace_chars, 10);
+    }
+
+    #[test]
+    fn build_annot_span_clamps_width_for_short_widget_in_wide_box() {
+        let wide_box = BBox::new(112.9, 221.0, 557.3, 237.0);
+        let span = build_annot_span("55 Maplewood", wide_box, 11.5, PaintOrder::new(1));
+        assert!(span.bbox.right.0 < 220.0, "got right={}", span.bbox.right.0);
+        assert_eq!(span.glyph_boxes.len(), 12);
+        assert!(span.glyph_boxes.last().unwrap().right.0 <= span.bbox.right.0 + 0.01);
     }
 }

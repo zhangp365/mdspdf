@@ -228,8 +228,17 @@ pub(super) fn extract_text_page(
             &mut fallback_style,
             &mut font_buf,
         );
-        if is_pua(sample.ch) || sample.ch == '\u{FFFD}' {
-            let font = normalized_font_tail(&style.font_name);
+        let font = normalized_font_tail(&style.font_name);
+        if font.contains("tex_cm_roman")
+            && (sample.ch == '\u{FFFD}' || matches!(raw_code, 0x0012..=0x0017))
+        {
+            index += consumed;
+            continue;
+        }
+        if is_pua(sample.ch)
+            || sample.ch == '\u{FFFD}'
+            || matches!(sample.ch, '\u{00D2}' | '\u{00D3}' | '\u{00D4}')
+        {
             let recovered = map_legacy_symbol(&font, sample.ch).or_else(|| {
                 is_dingbat_font(&font)
                     .then(|| recover_dingbat_checkbox(document, page, text_obj))
@@ -425,16 +434,23 @@ fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
     }
     if matches!(
         normalized_font,
-        "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular"
+        "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular" | "pssymbol"
     ) {
         return match ch {
+            '\u{F02D}' => Some('−'),
+            '\u{F0A3}' => Some('≤'),
+            '\u{F0B0}' => Some('°'),
+            '\u{F0B1}' => Some('±'),
+            '\u{F0B3}' => Some('≥'),
             '\u{F0B4}' => Some('×'),
             '\u{F0B7}' => Some('•'),
             '\u{F0B8}' => Some('÷'),
+            '\u{F0B9}' => Some('≠'),
+            '\u{F0BB}' => Some('≈'),
             '\u{F0BE}' | '\u{F8E7}' => Some('—'),
-            '\u{F0D2}' | '\u{F0E2}' | '\u{F6DA}' | '\u{F8E8}' => Some('®'),
-            '\u{F0D3}' | '\u{F0E3}' | '\u{F6D9}' | '\u{F8E9}' => Some('©'),
-            '\u{F0D4}' | '\u{F0E4}' | '\u{F6DB}' | '\u{F8EA}' => Some('™'),
+            '\u{00D2}' | '\u{F0D2}' | '\u{F0E2}' | '\u{F6DA}' | '\u{F8E8}' => Some('®'),
+            '\u{00D3}' | '\u{F0D3}' | '\u{F0E3}' | '\u{F6D9}' | '\u{F8E9}' => Some('©'),
+            '\u{00D4}' | '\u{F0D4}' | '\u{F0E4}' | '\u{F6DB}' | '\u{F8EA}' => Some('™'),
             _ => None,
         };
     }
@@ -694,61 +710,82 @@ fn is_caesar_plus29_candidate(text: &str, require_space_marker: bool) -> bool {
 fn recover_latin_unmapped_chars(spans: &mut [TextSpan], counts: &mut CharMetrics) {
     let mut recovered_total = 0usize;
     let len = spans.len();
-    for span_idx in 0..len {
-        if !spans[span_idx].text.contains('\u{FFFD}') || is_dingbat_font(&spans[span_idx].font_name)
-        {
-            continue;
-        }
-        let lower_font = normalized_font_tail(&spans[span_idx].font_name);
-        if lower_font.contains("math") || lower_font.contains("symbol") {
-            continue;
-        }
-        let prev_ctx = adjacent_prev_ascii_tail(spans, span_idx);
-        let next_ctx = adjacent_next_ascii_head(spans, span_idx);
-        let prev_font_size = span_idx
-            .checked_sub(1)
-            .map(|p| spans[p].font_size.0)
-            .unwrap_or(spans[span_idx].font_size.0);
-
-        let span = &mut spans[span_idx];
-        let chars: Vec<char> = span.text.chars().collect();
-        let mut out = String::with_capacity(span.text.len() + 4);
-        let mut changed = false;
-        let mut recovered_here = 0usize;
-        for (i, &ch) in chars.iter().enumerate() {
-            if ch != '\u{FFFD}' {
-                out.push(ch);
+    for _pass in 0..2 {
+        let mut pass_recovered = 0usize;
+        for span_idx in 0..len {
+            if !spans[span_idx].text.contains('\u{FFFD}')
+                || is_dingbat_font(&spans[span_idx].font_name)
+            {
                 continue;
             }
-            let local_before = collect_ascii_before(&chars, i);
-            let local_after = collect_ascii_after(&chars, i);
-            let before_raw = if i == 0 && local_before.is_empty() {
-                prev_ctx.as_str()
-            } else {
-                local_before.as_str()
-            };
-            let after_raw = if i + 1 == chars.len() && local_after.is_empty() {
-                next_ctx.as_str()
-            } else {
-                local_after.as_str()
-            };
-            if let Some(replacement) =
-                infer_latin_unmapped(before_raw, after_raw, span, i, prev_font_size)
-            {
-                out.push_str(replacement);
-                changed = true;
-                recovered_here += 1;
-            } else {
-                out.push(ch);
+            let lower_font = normalized_font_tail(&spans[span_idx].font_name);
+            if lower_font.contains("math") {
+                continue;
+            }
+            let prev_ctx = adjacent_prev_ascii_tail(spans, span_idx);
+            let next_ctx = adjacent_next_ascii_head(spans, span_idx);
+            if lower_font.contains("symbol") {
+                if spans[span_idx].text == "\u{FFFD}" && is_camel_brand_token(&prev_ctx) {
+                    spans[span_idx].text = "®".to_string();
+                    spans[span_idx].char_count = 1;
+                    spans[span_idx].has_unicode_map_error = false;
+                    pass_recovered += 1;
+                }
+                continue;
+            }
+            let prev_font_size = span_idx
+                .checked_sub(1)
+                .map(|p| spans[p].font_size.0)
+                .unwrap_or(spans[span_idx].font_size.0);
+
+            let span = &mut spans[span_idx];
+            let chars: Vec<char> = span.text.chars().collect();
+            let mut out = String::with_capacity(span.text.len() + 4);
+            let mut changed = false;
+            let mut recovered_here = 0usize;
+            for (i, &ch) in chars.iter().enumerate() {
+                if ch != '\u{FFFD}' {
+                    out.push(ch);
+                    continue;
+                }
+                let (local_before, reaches_start) = collect_ascii_before(&chars, i);
+                let (local_after, reaches_end) = collect_ascii_after(&chars, i);
+                let before_joined;
+                let before_raw = if reaches_start && !prev_ctx.is_empty() {
+                    before_joined = format!("{prev_ctx}{local_before}");
+                    before_joined.as_str()
+                } else {
+                    local_before.as_str()
+                };
+                let after_joined;
+                let after_raw = if reaches_end && !next_ctx.is_empty() {
+                    after_joined = format!("{local_after}{next_ctx}");
+                    after_joined.as_str()
+                } else {
+                    local_after.as_str()
+                };
+                if let Some(replacement) =
+                    infer_latin_unmapped(before_raw, after_raw, span, i, prev_font_size)
+                {
+                    out.push_str(replacement);
+                    changed = true;
+                    recovered_here += 1;
+                } else {
+                    out.push(ch);
+                }
+            }
+            if changed {
+                span.text = out;
+                span.char_count = span.text.chars().count();
+                if !span.text.contains('\u{FFFD}') {
+                    span.has_unicode_map_error = false;
+                }
+                pass_recovered += recovered_here;
             }
         }
-        if changed {
-            span.text = out;
-            span.char_count = span.text.chars().count();
-            if !span.text.contains('\u{FFFD}') {
-                span.has_unicode_map_error = false;
-            }
-            recovered_total += recovered_here;
+        recovered_total += pass_recovered;
+        if pass_recovered == 0 {
+            break;
         }
     }
     if recovered_total > 0 {
@@ -761,51 +798,109 @@ fn recover_latin_unmapped_chars(spans: &mut [TextSpan], counts: &mut CharMetrics
     }
 }
 
-fn adjacent_prev_ascii_tail(spans: &[TextSpan], idx: usize) -> String {
-    let Some(prev) = idx.checked_sub(1).and_then(|p| spans.get(p)) else {
-        return String::new();
-    };
-    let curr = &spans[idx];
-    if prev.followed_by_space {
-        return String::new();
+fn expand_latin_ligature_char(ch: char) -> Option<&'static str> {
+    match ch {
+        '\u{FB00}' => Some("ff"),
+        '\u{FB01}' => Some("fi"),
+        '\u{FB02}' => Some("fl"),
+        '\u{FB03}' => Some("ffi"),
+        '\u{FB04}' => Some("ffl"),
+        '\u{FB05}' | '\u{FB06}' => Some("st"),
+        _ => None,
     }
-    let em = prev.font_size.0.max(curr.font_size.0).max(4.0);
-    let gap = curr.bbox.left.0 - prev.bbox.right.0;
-    let dy = (curr.origin.1.0 - prev.origin.1.0).abs();
-    let max_dy = if curr.font_size.0 < prev.font_size.0 * 0.92 {
-        em * 1.15
+}
+
+fn is_latin_context_char(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || expand_latin_ligature_char(ch).is_some()
+}
+
+fn push_latin_context_char(out: &mut String, ch: char) {
+    if let Some(lig) = expand_latin_ligature_char(ch) {
+        out.push_str(lig);
     } else {
-        em * 0.65
-    };
-    if gap < -em * 0.45 || gap > em * 0.45 || dy > max_dy {
-        return String::new();
+        out.push(ch);
     }
-    let chars: Vec<char> = prev.text.chars().collect();
-    let mut start = chars.len();
-    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
-        start -= 1;
+}
+
+fn adjacent_prev_ascii_tail(spans: &[TextSpan], idx: usize) -> String {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut curr_idx = idx;
+    for step in 1..=3 {
+        let Some(prev_idx) = idx.checked_sub(step) else {
+            break;
+        };
+        let prev = &spans[prev_idx];
+        let curr = &spans[curr_idx];
+        if prev.followed_by_space {
+            break;
+        }
+        let em = prev.font_size.0.max(curr.font_size.0).max(4.0);
+        let gap = curr.bbox.left.0 - prev.bbox.right.0;
+        let dy = (curr.origin.1.0 - prev.origin.1.0).abs();
+        let is_symbol_font = normalized_font_tail(&curr.font_name).contains("symbol");
+        let max_dy = if curr.font_size.0 < prev.font_size.0 * 0.92 || is_symbol_font {
+            em * 1.15
+        } else {
+            em * 0.65
+        };
+        // Allow negative gap up to -1.05*em so PDFium's decomposed ligature glyphs (e.g. 'f'+'i'
+        // sharing the same bbox) stay linked across adjacent spans.
+        if gap < -em * 1.05 || gap > em * 0.75 || dy > max_dy {
+            break;
+        }
+        let chars: Vec<char> = prev.text.chars().collect();
+        let mut start = chars.len();
+        while start > 0 && is_latin_context_char(chars[start - 1]) {
+            start -= 1;
+        }
+        let mut part = String::new();
+        for &ch in &chars[start..] {
+            push_latin_context_char(&mut part, ch);
+        }
+        if !part.is_empty() {
+            chunks.push(part);
+        }
+        if start > 0 || chars.is_empty() {
+            break;
+        }
+        curr_idx = prev_idx;
     }
-    chars[start..].iter().collect()
+    chunks.reverse();
+    chunks.concat()
 }
 
 fn adjacent_next_ascii_head(spans: &[TextSpan], idx: usize) -> String {
-    let Some(next) = spans.get(idx + 1) else {
-        return String::new();
-    };
-    let curr = &spans[idx];
-    if curr.followed_by_space {
-        return String::new();
+    let mut out = String::new();
+    let mut prev_idx = idx;
+    for step in 1..=3 {
+        let Some(next) = spans.get(idx + step) else {
+            break;
+        };
+        let prev = &spans[prev_idx];
+        if prev.followed_by_space {
+            break;
+        }
+        let em = prev.font_size.0.max(next.font_size.0).max(4.0);
+        let gap = next.bbox.left.0 - prev.bbox.right.0;
+        let dy = (next.origin.1.0 - prev.origin.1.0).abs();
+        if gap < -em * 1.05 || gap > em * 0.75 || dy > em * 0.65 {
+            break;
+        }
+        let mut all_latin = !next.text.is_empty();
+        for ch in next.text.chars() {
+            if is_latin_context_char(ch) {
+                push_latin_context_char(&mut out, ch);
+            } else {
+                all_latin = false;
+                break;
+            }
+        }
+        if !all_latin {
+            break;
+        }
+        prev_idx = idx + step;
     }
-    let em = curr.font_size.0.max(next.font_size.0).max(4.0);
-    let gap = next.bbox.left.0 - curr.bbox.right.0;
-    let dy = (next.origin.1.0 - curr.origin.1.0).abs();
-    if gap < -em * 0.45 || gap > em * 0.45 || dy > em * 0.65 {
-        return String::new();
-    }
-    next.text
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect()
+    out
 }
 
 fn infer_latin_unmapped(
@@ -820,18 +915,12 @@ fn infer_latin_unmapped(
     }
     // Superscript ® immediately after a CamelCase brand/trademark token (e.g. FlowTriever®).
     if !before_raw.is_empty() && after_raw.is_empty() {
-        let is_camel_brand = before_raw.len() >= 4
-            && before_raw
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase())
-            && before_raw.chars().skip(1).any(|c| c.is_ascii_uppercase());
         let is_small_or_raised = span.font_size.0 < prev_font_size * 0.90
             || span
                 .glyph_boxes
                 .get(idx)
                 .is_some_and(|gb| gb.height().0 <= prev_font_size * 0.72);
-        if is_camel_brand && is_small_or_raised {
+        if is_camel_brand_token(before_raw) && is_small_or_raised {
             return Some("®");
         }
     }
@@ -849,20 +938,34 @@ fn infer_latin_unmapped(
     None
 }
 
-fn collect_ascii_before(chars: &[char], idx: usize) -> String {
-    let mut start = idx;
-    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
-        start -= 1;
-    }
-    chars[start..idx].iter().collect()
+fn is_camel_brand_token(token: &str) -> bool {
+    token.len() >= 4
+        && token.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && token.chars().skip(1).any(|c| c.is_ascii_uppercase())
 }
 
-fn collect_ascii_after(chars: &[char], idx: usize) -> String {
+fn collect_ascii_before(chars: &[char], idx: usize) -> (String, bool) {
+    let mut start = idx;
+    while start > 0 && is_latin_context_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut out = String::new();
+    for &ch in &chars[start..idx] {
+        push_latin_context_char(&mut out, ch);
+    }
+    (out, start == 0)
+}
+
+fn collect_ascii_after(chars: &[char], idx: usize) -> (String, bool) {
     let mut end = idx + 1;
-    while end < chars.len() && chars[end].is_ascii_alphabetic() {
+    while end < chars.len() && is_latin_context_char(chars[end]) {
         end += 1;
     }
-    chars[idx + 1..end].iter().collect()
+    let mut out = String::new();
+    for &ch in &chars[idx + 1..end] {
+        push_latin_context_char(&mut out, ch);
+    }
+    (out, end == chars.len())
 }
 
 fn is_ft_ligature(before: &str, after: &str) -> bool {
@@ -887,14 +990,16 @@ fn is_ft_ligature(before: &str, after: &str) -> bool {
                 | "the"
                 | "upli"
                 | "fifteen"
+                | "microso"
         ) || before.ends_with("cra")
             || before.ends_with("dra")
-            || before.ends_with("shi");
+            || before.ends_with("shi")
+            || before.ends_with("microso");
     }
     (before == "a" && (after.starts_with("er") || after == "ward"))
         || (before == "o" && after == "en")
-        || (before == "so" && after.starts_with("ware"))
-        || ((before == "fi" || before.is_empty()) && after == "h")
+        || (before == "so" && (after.starts_with("ware") || after.starts_with("bank")))
+        || ((before.ends_with("fi") || before.is_empty()) && (after == "h" || after == "hs"))
         || (before == "fi" && (after == "y" || after == "een" || after == "ies"))
         || (before == "pla" && after.starts_with("orm"))
         || (before == "though" && after.starts_with("ul"))
@@ -1027,13 +1132,15 @@ fn is_tt_ligature(before: &str, after: &str) -> bool {
     }
     (before == "a" && after == "aining")
         || (matches!(after, "on" | "ons") && matches!(before, "bu" | "co" | "mu" | "glu"))
-        || (before == "parre" && after.is_empty())
+        || (matches!(before, "parre" | "hewle") && after.is_empty())
         || (before == "pane" && after == "a")
+        || (before == "jenre" && after == "e")
+        || (before == "lu" && after == "in")
 }
 
 fn is_ti_ligature(before: &str, after: &str) -> bool {
     if after.is_empty() {
-        return matches!(before, "an" | "mul");
+        return matches!(before, "an" | "mul" | "equini");
     }
     let after_ti_suffix = after.starts_with("on")
         || after.starts_with("ve")
@@ -1096,6 +1203,17 @@ fn is_ti_ligature(before: &str, after: &str) -> bool {
         || after.starts_with("va")
         || after.starts_with("vi")
         || after.starts_with("vo")
+        || after.starts_with("ga")
+        || after.starts_with("ck")
+        || after.starts_with("nc")
+        || after.starts_with("sh")
+        || after.starts_with("bi")
+        || after.starts_with("li")
+        || after.starts_with("fa")
+        || after.starts_with("cl")
+        || after.starts_with("ew")
+        || after == "c"
+        || after == "e"
         || after == "l"
         || after == "ll"
         || after == "m"
@@ -1714,6 +1832,135 @@ mod tests {
             "attend Meeting Committee aircraft Corporation"
         );
         assert_eq!(counts.replacement_chars, 0);
+    }
+
+    #[test]
+    fn recovers_symbol_plus_minus_and_pssymbol_trademark() {
+        assert_eq!(map_legacy_symbol("symbol", '\u{F0B1}'), Some('±'));
+        assert_eq!(map_legacy_symbol("pssymbol", '\u{00D2}'), Some('®'));
+
+        let mut prev = dummy_span("(FlowTriever", "GuardianTextEgyp-Regular");
+        prev.bbox = BBox::new(10.0, 10.0, 60.0, 18.0);
+        prev.origin = (Pt(10.0), Pt(10.0));
+        let mut sym = dummy_span("\u{FFFD}", "PSSymbol");
+        sym.bbox = BBox::new(60.5, 10.0, 65.0, 18.0);
+        sym.origin = (Pt(60.5), Pt(10.0));
+        let mut spans = vec![prev, sym];
+        let mut counts = CharMetrics {
+            replacement_chars: 1,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut spans, &mut counts);
+        assert_eq!(spans[1].text, "®");
+        assert_eq!(counts.replacement_chars, 0);
+    }
+
+    #[test]
+    fn recovers_extended_ligature_patterns() {
+        let mut spans = vec![dummy_span(
+            "compe\u{FFFD}tive fi\u{FFFD}h li\u{FFFD}gation dis\u{FFFD}nct Microso\u{FFFD} Hewle\u{FFFD} So\u{FFFD}Bank",
+            "MBLQNK+Calibri",
+        )];
+        let mut counts = CharMetrics {
+            replacement_chars: 7,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut spans, &mut counts);
+        assert_eq!(
+            spans[0].text,
+            "competitive fifth litigation distinct Microsoft Hewlett SoftBank"
+        );
+        assert_eq!(counts.replacement_chars, 0);
+    }
+
+    #[test]
+    fn recovers_consecutive_and_unicode_ligature_context() {
+        let mut spans = vec![dummy_span(
+            "compe\u{FFFD}\u{FFFD}ve en\u{FFFD}\u{FFFD}es ini\u{FFFD}a\u{FFFD}ves a\u{FFFD}en\u{FFFD}on ra\u{FFFD}\u{FB01}cation \u{FB01}\u{FFFD}h ar\u{FFFD}cles",
+            "MBLQNK+Calibri",
+        )];
+        let mut counts = CharMetrics {
+            replacement_chars: 11,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut spans, &mut counts);
+        assert_eq!(
+            spans[0].text,
+            "competitive entities initiatives attention rati\u{FB01}cation \u{FB01}fth articles"
+        );
+        assert_eq!(counts.replacement_chars, 0);
+
+        // Multi-span split case: "a" + U+FFFD + "en" + U+FFFD + "on" -> "attention"
+        let mut split_spans = vec![
+            dummy_span("a", "MBLQNK+Calibri"),
+            dummy_span("\u{FFFD}", "MBLQNK+Calibri"),
+            dummy_span("en", "MBLQNK+Calibri"),
+            dummy_span("\u{FFFD}", "MBLQNK+Calibri"),
+            dummy_span("on", "MBLQNK+Calibri"),
+        ];
+        let mut x = 10.0_f32;
+        for s in &mut split_spans {
+            let w = (s.text.chars().count() as f32) * 5.0;
+            s.bbox = BBox::new(x, 10.0, x + w, 20.0);
+            s.origin = (Pt(x), Pt(10.0));
+            x += w;
+        }
+        let mut split_counts = CharMetrics {
+            replacement_chars: 2,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut split_spans, &mut split_counts);
+        let joined: String = split_spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(joined, "attention");
+        assert_eq!(split_counts.replacement_chars, 0);
+
+        // Overlapping decomposed 'f'+'i' ligature spans before U+FFFD + "h" -> "fifth"
+        let mut fifth_spans = vec![
+            dummy_span("f", "MBLQNK+Calibri"),
+            dummy_span("i", "MBLQNK+Calibri"),
+            dummy_span("\u{FFFD}", "MBLQNK+Calibri"),
+            dummy_span("h", "MBLQNK+Calibri"),
+        ];
+        fifth_spans[0].bbox = BBox::new(10.0, 10.0, 16.0, 20.0);
+        fifth_spans[0].origin = (Pt(10.0), Pt(10.0));
+        fifth_spans[1].bbox = BBox::new(10.0, 10.0, 16.0, 20.0);
+        fifth_spans[1].origin = (Pt(10.0), Pt(10.0));
+        fifth_spans[2].bbox = BBox::new(16.0, 10.0, 21.0, 20.0);
+        fifth_spans[2].origin = (Pt(16.0), Pt(10.0));
+        fifth_spans[3].bbox = BBox::new(21.0, 10.0, 26.0, 20.0);
+        fifth_spans[3].origin = (Pt(21.0), Pt(10.0));
+        let mut fifth_counts = CharMetrics {
+            replacement_chars: 1,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut fifth_spans, &mut fifth_counts);
+        let joined_fifth: String = fifth_spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(joined_fifth, "fifth");
+        assert_eq!(fifth_counts.replacement_chars, 0);
+
+        // Partial-span context concat: "ar" + "\u{FFFD}f" + "i" + "cial" -> "artificial"
+        let mut art_spans = vec![
+            dummy_span("ar", "AWHBVQ+Calibri"),
+            dummy_span("\u{FFFD}f", "MBLQNK+Calibri"),
+            dummy_span("i", "MBLQNK+Calibri"),
+            dummy_span("cial", "AWHBVQ+Calibri"),
+        ];
+        art_spans[0].bbox = BBox::new(10.0, 10.0, 20.0, 20.0);
+        art_spans[0].origin = (Pt(10.0), Pt(10.0));
+        art_spans[1].bbox = BBox::new(20.0, 10.0, 29.0, 20.0);
+        art_spans[1].origin = (Pt(20.0), Pt(10.0));
+        art_spans[2].bbox = BBox::new(24.0, 10.0, 29.0, 20.0);
+        art_spans[2].origin = (Pt(24.0), Pt(10.0));
+        art_spans[3].bbox = BBox::new(29.0, 10.0, 45.0, 20.0);
+        art_spans[3].origin = (Pt(29.0), Pt(10.0));
+        let mut art_counts = CharMetrics {
+            replacement_chars: 1,
+            ..Default::default()
+        };
+        recover_latin_unmapped_chars(&mut art_spans, &mut art_counts);
+        let joined_art: String = art_spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(joined_art, "artificial");
+        assert_eq!(art_counts.replacement_chars, 0);
     }
 
     #[test]

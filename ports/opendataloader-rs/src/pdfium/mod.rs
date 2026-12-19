@@ -229,7 +229,7 @@ fn extract_single_page(
 ) -> Result<RawPage, ExtractError> {
     let raw_index = i32::try_from(index.zero_based())
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
-    let page = Page::load(document, raw_index)?;
+    let mut page = Page::load(document, raw_index)?;
     let geometry = PageGeometry::read(&page);
     let page_links = links::extract_links(document, &page, &geometry);
     let page_annots = annots::inspect_page_annotations(&page, form_env, &geometry);
@@ -242,7 +242,12 @@ fn extract_single_page(
     if needs_flatten {
         drop(text_page);
         // SAFETY: page 在会话锁内有效；将 Stamp/FreeText 等注释外观流扁平化至页面内容流以便提取文本与坐标。
-        let _ = unsafe { ffi::FPDFPage_Flatten(page.handle.as_ptr(), ffi::FLAT_NORMALDISPLAY) };
+        let flatten_rc =
+            unsafe { ffi::FPDFPage_Flatten(page.handle.as_ptr(), ffi::FLAT_NORMALDISPLAY) };
+        if flatten_rc == ffi::FLATTEN_SUCCESS {
+            drop(page);
+            page = Page::load(document, raw_index)?;
+        }
         text_page = TextPage::load(&page)?;
     }
 

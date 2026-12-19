@@ -47,6 +47,7 @@ pub const FPDF_FORMFIELD_LISTBOX: c_int = 5;
 pub const FPDF_FORMFIELD_TEXTFIELD: c_int = 6;
 
 pub const FLAT_NORMALDISPLAY: c_int = 0;
+pub const FLATTEN_SUCCESS: c_int = 1;
 
 pub const FPDF_BITMAP_GRAY: c_int = 1;
 pub const FPDF_BITMAP_BGR: c_int = 2;
