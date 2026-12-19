@@ -36,7 +36,7 @@ fn default_port_notice() -> String {
 impl LicenseManifest {
     fn load() -> Result<Self, Failure> {
         serde_json::from_str(MANIFEST_JSON).map_err(|e| {
-            Failure::from_code(ErrorCode::InternalError, format!("内置许可清单损坏：{e}"))
+            Failure::from_code(ErrorCode::InternalError, format!("embedded license manifest is corrupted: {e}"))
         })
     }
 }
@@ -48,7 +48,7 @@ fn find_asset(path: &str) -> Result<String, Failure> {
         .ok_or_else(|| {
             Failure::from_code(
                 ErrorCode::InternalError,
-                format!("缺少内嵌许可文件：{path}"),
+                format!("missing embedded license file: {path}"),
             )
         })?;
     Ok(decode_license_text(bytes))
@@ -181,7 +181,7 @@ pub fn format_summary_text() -> Result<String, Failure> {
     let mut out = String::new();
     let _ = writeln!(out, "mdspdf {}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(out, "License: {}\n", manifest.project_license);
-    let _ = writeln!(out, "主要内置组件：");
+    let _ = writeln!(out, "Bundled components:");
     if let Some(items) = manifest.components.as_array() {
         for item in items {
             let name = item.get("name").and_then(Value::as_str).unwrap_or("unknown");
@@ -190,11 +190,11 @@ pub fn format_summary_text() -> Result<String, Failure> {
             let _ = writeln!(out, "- {name} {version} ({license})");
         }
     }
-    let _ = writeln!(out, "\n完整许可与 NOTICE 路径：");
+    let _ = writeln!(out, "\nFull license and NOTICE paths:");
     let _ = writeln!(out, "- LICENSE");
     let _ = writeln!(out, "- {SUMMARY_PATH}");
     let _ = writeln!(out, "- {}", manifest.port_notice);
-    let _ = writeln!(out, "（运行 mdspdf licenses 或 mdspdf licenses --json 查看完整正文）");
+    let _ = writeln!(out, "(Run `mdspdf licenses` or `mdspdf licenses --json` for full texts)");
     Ok(out)
 }
 

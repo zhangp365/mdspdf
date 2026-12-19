@@ -202,7 +202,7 @@ mdspdf info report.pdf --json
   "operation": null,
   "error": {
     "code": "invalid_arguments",
-    "message": "未知子命令 \"inspect\"，请使用 info；全部命令见 mdspdf --help"
+    "message": "unknown subcommand \"inspect\", use info instead; see `mdspdf --help` for all commands"
   },
   "suggestions": [["mdspdf", "info", "report.pdf", "--json"]],
   "outputs": []

@@ -5,7 +5,7 @@ pub(super) fn run_merge(
     pdf: &dyn PdfEngine,
     report: &mut Value,
 ) -> Result<()> {
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     pdf.merge(
         &task
             .inputs
@@ -17,7 +17,7 @@ pub(super) fn run_merge(
     )?;
     let expected = inspections.iter().map(|v| u64::from(v.pages)).sum::<u64>();
     let written = pdf.inspect(output.into(), false)?;
-    anyhow::ensure!(u64::from(written.pages) == expected, "合并后页数不匹配");
+    anyhow::ensure!(u64::from(written.pages) == expected, "merged PDF page count mismatch");
     report["pages"] = json!(expected);
     report["input_signatures"] = json!(
         inspections
@@ -38,12 +38,12 @@ pub(super) fn run_extract_pages(
 ) -> Result<()> {
     let selected =
         PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Sequence)?.into_vec();
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     pdf.extract_pages(task.source(0), output, &selected)?;
     let written = pdf.inspect(task.written(output), false)?;
     anyhow::ensure!(
         written.pages as usize == selected.len(),
-        "选页产物页数不匹配"
+        "extracted PDF page count mismatch"
     );
     let numbers = selected.iter().map(|p| p.get()).collect::<Vec<_>>();
     report["processed_pages"] = json!(numbers);
@@ -60,13 +60,13 @@ pub(super) fn run_split(
     pdf: &dyn PdfEngine,
     report: &mut Value,
 ) -> Result<()> {
-    let output = task.output.as_deref().context("缺少输出目录")?;
+    let output = task.output.as_deref().context("missing output directory")?;
     let TaskSpec::Split { every } = task.spec else {
         unreachable!()
     };
     let every = every.get();
     if info.pages.div_ceil(every) as usize > mdspdf_core::MAX_OUTPUT_FILES {
-        return Err(Failure::from_code(ErrorCode::ResourceLimit, "拆分产物超过 10000 份").into());
+        return Err(Failure::from_code(ErrorCode::ResourceLimit, "split output exceeds 10000 files").into());
     }
     let mut bytes = 0u64;
     let mut parts = Vec::new();
@@ -75,21 +75,21 @@ pub(super) fn run_split(
         let name = format!("part-{first:04}-{last:04}.pdf");
         let path = output.join(&name);
         let pages = (first..=last)
-            .map(|n| PageNumber::try_from(n).expect("一基页码"))
+            .map(|n| PageNumber::try_from(n).expect("1-based page number"))
             .collect::<Vec<_>>();
         pdf.extract_pages(task.source(0), &path, &pages)?;
         let written = pdf.inspect(task.written(&path), false)?;
-        anyhow::ensure!(written.pages == last - first + 1, "拆分产物页数不匹配");
+        anyhow::ensure!(written.pages == last - first + 1, "split part page count mismatch");
         bytes = bytes.saturating_add(fs::metadata(&path)?.len());
         if bytes > mdspdf_core::MAX_OUTPUT_BYTES {
             return Err(
-                Failure::from_code(ErrorCode::ResourceLimit, "拆分产物总大小超过上限").into(),
+                Failure::from_code(ErrorCode::ResourceLimit, "total split output size exceeds limit").into(),
             );
         }
         let page_nums = (first..=last).collect::<Vec<_>>();
         parts.push(json!({"file": name, "pages": page_nums, "signatures": written.signatures}));
     }
-    anyhow::ensure!(!parts.is_empty(), "不能拆分零页 PDF");
+    anyhow::ensure!(!parts.is_empty(), "cannot split a zero-page PDF");
     report["parts"] = json!(parts);
     report["input_signatures"] = json!(info.signatures);
     Ok(())
@@ -101,7 +101,7 @@ pub(super) fn run_rotate(
     pdf: &dyn PdfEngine,
     report: &mut Value,
 ) -> Result<()> {
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     let TaskSpec::Rotate { rotation, .. } = task.spec else {
         unreachable!()
     };
@@ -110,7 +110,7 @@ pub(super) fn run_rotate(
     report["degrees"] = json!(rotation.degrees());
     report["rotated_pages"] = json!(selected);
     let written = pdf.inspect(task.written(output), false)?;
-    anyhow::ensure!(written.pages == info.pages, "旋转后页数不匹配");
+    anyhow::ensure!(written.pages == info.pages, "rotated PDF page count mismatch");
     report["pages"] = json!(info.pages);
     report["input_signatures"] = json!(info.signatures);
     report["output_encrypted"] = json!(written.encrypted);
@@ -133,14 +133,14 @@ pub(super) fn run_validate(
     if code == 2 {
         return Err(Failure::from_code(
             ErrorCode::InvalidPdf,
-            "qpdf 结构校验失败，请查看标准错误诊断",
+            "qpdf structural validation failed; see stderr for diagnostics",
         )
         .into());
     }
     if code == 3 {
         warnings.push(json!({
             "code": "pdf_recovered",
-            "message": "qpdf 结构检查有警告，请查看标准错误诊断"
+            "message": "qpdf structural check reported warnings; see stderr for diagnostics"
         }));
     }
     report["pages"] = json!(info.pages);
@@ -154,7 +154,7 @@ pub(super) fn run_rewrite(
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     let mut user = None;
     let mut owner = None;
     match &task.spec {
@@ -173,7 +173,7 @@ pub(super) fn run_rewrite(
             if info.encrypted {
                 return Err(Failure::from_code(
                     ErrorCode::InvalidArguments,
-                    "输入已加密，请先 decrypt 再 encrypt",
+                    "input PDF is already encrypted; run decrypt before encrypt",
                 )
                 .into());
             }
@@ -194,7 +194,7 @@ pub(super) fn run_rewrite(
         password: user.as_ref().or(task.password.as_ref()),
     };
     let written = pdf.inspect(open, false)?;
-    anyhow::ensure!(written.pages == info.pages, "改写后页数不匹配");
+    anyhow::ensure!(written.pages == info.pages, "rewritten PDF page count mismatch");
     report["pages"] = json!(written.pages);
     report["output_encrypted"] = json!(written.encrypted);
     report["input_signatures"] = json!(info.signatures);

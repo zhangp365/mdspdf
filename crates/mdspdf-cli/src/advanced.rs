@@ -12,9 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PANDOC_HELP: &str = "mdspdf pandoc [本地输入] [-f FORMAT] [-t FORMAT] [-o FILE]\n支持 --defaults FILE、--reference-doc FILE、--template FILE、--resource-path PATH、\n--standalone/-s、--toc、--number-sections、--metadata/-M、--variable/-V、\n--wrap、--columns、--highlight-style、--print-default-data-file=reference.docx。\n支持 stdin/stdout，保留系统 Pandoc 标准流与正常退出码。\n格式：gfm、markdown、commonmark、plain、docx、html、html5（含内置方言扩展）。\n配置键：input-files、output-file、from/to、reader/writer、reference-doc、template、\nresource-path、standalone、toc/table-of-contents、number-sections、metadata、variables、wrap、columns、highlight-style。\ndefaults 中 ${.} 指向配置文件目录；不支持嵌套配置、过滤器、自定义读写器和 PDF 输出。\n";
+const PANDOC_HELP: &str = "mdspdf pandoc [LOCAL_INPUT] [-f FORMAT] [-t FORMAT] [-o FILE]\nSupported options: --defaults FILE, --reference-doc FILE, --template FILE, --resource-path PATH,\n--standalone/-s, --toc, --number-sections, --metadata/-M, --variable/-V,\n--wrap, --columns, --highlight-style, --print-default-data-file=reference.docx.\nSupports stdin/stdout and preserves system Pandoc streams and normal exit codes.\nFormats: gfm, markdown, commonmark, plain, docx, html, html5 (including built-in dialect extensions).\nDefaults keys: input-files, output-file, from/to, reader/writer, reference-doc, template,\nresource-path, standalone, toc/table-of-contents, number-sections, metadata, variables, wrap, columns, highlight-style.\nIn defaults files, ${.} resolves to the defaults file directory; nested defaults, filters, custom readers/writers, and PDF output are not supported.\n";
 
-const QPDF_HELP: &str = "mdspdf qpdf [--show-npages | --check | --show-pages | --show-encryption | --check-linearization | --is-encrypted | --requires-password | --show-object=N[,G]] in.pdf\n示例：mdspdf qpdf --show-npages in.pdf；mdspdf qpdf --check in.pdf\n支持 --with-images（与 --show-pages 配合）。仅提供检查；写入请用 mdspdf 自有命令。保留 qpdf 标准流与正常退出码。\n";
+const QPDF_HELP: &str = "mdspdf qpdf [--show-npages | --check | --show-pages | --show-encryption | --check-linearization | --is-encrypted | --requires-password | --show-object=N[,G]] in.pdf\nExamples: mdspdf qpdf --show-npages in.pdf; mdspdf qpdf --check in.pdf\nSupports --with-images (with --show-pages). Inspection only; use mdspdf native commands for writing. Preserves qpdf streams and normal exit codes.\n";
 
 const TEXT_FORMATS: &[&str] = &[
     "gfm",
@@ -89,7 +89,7 @@ fn unsupported(message: impl Into<String>) -> Failure {
 pub fn print_help(command: ExplicitCommand) {
     if command == ExplicitCommand::Pandoc {
         let _ = console::write_stdout_text(&format!(
-            "{PANDOC_HELP}Pandoc {}+ 安装：{}\n{}\n安装后运行 pandoc --version，再重试原命令。\n",
+            "{PANDOC_HELP}Install Pandoc {}+: {}\n{}\nAfter installation, run `pandoc --version` and retry the command.\n",
             versions::PANDOC_MIN_VERSION,
             versions::PANDOC_INSTALL_URL,
             versions::PANDOC_PLATFORM_INSTALL
@@ -107,7 +107,7 @@ pub fn execute(
 ) -> Result<u8, Failure> {
     if json_mode {
         return Err(unsupported(
-            "高级入口保留引擎标准流；JSON 报告请使用 mdspdf 自有命令",
+            "advanced entrypoints preserve engine streams; use native mdspdf commands for JSON reports",
         ));
     }
     let timeout = parse_prefix_timeout(&raw[..index])?;
@@ -131,7 +131,7 @@ pub fn execute(
     if binary_stdout && io::stdout().is_terminal() {
         return Err(Failure::from_code(
             ErrorCode::BinaryStdoutRequiresRedirect,
-            "二进制或无法判定类型的 Pandoc stdout 须重定向",
+            "binary or unknown-type Pandoc stdout must be redirected",
         ));
     }
     let pandoc = app::discover(deadline, raw)?;
@@ -165,7 +165,7 @@ fn parse_prefix_timeout(prefix: &[OsString]) -> Result<TimeoutSeconds, Failure> 
     if has_other {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "高级入口前仅接受 --timeout-seconds；引擎参数请放在子命令后",
+            "only --timeout-seconds is accepted before advanced subcommands; place engine options after the subcommand",
         ));
     }
     TimeoutSeconds::new(args.timeout_seconds)
@@ -198,7 +198,7 @@ fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
     for arg in args {
         let text = arg
             .to_str()
-            .ok_or_else(|| unsupported("qpdf 参数须为 UTF-8"))?;
+            .ok_or_else(|| unsupported("qpdf arguments must be valid UTF-8"))?;
         if text == "--" && !positional {
             positional = true;
             continue;
@@ -212,7 +212,7 @@ fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
         if input.is_some() {
             return Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
-                "qpdf 检查只接受一个输入",
+                "qpdf inspection accepts only one input file",
             ));
         }
         input = Some(app::input(Path::new(arg))?);
@@ -220,11 +220,11 @@ fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
     if !action {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "须指定 qpdf 检查选项，例如：mdspdf qpdf --show-npages in.pdf 或 mdspdf qpdf --check in.pdf；全部选项见 mdspdf qpdf --help",
+            "a qpdf inspection option is required, e.g. `mdspdf qpdf --show-npages in.pdf` or `mdspdf qpdf --check in.pdf`; see `mdspdf qpdf --help` for all options",
         ));
     }
     let input = input
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "缺少 qpdf 输入文件"))?;
+        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing qpdf input file"))?;
     config["inputFile"] = json!(input);
     run_qpdf_check(config, deadline)
 }
@@ -243,7 +243,7 @@ fn parse_qpdf_option(text: &str) -> Result<(&'static str, &str, bool), Failure> 
         "--with-images" => "withImages",
         _ => {
             return Err(unsupported(format!(
-                "不支持 qpdf 选项 {key}；请查看 mdspdf qpdf --help"
+                "unsupported qpdf option {key}; see `mdspdf qpdf --help`"
             )));
         }
     };
@@ -256,13 +256,13 @@ fn parse_qpdf_option(text: &str) -> Result<(&'static str, &str, bool), Failure> 
         if !valid {
             return Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
-                "--show-object 须为 N 或 N,G",
+                "--show-object must be N or N,G",
             ));
         }
     } else if !value.is_empty() {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "该 qpdf 检查选项不接受值",
+            "this qpdf inspection option does not take a value",
         ));
     }
     Ok((json_key, value, key != "--with-images"))
@@ -288,7 +288,7 @@ fn check_format(value: &str) -> Result<(), Failure> {
     let base = value.split(['+', '-']).next().unwrap_or("");
     if base != "docx" && !TEXT_FORMATS.contains(&base) {
         return Err(unsupported(format!(
-            "不支持的 Pandoc 读写器：{value}；不支持自定义读写器和 PDF 输出"
+            "unsupported Pandoc reader/writer: {value}; custom readers/writers and PDF output are not supported"
         )));
     }
     Ok(())
@@ -296,14 +296,14 @@ fn check_format(value: &str) -> Result<(), Failure> {
 
 fn local_file(value: &str) -> Result<PathBuf, Failure> {
     if value.contains("://") {
-        return Err(unsupported("只支持本地输入和资源"));
+        return Err(unsupported("only local input files and resources are supported"));
     }
     app::input(Path::new(value))
 }
 
 fn validate_resource_path(value: &str) -> Result<(), Failure> {
     if value.contains("://") {
-        return Err(unsupported("只支持本地资源搜索路径"));
+        return Err(unsupported("only local resource search paths are supported"));
     }
     Ok(())
 }
@@ -317,7 +317,7 @@ fn output_format(
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
     {
-        return Err(unsupported("Pandoc 高级入口不支持 PDF 输出"));
+        return Err(unsupported("Pandoc advanced entrypoint does not support PDF output"));
     }
     *output = Some(value.into());
     if writer.is_none() {
@@ -382,7 +382,7 @@ fn pandoc_args(
     while i < args.len() {
         let text = args[i]
             .to_str()
-            .ok_or_else(|| unsupported("Pandoc 参数须为 UTF-8"))?;
+            .ok_or_else(|| unsupported("Pandoc arguments must be valid UTF-8"))?;
         if text == "--" && !positional {
             positional = true;
             state.result.push(args[i].clone());
@@ -451,7 +451,7 @@ fn consume_pandoc_option(
     let (key, inline) = split_option(text);
     if PANDOC_SWITCHES.contains(&key) {
         if inline.is_some() {
-            return Err(unsupported("该开关不接受值"));
+            return Err(unsupported("this flag does not take a value"));
         }
         state.result.push(args[index].clone());
         return Ok(index + 1);
@@ -461,10 +461,10 @@ fn consume_pandoc_option(
             || PANDOC_REMOVABLE_SWITCHES.contains(&key);
         let message = if removable {
             format!(
-                "不支持 Pandoc 选项 {key}；可移除该选项后重试（例如保留 --standalone --toc），全部开放选项见 mdspdf pandoc --help"
+                "unsupported Pandoc option {key}; remove it and retry (e.g. keep --standalone --toc), or see `mdspdf pandoc --help` for all supported options"
             )
         } else {
-            format!("不支持 Pandoc 选项 {key}；请查看 mdspdf pandoc --help")
+            format!("unsupported Pandoc option {key}; see `mdspdf pandoc --help`")
         };
         let mut failure = unsupported(message);
         if let Some(prefix) = raw_prefix
@@ -481,7 +481,7 @@ fn consume_pandoc_option(
                 .get(index + 1)
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| {
-                    Failure::from_code(ErrorCode::InvalidArguments, format!("{key} 缺少值"))
+                    Failure::from_code(ErrorCode::InvalidArguments, format!("{key} requires a value"))
                 })?;
             (v, index + 2)
         }
@@ -499,7 +499,7 @@ fn consume_pandoc_option(
         "--resource-path" => validate_resource_path(value)?,
         "--print-default-data-file" => {
             if value != "reference.docx" {
-                return Err(unsupported("仅支持导出 reference.docx"));
+                return Err(unsupported("only reference.docx export is supported"));
             }
             state.print_data = true;
         }
@@ -559,16 +559,16 @@ fn defaults(
     let text = fs::read_to_string(path)
         .map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?;
     let yaml: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| {
-        Failure::from_code(ErrorCode::InvalidArguments, format!("无效 defaults：{e}"))
+        Failure::from_code(ErrorCode::InvalidArguments, format!("invalid defaults file: {e}"))
     })?;
     let mut value = serde_json::to_value(yaml)
         .map_err(|e| Failure::from_code(ErrorCode::InvalidArguments, e.to_string()))?;
     let map = value
         .as_object_mut()
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "defaults 须为键值对象"))?;
+        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "defaults file must be a key-value mapping"))?;
     for (key, entry) in map {
         if !DEFAULTS_KEYS.contains(&key.as_str()) {
-            return Err(unsupported(format!("不支持 defaults 配置键：{key}")));
+            return Err(unsupported(format!("unsupported defaults key: {key}")));
         }
         if matches!(
             key.as_str(),
@@ -577,7 +577,7 @@ fn defaults(
             expand_path_entry(key, entry, &directory, writer, output)?;
         } else if matches!(key.as_str(), "from" | "to" | "reader" | "writer") {
             let format = entry.as_str().ok_or_else(|| {
-                Failure::from_code(ErrorCode::InvalidArguments, "配置格式须为字符串")
+                Failure::from_code(ErrorCode::InvalidArguments, "defaults format value must be a string")
             })?;
             check_format(format)?;
             if key == "to" || key == "writer" {
@@ -599,7 +599,7 @@ fn expand_path_entry(
     let mut expand = |v: &mut Value| -> Result<(), Failure> {
         let text = v
             .as_str()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "配置路径须为字符串"))?;
+            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "defaults path value must be a string"))?;
         let expanded = text.replace("${.}", directory);
         if matches!(key, "input-files" | "reference-doc" | "template") && expanded != "-" {
             local_file(&expanded)?;

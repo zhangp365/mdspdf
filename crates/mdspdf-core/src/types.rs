@@ -270,7 +270,7 @@ impl TryFrom<u32> for SplitChunkSize {
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         NonZeroU32::new(value)
             .map(Self)
-            .ok_or("拆分每份页数必须为正整数")
+            .ok_or("split chunk size must be a positive integer")
     }
 }
 
@@ -288,7 +288,7 @@ impl TimeoutSeconds {
         if !(1..=86_400).contains(&seconds) {
             return Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
-                "超时秒数必须在 1 到 86400 之间",
+                "timeout_seconds must be between 1 and 86400",
             ));
         }
         Ok(Self(seconds))
@@ -331,7 +331,7 @@ impl Format {
             "html" | "htm" => Ok(Self::Html),
             _ => Err(Failure::from_code(
                 ErrorCode::UnsupportedFormat,
-                format!("不支持的格式：{text}"),
+                format!("unsupported format: {text}"),
             )),
         }
     }
@@ -351,7 +351,7 @@ impl Format {
         {
             return Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
-                "文件后缀与显式格式冲突",
+                "file extension conflicts with explicit format",
             ));
         }
         Ok(chosen.or(inferred))

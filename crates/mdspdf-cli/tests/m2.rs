@@ -1683,7 +1683,7 @@ fn blind_revision_removes_skill_and_keeps_strict_option_errors() {
         removed["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("未知子命令")
+            .contains("unknown subcommand")
     );
     assert_eq!(
         report(&["help".as_ref(), "skill".as_ref()], 2)["error"]["code"],

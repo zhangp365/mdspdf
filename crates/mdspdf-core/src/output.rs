@@ -84,17 +84,17 @@ fn persist_staged_path(
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutputError {
-    #[error("目标已存在：{0}")]
+    #[error("output path already exists: {0}")]
     OutputExists(PathBuf),
-    #[error("目标不能与输入相同")]
+    #[error("output path cannot be the same as an input file")]
     SameAsInput,
     #[error("{0}")]
     InvalidDestination(&'static str),
-    #[error("引擎没有生成有效产物")]
+    #[error("engine produced no valid output")]
     EmptyOutput,
-    #[error("目录产物超过文件数量上限（{0}）")]
+    #[error("output directory exceeds maximum file count ({0})")]
     TooManyFiles(usize),
-    #[error("产物大小超过上限（{0} 字节）")]
+    #[error("output size exceeds limit ({0} bytes)")]
     OutputTooLarge(u64),
     #[error("{0}")]
     Io(#[from] io::Error),
@@ -117,10 +117,10 @@ impl Output {
         force: bool,
     ) -> Result<Self, OutputError> {
         if destination.as_os_str() == "-" {
-            return Err(OutputError::InvalidDestination("产物须写入文件"));
+            return Err(OutputError::InvalidDestination("output must be written to a file"));
         }
         if destination.is_dir() {
-            return Err(OutputError::InvalidDestination("输出目标须为文件"));
+            return Err(OutputError::InvalidDestination("output destination must be a file"));
         }
         if !force && destination.try_exists()? {
             return Err(OutputError::OutputExists(destination.to_path_buf()));
@@ -128,7 +128,7 @@ impl Output {
         let parent = resolve_parent(destination)?;
         let file_name = destination
             .file_name()
-            .ok_or(OutputError::InvalidDestination("缺少输出文件名"))?;
+            .ok_or(OutputError::InvalidDestination("missing output file name"))?;
         let resolved = parent.join(file_name);
         verify_not_same_as_inputs(inputs, &resolved)?;
         let staged = tempfile::Builder::new()
@@ -242,14 +242,14 @@ impl DirectoryOutput {
             let meta = fs::symlink_metadata(destination)?;
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(OutputError::InvalidDestination(
-                    "资源目录目标已存在且非普通目录",
+                    "output directory path already exists and is not a regular directory",
                 ));
             }
         }
         let parent = resolve_parent(destination)?;
         let dir_name = destination
             .file_name()
-            .ok_or(OutputError::InvalidDestination("缺少输出目录名"))?;
+            .ok_or(OutputError::InvalidDestination("missing output directory name"))?;
         let resolved = parent.join(dir_name);
         let staged = tempfile::Builder::new()
             .prefix(&staging_prefix('d'))
@@ -271,7 +271,7 @@ impl DirectoryOutput {
                 let entry = entry?;
                 let metadata = entry.file_type()?;
                 if metadata.is_symlink() {
-                    return Err(OutputError::InvalidDestination("目录产物不能含符号链接"));
+                    return Err(OutputError::InvalidDestination("output directory cannot contain symlinks"));
                 }
                 if metadata.is_dir() {
                     visit(&entry.path(), files, bytes)?;
@@ -297,13 +297,13 @@ impl DirectoryOutput {
             let meta = fs::symlink_metadata(&self.destination)?;
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(OutputError::InvalidDestination(
-                    "资源目录目标已存在且非普通目录",
+                    "output directory path already exists and is not a regular directory",
                 ));
             }
             let backup = self
                 .destination
                 .parent()
-                .ok_or(OutputError::InvalidDestination("缺少输出父目录"))?
+                .ok_or(OutputError::InvalidDestination("missing output parent directory"))?
                 .join(format!("{}bak-{}", staging_prefix('d'), std::process::id()));
             let _ = fs::remove_dir_all(&backup);
             rename_directory_noreplace(&self.destination, &backup)?;
@@ -324,7 +324,7 @@ impl DirectoryOutput {
 #[cfg(unix)]
 fn c_path(path: &Path) -> Result<CString, OutputError> {
     CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| OutputError::InvalidDestination("路径包含非法 NUL"))
+        .map_err(|_| OutputError::InvalidDestination("path contains an invalid NUL byte"))
 }
 
 #[cfg(windows)]
@@ -372,7 +372,7 @@ fn rename_directory_noreplace(source: &Path, target: &Path) -> Result<(), Output
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-compile_error!("DirectoryOutput::commit 仅支持 Windows、Linux 与 macOS");
+compile_error!("DirectoryOutput::commit is only supported on Windows, Linux, and macOS");
 
 #[cfg(test)]
 mod tests {

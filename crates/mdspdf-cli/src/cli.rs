@@ -8,9 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
+pub const HELP: &str = r#"mdspdf: Agent-oriented PDF CLI
 
-示例：
+Examples:
   mdspdf info report.pdf
   mdspdf report.pdf -o report.docx
   mdspdf report.pdf -o report.md
@@ -25,41 +25,41 @@ pub const HELP: &str = r#"mdspdf：面向 Agent 的 PDF CLI
   mdspdf baseline report.pdf -o baseline.json
   mdspdf extract report.pdf --pages 2-4 -o out.txt
 
-命令：info、validate（别名 check）、convert、merge、extract（按输出自动选择提取方式）、extract-pages（别名 select）、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline（生成提取基线 JSON）、doctor、licenses（别名 license，支持 --summary）
-帮助：mdspdf help [命令] 或 mdspdf 命令 --help
-高级入口：qpdf --help、pandoc --help；版本：--version
+Commands: info, validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
+Help: mdspdf help [COMMAND] or mdspdf COMMAND --help
+Advanced entrypoints: qpdf --help, pandoc --help; Version: --version
 
-输入：位置参数或 -i/--input FILE；输出：-o/--output/--out FILE（split 与 extract-images 另支持 --output-dir DIR）
-转换可写 mdspdf source.pdf report.md；显式单输入写产物命令（extract、select、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline）支持 <命令> <输入> <输出>。
-合并末尾输出仅在路径不存在时识别。
-通用参数：--json、--force、--timeout-seconds N（默认 60）、--password-file FILE
-PDF：-p/--pages N-M,odd,even,last,all；拆分：--every/--size/--pages-per-part/--pages-per-file/--chunk-size N 或 --per-page/--single-page；旋转：--degrees/--angle 90|180|270（顺时针）
-加密：--password-file/--user-password-file FILE、--owner-password-file FILE
-改写签名 PDF 须先告知用户影响，再决定 --ignore-signatures。
-转换：-f/--from FORMAT、-t/--to FORMAT、--reference-doc FILE、--resource-path DIR、--docx-template auto|default|zh、--no-images
-PDF 文件转 Markdown、HTML 或 DOCX 时，选中范围有可读文字就按页序嵌入需 OCR 页的整页图像；--no-images 跳过图片提取且不生成图片资源目录。
---allow-partial：PDF 转换或 extract-text 可跳过无法交付的 OCR 页，须使用 -o FILE。
---json 独占 stdout；文档用 -o FILE；二进制 stdout 须显式 -o - 并重定向。
+Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (split and extract-images also accept --output-dir DIR)
+Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
+Trailing positional output for merge is only recognized when the path does not yet exist.
+Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
+PDF: -p/--pages N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
+Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
+Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
+Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images
+When converting a PDF file to Markdown, HTML, or DOCX, pages needing OCR are embedded in page order as full-page images when readable text exists in the selection; --no-images skips image extraction and creates no image asset directory.
+--allow-partial: skip undeliverable OCR pages during PDF conversion or extract-text (requires -o FILE).
+--json exclusively owns stdout; use -o FILE for documents; binary stdout requires explicit `-o -` with redirection.
 
-退出码：
-    0  成功，包含以整页图像交付的 OCR 页
-    1  内部错误
-    2  参数、格式或输出路径错误
-    3  输入、PDF 结构或密码错误
-    4  需要 OCR，未写入产物
-    5  引擎失败或写入失败
-    6  超时或触发资源限制
-    7  部分成功，已写入可读内容，跳过的页见 skipped_pages
-    8  依赖缺失或不兼容
-  130  用户中断
+Exit codes:
+    0  Success (including OCR pages delivered as full-page images)
+    1  Internal error
+    2  Invalid arguments, format, or output path
+    3  Input, PDF structure, or password error
+    4  OCR required; no output written
+    5  Engine failure or output write failure
+    6  Timeout or resource limit exceeded
+    7  Partial success; readable content written, see skipped_pages
+    8  Missing or incompatible dependency
+  130  Interrupted by user
 
-转换：PDF → GFM / Markdown / HTML / TXT / DOCX；MD、DOCX、HTML 之间转换及纯文本导出。
-需要 Pandoc 的路径要求 PATH 中有 Pandoc 3.10+。
+Conversion: PDF -> GFM / Markdown / HTML / TXT / DOCX; conversions among MD, DOCX, HTML, and plain text.
+Paths requiring Pandoc need Pandoc 3.10+ on PATH.
 "#;
 
-const AVAILABLE_COMMANDS: &str = "info、validate（check）、convert、merge、extract、extract-pages（select）、split、rotate、optimize、encrypt、decrypt、extract-text、extract-images、baseline、doctor、licenses（license）、qpdf、pandoc";
+const AVAILABLE_COMMANDS: &str = "info, validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline, doctor, licenses (license), qpdf, pandoc";
 
-const EXTRACT_AMBIGUOUS_HELP: &str = "extract 无法从输出后缀或 -t 参数确定提取目标，请补充输出后缀或改用明确子命令：\n  采集基线：mdspdf baseline in.pdf -o baseline.json（或 mdspdf extract in.pdf -o baseline.json）\n  提取纯文本：mdspdf extract-text in.pdf --pages 2-4 -o out.txt（或 mdspdf extract in.pdf -t txt）\n  抽页重排：mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf（别名 select）\n  提取图片：mdspdf extract-images in.pdf -o images/\n  转为文档：mdspdf convert in.pdf -o report.md（支持 .md/.html/.docx）";
+const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target from the output extension or -t option; add an output extension or use an explicit subcommand:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Extract images: mdspdf extract-images in.pdf -o images/\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
 
 const KNOWN_COMMANDS: &[&str] = &[
     "info",
@@ -146,52 +146,52 @@ impl ExplicitCommand {
 pub fn print_help_command(command: Option<ExplicitCommand>) {
     let usage = match command {
         Some(ExplicitCommand::Extract) => {
-            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\n按输出后缀或 -t 自动分发：.pdf → extract-pages（须传 --pages）；.txt 或 -t txt/plain → extract-text；.json → baseline；.md/.gfm/.markdown/.html/.htm/.docx → convert。提取内嵌图片请显式使用 extract-images。"
+            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nAuto-routes by output extension or -t: .pdf -> extract-pages (requires --pages); .txt or -t txt/plain -> extract-text; .json -> baseline; .md/.gfm/.markdown/.html/.htm/.docx -> convert. Use `extract-images` explicitly to extract embedded images."
         }
         Some(ExplicitCommand::Operation(Operation::Info)) => {
-            "mdspdf info in.pdf [--json]\n默认显示页数、PDF 版本、标题、作者、加密、OCR 页与签名；--json 获取完整元数据。"
+            "mdspdf info in.pdf [--json]\nShows page count, PDF version, title, author, encryption, OCR pages, and signatures by default; pass --json for full metadata."
         }
         Some(ExplicitCommand::Operation(Operation::Convert)) => {
-            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\n可用 -f/--from、-t/--to 指定格式；PDF 可用 --pages 选页（含 all），--no-images 跳过图片提取。"
+            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nUse -f/--from and -t/--to to specify formats; PDF inputs support --pages (including `all`) and --no-images to skip image extraction."
         }
         Some(ExplicitCommand::Operation(Operation::Merge)) => {
-            "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\n保留输入顺序；末尾输出须为不存在的 PDF 路径，已有目标请明确使用 -o。"
+            "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\nPreserves input order; trailing positional output must be a non-existent PDF path (use -o explicitly for existing targets)."
         }
         Some(ExplicitCommand::Operation(Operation::ExtractPages)) => {
-            "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select in.pdf out.pdf --pages 5,1-3,1\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\n保留指定页序与重复页。"
+            "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select in.pdf out.pdf --pages 5,1-3,1\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\nPreserves requested page order and duplicate pages."
         }
         Some(ExplicitCommand::Operation(Operation::Split)) => {
-            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --output-dir parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-file 5 --output-dir parts/\n--size、--pages-per-part、--pages-per-file、--chunk-size 是 --every 的别名；--per-page/--single-page 等价 --every 1；--out、--output-dir 是 --output 的别名。\n默认每页一份，N 须为正整数；输出须为新目录。"
+            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --output-dir parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-file 5 --output-dir parts/\n--size, --pages-per-part, --pages-per-file, and --chunk-size are aliases for --every; --per-page/--single-page equals --every 1; --out and --output-dir are aliases for --output.\nDefaults to 1 page per file; N must be a positive integer; output must be a new directory."
         }
         Some(ExplicitCommand::Operation(Operation::Rotate)) => {
-            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\nmdspdf rotate in.pdf out.pdf --angle 90 [--pages 2,4]\n--angle 是 --degrees 的别名；顺时针旋转 90、180 或 270 度；可用 --pages 指定页面，按集合处理。"
+            "mdspdf rotate in.pdf --degrees 90 -o out.pdf\nmdspdf rotate in.pdf out.pdf --angle 90 [--pages 2,4]\n--angle is an alias for --degrees; rotates clockwise by 90, 180, or 270 degrees; optional --pages is treated as a page set."
         }
         Some(ExplicitCommand::Operation(Operation::Validate)) => {
-            "mdspdf validate in.pdf [--json]\n别名 check；校验 PDF 结构，不改写文件。"
+            "mdspdf validate in.pdf [--json]\nAlias: check. Validates PDF structure without modifying the file."
         }
         Some(ExplicitCommand::Operation(Operation::Baseline)) => {
-            "mdspdf baseline in.pdf -o baseline.json\nmdspdf baseline in.pdf baseline.json\n采集当前引擎的 PDF 提取基线。"
+            "mdspdf baseline in.pdf -o baseline.json\nmdspdf baseline in.pdf baseline.json\nGenerates a PDF extraction baseline report using the current engine."
         }
         Some(ExplicitCommand::Operation(Operation::Doctor)) => {
-            "mdspdf doctor [--json]\n检查内置 PDF 引擎与系统 Pandoc 状态。"
+            "mdspdf doctor [--json]\nChecks built-in PDF engines and system Pandoc availability."
         }
         Some(ExplicitCommand::Operation(Operation::Licenses)) => {
-            "mdspdf licenses [--summary] [--json]\n别名 license；列出项目与随发行件交付的第三方版权、许可及 NOTICE；--summary 输出精简摘要。"
+            "mdspdf licenses [--summary] [--json]\nAlias: license. Lists project and bundled third-party copyrights, licenses, and NOTICE texts; pass --summary for a compact overview."
         }
         Some(ExplicitCommand::Operation(Operation::ExtractText)) => {
-            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\n省略输出写 stdout；--json 必须指定输出文件；纯图/图表页按文档级判定省略或保留，--allow-partial 仅用于跳过真正不可读页。"
+            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\nWrites to stdout if output is omitted; --json requires an output file; visual-only pages follow document-level handling, and --allow-partial only skips unreadable OCR pages."
         }
         Some(ExplicitCommand::Operation(Operation::ExtractImages)) => {
-            "mdspdf extract-images in.pdf [--pages 1-3] -o images/\nmdspdf extract-images in.pdf --output-dir images/ [--pages 1-3]\nmdspdf extract-images in.pdf images/ [--pages 1-3]\n导出内嵌图片到新目录；不支持的图片通过 skipped_images 报告。"
+            "mdspdf extract-images in.pdf [--pages 1-3] -o images/\nmdspdf extract-images in.pdf --output-dir images/ [--pages 1-3]\nmdspdf extract-images in.pdf images/ [--pages 1-3]\nExports embedded images to a new directory; unsupported images are reported in skipped_images."
         }
         Some(ExplicitCommand::Operation(Operation::Optimize)) => {
-            "mdspdf optimize in.pdf -o out.pdf\nmdspdf optimize in.pdf out.pdf\n优化 PDF 结构；报告体积变化，未缩小仍提交。"
+            "mdspdf optimize in.pdf -o out.pdf\nmdspdf optimize in.pdf out.pdf\nOptimizes PDF structure; reports size change and commits even if size does not decrease."
         }
         Some(ExplicitCommand::Operation(Operation::Encrypt)) => {
-            "mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf\nmdspdf encrypt in.pdf locked.pdf --password-file user.txt\nAES-256；--user-password-file 与 --password-file 等价（不可同用）；至少提供一个密码文件；只给用户密码时兼作所有者密码；已加密输入请先 decrypt。"
+            "mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf\nmdspdf encrypt in.pdf locked.pdf --password-file user.txt\nAES-256; --user-password-file and --password-file are equivalent (mutually exclusive); at least one password file is required; user password is also used as owner password if owner is omitted; decrypt already-encrypted inputs first."
         }
         Some(ExplicitCommand::Operation(Operation::Decrypt)) => {
-            "mdspdf decrypt locked.pdf --password-file password.txt -o out.pdf\nmdspdf decrypt locked.pdf out.pdf --password-file password.txt\n接受打开密码或所有者密码；未加密输入仍写出副本并警告。"
+            "mdspdf decrypt locked.pdf --password-file password.txt -o out.pdf\nmdspdf decrypt locked.pdf out.pdf --password-file password.txt\nAccepts user or owner password; unencrypted inputs still write a copy with a warning."
         }
         _ => "",
     };
@@ -199,7 +199,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
         let _ = console::write_stdout_text(&format!("{usage}\n\n"));
     }
     let _ = console::write_stdout_text(&format!(
-        "{HELP}{}。安装后运行 pandoc --version，再重试原命令。\n{}\n",
+        "{HELP}{}. After installation, run `pandoc --version` and retry the command.\n{}\n",
         versions::PANDOC_PLATFORM_INSTALL,
         versions::PANDOC_INSTALL_URL
     ));
@@ -408,23 +408,23 @@ pub fn requested_json(raw: &[OsString]) -> bool {
 
 fn operation_example(operation: Operation) -> &'static str {
     match operation {
-        Operation::Info => "示例：mdspdf info in.pdf [--json]",
-        Operation::Validate => "示例：mdspdf validate in.pdf",
-        Operation::Convert => "示例：mdspdf convert in.pdf -o report.md",
-        Operation::Merge => "示例：mdspdf merge a.pdf b.pdf -o merged.pdf",
-        Operation::ExtractPages => "示例：mdspdf select in.pdf --pages 5,1-3,1 -o out.pdf",
-        Operation::Split => "示例：mdspdf split in.pdf -o parts/ 或 mdspdf split in.pdf --every 5 -o parts/",
-        Operation::Rotate => "示例：mdspdf rotate in.pdf --degrees 90 -o out.pdf",
-        Operation::Optimize => "示例：mdspdf optimize in.pdf -o out.pdf",
+        Operation::Info => "Example: mdspdf info in.pdf [--json]",
+        Operation::Validate => "Example: mdspdf validate in.pdf",
+        Operation::Convert => "Example: mdspdf convert in.pdf -o report.md",
+        Operation::Merge => "Example: mdspdf merge a.pdf b.pdf -o merged.pdf",
+        Operation::ExtractPages => "Example: mdspdf select in.pdf --pages 5,1-3,1 -o out.pdf",
+        Operation::Split => "Example: mdspdf split in.pdf -o parts/ or mdspdf split in.pdf --every 5 -o parts/",
+        Operation::Rotate => "Example: mdspdf rotate in.pdf --degrees 90 -o out.pdf",
+        Operation::Optimize => "Example: mdspdf optimize in.pdf -o out.pdf",
         Operation::Encrypt => {
-            "示例：mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf"
+            "Example: mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf"
         }
-        Operation::Decrypt => "示例：mdspdf decrypt locked.pdf --password-file user.txt -o out.pdf",
-        Operation::ExtractText => "示例：mdspdf extract-text in.pdf --pages 2-4 -o out.txt",
-        Operation::ExtractImages => "示例：mdspdf extract-images in.pdf -o images/",
-        Operation::Baseline => "示例：mdspdf baseline in.pdf -o baseline.json",
-        Operation::Doctor => "示例：mdspdf doctor --json",
-        Operation::Licenses => "示例：mdspdf licenses [--summary] [--json]",
+        Operation::Decrypt => "Example: mdspdf decrypt locked.pdf --password-file user.txt -o out.pdf",
+        Operation::ExtractText => "Example: mdspdf extract-text in.pdf --pages 2-4 -o out.txt",
+        Operation::ExtractImages => "Example: mdspdf extract-images in.pdf -o images/",
+        Operation::Baseline => "Example: mdspdf baseline in.pdf -o baseline.json",
+        Operation::Doctor => "Example: mdspdf doctor --json",
+        Operation::Licenses => "Example: mdspdf licenses [--summary] [--json]",
     }
 }
 
@@ -528,7 +528,7 @@ fn diagnose_targeted_parse_error(
     if explicit_cmd.is_none() && invalid == "--license" {
         let mut failure = Failure::from_code(
             ErrorCode::InvalidArguments,
-            "请使用子命令 mdspdf licenses（或 mdspdf licenses --summary 查看摘要，mdspdf licenses --json 获取 JSON）",
+            "use the `mdspdf licenses` subcommand (or `mdspdf licenses --summary` for a summary, `mdspdf licenses --json` for JSON)",
         );
         if let Some(retry) = replace_flag_occurrence(raw, "--license", "licenses")
             && let Some(suggestion) = verified_suggestion(retry)
@@ -540,7 +540,7 @@ fn diagnose_targeted_parse_error(
     if explicit_cmd == Some(ExplicitCommand::Operation(Operation::Split)) && invalid == "-n" {
         let mut failure = Failure::from_code(
             ErrorCode::InvalidArguments,
-            format!("split 不支持 -n，请改用 --every N。{}", operation_example(Operation::Split)),
+            format!("split does not support -n; use --every N instead. {}", operation_example(Operation::Split)),
         );
         if let Some(retry) = replace_flag_occurrence(raw, "-n", "--every")
             && let Some(suggestion) = verified_suggestion(retry)
@@ -556,7 +556,7 @@ fn diagnose_targeted_parse_error(
         let mut failure = Failure::from_code(
             ErrorCode::InvalidArguments,
             format!(
-                "{} 不支持 --pages-dir，请改用 --output-dir 或 -o。{}",
+                "{} does not support --pages-dir; use --output-dir or -o instead. {}",
                 op.as_str(),
                 operation_example(op)
             ),
@@ -576,7 +576,7 @@ fn diagnose_targeted_parse_error(
             let mut failure = Failure::from_code(
                 ErrorCode::InvalidArguments,
                 format!(
-                    "extract-text 默认仅输出纯文本，无需 --plain 参数。{}",
+                    "extract-text outputs plain text by default; --plain is not needed. {}",
                     operation_example(Operation::ExtractText)
                 ),
             );
@@ -604,7 +604,7 @@ fn diagnose_targeted_parse_error(
                     let mut failure = Failure::from_code(
                         ErrorCode::InvalidArguments,
                         format!(
-                            "extract-text 默认仅输出纯文本，无需 --format 参数。{}",
+                            "extract-text outputs plain text by default; --format is not needed. {}",
                             operation_example(Operation::ExtractText)
                         ),
                     );
@@ -631,7 +631,7 @@ fn diagnose_targeted_parse_error(
             let mut failure = Failure::from_code(
                 ErrorCode::InvalidArguments,
                 format!(
-                    "rotate 默认顺时针旋转，无需 --clockwise 参数。{}",
+                    "rotate rotates clockwise by default; --clockwise is not needed. {}",
                     operation_example(Operation::Rotate)
                 ),
             );
@@ -651,7 +651,7 @@ fn diagnose_targeted_parse_error(
                     let mut failure = Failure::from_code(
                         ErrorCode::InvalidArguments,
                         format!(
-                            "rotate 默认顺时针旋转，无需 --direction 参数。{}",
+                            "rotate rotates clockwise by default; --direction is not needed. {}",
                             operation_example(Operation::Rotate)
                         ),
                     );
@@ -663,7 +663,7 @@ fn diagnose_targeted_parse_error(
                 return Some(Failure::from_code(
                     ErrorCode::InvalidArguments,
                     format!(
-                        "rotate 仅支持顺时针旋转（--degrees 90|180|270），无需 --direction 参数；逆时针 90 度请用 --degrees 270。{}",
+                        "rotate only supports clockwise rotation (--degrees 90|180|270); --direction is not needed (use --degrees 270 for 90 degrees counterclockwise). {}",
                         operation_example(Operation::Rotate)
                     ),
                 ));
@@ -821,9 +821,9 @@ fn select_operation(
             return Err(failure);
         }
         let message = if all_pdf && args.output.is_none() {
-            "多个 PDF 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"
+            "multiple PDF inputs require -o output path; an existing trailing PDF is treated as an input, use -o explicitly"
         } else {
-            "非 PDF 合并的多输入组合不受支持，请逐个转换"
+            "multiple inputs are only supported for PDF merge; convert other files one by one"
         };
         return Err(Failure::from_code(ErrorCode::InvalidArguments, message));
     }
@@ -835,7 +835,7 @@ fn select_operation(
     }
     Err(Failure::from_code(
         ErrorCode::InvalidArguments,
-        "缺少输入或无法确定格式，请查看 mdspdf --help，必要时指定 -f 和 -t",
+        "missing input or unable to determine format; see `mdspdf --help` and specify -f/-t if needed",
     ))
 }
 
@@ -859,19 +859,19 @@ fn diagnose_unknown_subcommand(args: &Args, raw: &[OsString]) -> Option<Failure>
             return Some(
                 Failure::from_code(
                     ErrorCode::InvalidArguments,
-                    format!("未知子命令 \"{word}\"，请使用 {suggested}；全部命令见 mdspdf --help"),
+                    format!("unknown subcommand \"{word}\", use {suggested} instead; see `mdspdf --help` for all commands"),
                 )
                 .with_details(serde_json::json!({"suggestions": [suggestion]})),
             );
         }
         return Some(Failure::from_code(
             ErrorCode::InvalidArguments,
-            format!("未知子命令 \"{word}\"，请使用 {suggested}；用法见 mdspdf help {suggested}"),
+            format!("unknown subcommand \"{word}\", use {suggested} instead; see `mdspdf help {suggested}` for usage"),
         ));
     }
     Some(Failure::from_code(
         ErrorCode::InvalidArguments,
-        format!("未知子命令 \"{word}\"，请查看 mdspdf --help。可用命令：{AVAILABLE_COMMANDS}"),
+        format!("unknown subcommand \"{word}\"; see `mdspdf --help`. Available commands: {AVAILABLE_COMMANDS}"),
     ))
 }
 
@@ -958,16 +958,16 @@ fn op_fail(operation: Operation, message: &str) -> Failure {
 fn validate_inputs(args: &Args, operation: Operation) -> Result<(), Failure> {
     if operation.expects_no_inputs() {
         if !args.inputs.is_empty() {
-            return Err(op_fail(operation, "该命令不接受输入文件"));
+            return Err(op_fail(operation, "this command does not accept input files"));
         }
         return Ok(());
     }
     if operation == Operation::Merge {
         if args.inputs.len() < 2 {
-            return Err(op_fail(operation, "merge 至少需要两个输入"));
+            return Err(op_fail(operation, "merge requires at least two input files"));
         }
     } else if args.inputs.len() != 1 {
-        return Err(op_fail(operation, "该命令需要且只接受一个输入"));
+        return Err(op_fail(operation, "this command requires exactly one input file"));
     }
     Ok(())
 }
@@ -977,12 +977,12 @@ fn validate_password_flags(args: &Args, operation: Operation) -> Result<(), Fail
         && operation != Operation::Encrypt
         || args.password_file.is_some() && operation.expects_no_inputs()
     {
-        return Err(op_fail(operation, "密码参数不适用于所选命令"));
+        return Err(op_fail(operation, "password options are not applicable to this command"));
     }
     if args.password_file.is_some() && args.user_password_file.is_some() {
         return Err(op_fail(
             operation,
-            "--password-file 与 --user-password-file 不能同时使用",
+            "--password-file and --user-password-file cannot be used together",
         ));
     }
     if operation == Operation::Encrypt
@@ -991,7 +991,7 @@ fn validate_password_flags(args: &Args, operation: Operation) -> Result<(), Fail
     {
         return Err(op_fail(
             operation,
-            "encrypt 至少需要 --password-file/--user-password-file 或 --owner-password-file",
+            "encrypt requires at least --password-file/--user-password-file or --owner-password-file",
         ));
     }
     Ok(())
@@ -1002,16 +1002,16 @@ fn validate_flags(args: &Args, operation: Operation, from_extract: bool) -> Resu
     if args.output_dir_used && !matches!(operation, Operation::Split | Operation::ExtractImages) {
         return Err(op_fail(
             operation,
-            "--output-dir 仅用于目录输出命令（split、extract-images），单文件输出请改用 -o/--output",
+            "--output-dir is only for directory-output commands (split, extract-images); use -o/--output for single files",
         ));
     }
     if args.summary && operation != Operation::Licenses {
-        return Err(op_fail(operation, "--summary 仅用于 licenses"));
+        return Err(op_fail(operation, "--summary is only supported for licenses"));
     }
     if args.json && args.output.as_deref() == Some(Path::new("-")) {
         return Err(op_fail(
             operation,
-            "--json 与 -o - 冲突，请给产物指定文件路径",
+            "--json conflicts with `-o -`; specify an output file path",
         ));
     }
     if args.allow_partial
@@ -1021,28 +1021,28 @@ fn validate_flags(args: &Args, operation: Operation, from_extract: bool) -> Resu
     {
         return Err(op_fail(
             operation,
-            "--allow-partial 仅用于转换并须指定输出文件",
+            "--allow-partial is only supported for conversion/extract-text with an output file",
         ));
     }
     if args.per_page && operation != Operation::Split {
-        return Err(op_fail(operation, "参数不适用于所选命令"));
+        return Err(op_fail(operation, "option is not applicable to this command"));
     }
     if args.per_page && args.every.is_some_and(|n| n != 1) {
         return Err(op_fail(
             operation,
-            "--per-page/--single-page 与 --every 参数冲突；逐页拆分无需指定非 1 的 --every",
+            "--per-page/--single-page conflicts with --every; do not specify --every other than 1 when splitting per page",
         ));
     }
     if args.every.is_some() && operation != Operation::Split
         || args.degrees.is_some() && operation != Operation::Rotate
         || args.pages.is_some() && !operation.allows_pages()
     {
-        return Err(op_fail(operation, "参数不适用于所选命令"));
+        return Err(op_fail(operation, "option is not applicable to this command"));
     }
     if args.ignore_signatures && !operation.is_pdf_rewrite()
         || args.force && !operation.allows_force()
     {
-        return Err(op_fail(operation, "覆盖或签名参数不适用于所选命令"));
+        return Err(op_fail(operation, "overwrite or signature options are not applicable to this command"));
     }
     let extract_text_to_allowed = from_extract
         && operation == Operation::ExtractText
@@ -1058,7 +1058,7 @@ fn validate_flags(args: &Args, operation: Operation, from_extract: bool) -> Resu
         || args.no_images)
         && operation != Operation::Convert
     {
-        return Err(op_fail(operation, "格式、模板、图片和资源参数仅用于 convert"));
+        return Err(op_fail(operation, "format, template, image, and resource options are only supported for convert"));
     }
     Ok(())
 }
@@ -1070,29 +1070,29 @@ fn validate_convert(
 ) -> Result<(), Failure> {
     let op = Operation::Convert;
     let (Some(source), Some(target)) = (source, target) else {
-        return Err(op_fail(op, "convert 需要通过后缀或 -f/-t 指定源和目标格式"));
+        return Err(op_fail(op, "convert requires source and target formats via file extensions or -f/-t"));
     };
     if target == Format::Pdf || source == Format::Txt || source == target {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedFormat,
-            format!("首版不支持 {} → {}", source.name(), target.name()),
+            format!("unsupported conversion: {} -> {}", source.name(), target.name()),
         )
         .with_details(serde_json::json!({"operation": op.as_str()})));
     }
     if args.password_file.is_some() && source != Format::Pdf {
-        return Err(op_fail(op, "--password-file 仅用于 PDF 输入"));
+        return Err(op_fail(op, "--password-file is only supported for PDF inputs"));
     }
     if args.pages.is_some() && source != Format::Pdf {
-        return Err(op_fail(op, "--pages 仅支持 PDF 输入"));
+        return Err(op_fail(op, "--pages is only supported for PDF inputs"));
     }
     if args.allow_partial && source != Format::Pdf {
-        return Err(op_fail(op, "--allow-partial 仅支持 PDF 输入"));
+        return Err(op_fail(op, "--allow-partial is only supported for PDF inputs"));
     }
     if args.no_images && source != Format::Pdf {
-        return Err(op_fail(op, "--no-images 仅支持 PDF 输入"));
+        return Err(op_fail(op, "--no-images is only supported for PDF inputs"));
     }
     if args.json && args.output.is_none() {
-        return Err(op_fail(op, "--json 独占 stdout，转换须指定 -o 文件路径"));
+        return Err(op_fail(op, "--json exclusively owns stdout; specify an output file path with -o"));
     }
     if args.output.is_none()
         && !matches!(
@@ -1100,7 +1100,7 @@ fn validate_convert(
             Format::Gfm | Format::Markdown | Format::Txt | Format::Html
         )
     {
-        return Err(op_fail(op, "二进制转换须指定 -o FILE 或 -o -"));
+        return Err(op_fail(op, "binary conversion requires -o FILE or -o -"));
     }
     Ok(())
 }
@@ -1112,48 +1112,48 @@ fn validate_output_rules(
 ) -> Result<(), Failure> {
     if operation == Operation::ExtractText {
         if args.json && args.output.is_none() {
-            return Err(op_fail(operation, "--json 独占 stdout，请指定 -o 文件路径"));
+            return Err(op_fail(operation, "--json exclusively owns stdout; specify an output file path with -o"));
         }
         if target.is_some_and(|f| f != Format::Txt) {
             return Err(op_fail(
                 operation,
-                "extract-text 输出须为 .txt 或无后缀文件",
+                "extract-text output must be a .txt or extensionless file",
             ));
         }
     }
     if operation.requires_output() && args.output.is_none() {
         let message = if operation == Operation::Merge {
-            "merge 缺少 -o 输出路径；已有的末尾 PDF 仍视为输入，请用 -o 明确输出"
+            "merge requires -o output path; an existing trailing PDF is treated as an input, use -o explicitly"
         } else {
-            "缺少 -o 输出路径"
+            "missing -o output path"
         };
         return Err(op_fail(operation, message));
     }
     if operation.is_pdf_file_output() && target.is_some_and(|f| f != Format::Pdf) {
         return Err(op_fail(
             operation,
-            "PDF 改写命令的输出后缀须为 .pdf，或使用无已知后缀的文件名",
+            "PDF rewrite commands require a .pdf output extension or an unknown/extensionless file name",
         ));
     }
     if operation.rejects_output() && args.output.is_some() {
-        return Err(op_fail(operation, "该命令不接受 -o"));
+        return Err(op_fail(operation, "this command does not accept -o"));
     }
     if matches!(operation, Operation::Split | Operation::ExtractImages)
         && (args.every == Some(0) || args.output.as_deref() == Some(Path::new("-")))
     {
         return Err(op_fail(
             operation,
-            "split --every 须为正整数，输出须为新目录",
+            "split --every must be a positive integer and output must be a new directory",
         ));
     }
     if operation == Operation::Rotate && !matches!(args.degrees, Some(90 | 180 | 270)) {
         return Err(op_fail(
             operation,
-            "rotate 须指定 --degrees/--angle 90、180 或 270",
+            "rotate requires --degrees/--angle 90, 180, or 270",
         ));
     }
     if operation == Operation::ExtractPages && args.pages.is_none() {
-        return Err(op_fail(operation, "extract-pages 须指定 --pages"));
+        return Err(op_fail(operation, "extract-pages requires --pages"));
     }
     Ok(())
 }
@@ -1391,13 +1391,13 @@ mod tests {
         );
 
         let removed = selected(&["skill"]).unwrap_err();
-        assert!(removed.message.contains("未知子命令 \"skill\""));
+        assert!(removed.message.contains("unknown subcommand \"skill\""));
 
         let escaped = selected(&["--", "inspect", "a.pdf"]).unwrap_err();
-        assert!(escaped.message.contains("多输入组合不受支持"));
+        assert!(escaped.message.contains("multiple inputs are only supported"));
 
         let mixed = selected(&["a.pdf", "b.md", "-o", "c.pdf"]).unwrap_err();
-        assert!(mixed.message.contains("多输入组合不受支持"));
+        assert!(mixed.message.contains("multiple inputs are only supported"));
     }
 
     #[test]
@@ -1459,7 +1459,7 @@ mod tests {
         let extract_plain =
             selected(&["extract", "--pages", "2-4", "--plain", "source.pdf", "out.txt"]).unwrap_err();
         assert_eq!(extract_plain.exit, 2);
-        assert!(extract_plain.message.contains("纯文本"));
+        assert!(extract_plain.message.contains("plain text"));
         assert_eq!(
             extract_plain.details["suggestions"],
             serde_json::json!([[
@@ -1484,7 +1484,7 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(extract_format_text.exit, 2);
-        assert!(extract_format_text.message.contains("纯文本"));
+        assert!(extract_format_text.message.contains("plain text"));
         assert!(!extract_format_text.message.contains("--from"));
         assert_eq!(
             extract_format_text.details["suggestions"],
@@ -1520,7 +1520,7 @@ mod tests {
         let conflict = selected(&["split", "a.pdf", "--per-page", "--every", "5", "-o", "parts"])
             .unwrap_err();
         assert_eq!(conflict.exit, 2);
-        assert!(conflict.message.contains("冲突"));
+        assert!(conflict.message.contains("conflicts"));
 
         // 单文件命令拒绝 --output-dir
         let bad_dir = selected(&["rotate", "a.pdf", "--degrees", "90", "--output-dir", "out.pdf"])
@@ -1573,7 +1573,7 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(et_format.exit, 2);
-        assert!(et_format.message.contains("纯文本"));
+        assert!(et_format.message.contains("plain text"));
         assert!(!et_format.message.contains("--from"));
         assert_eq!(
             et_format.details["suggestions"],
@@ -1604,7 +1604,7 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(rot_dir.exit, 2);
-        assert!(rot_dir.message.contains("顺时针"));
+        assert!(rot_dir.message.contains("clockwise"));
         assert_eq!(
             rot_dir.details["suggestions"],
             serde_json::json!([[
@@ -1632,7 +1632,7 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(rot_cw.exit, 2);
-        assert!(rot_cw.message.contains("顺时针"));
+        assert!(rot_cw.message.contains("clockwise"));
         assert_eq!(
             rot_cw.details["suggestions"],
             serde_json::json!([[

@@ -12,7 +12,7 @@ impl Rotation {
         } else {
             Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
-                "旋转角度只接受 90、180、270",
+                "rotation angle must be 90, 180, or 270",
             ))
         }
     }

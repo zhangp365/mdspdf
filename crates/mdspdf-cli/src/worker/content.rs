@@ -37,7 +37,7 @@ pub(super) fn run_info(
     report["metadata"] = json!(info.metadata);
     report["signatures"] = json!(info.signatures);
     let selected = (1..=info.pages)
-        .map(|page| PageNumber::try_from(page).expect("一基页码"))
+        .map(|page| PageNumber::try_from(page).expect("1-based page number"))
         .collect::<Vec<_>>();
     match task.extract(extractor, &selected) {
         Ok(pages) => {
@@ -74,7 +74,7 @@ fn emit_page_quality_warnings(
         warnings.push(json!({
             "code": "encoding_issues",
             "pages": encoding_pages,
-            "message": "页面存在无法映射的字形，已保留可读正文；装饰性点引导线可能被省略，请核对原页"
+            "message": "page contains unmapped glyphs; readable text was kept, decorative dot leaders may be omitted, please verify against the original page"
         }));
     }
     let ocr_layer_pages: Vec<u32> = pages
@@ -86,7 +86,7 @@ fn emit_page_quality_warnings(
         warnings.push(json!({
             "code": "ocr_text_layer",
             "pages": ocr_layer_pages,
-            "message": "页面文本来自内嵌隐形 OCR 层，质量取决于原文档 OCR 精度"
+            "message": "page text comes from an embedded invisible OCR layer; quality depends on the original document's OCR accuracy"
         }));
     }
     let outlined_pages: Vec<u32> = pages
@@ -98,7 +98,7 @@ fn emit_page_quality_warnings(
         warnings.push(json!({
             "code": "vector_outlined_text",
             "pages": outlined_pages,
-            "message": "页面含大量矢量转曲字形路径且缺少可提取文字层，建议 OCR 处理"
+            "message": "page contains extensive vector-outlined glyph paths without an extractable text layer; OCR is recommended"
         }));
     }
     let filtered_empty_pages: Vec<u32> = pages
@@ -110,7 +110,7 @@ fn emit_page_quality_warnings(
         warnings.push(json!({
             "code": "filtered_empty_output",
             "pages": filtered_empty_pages,
-            "message": "页面原始文本层含可见字符，但过滤排版后输出为空，请核对原页或改用 OCR"
+            "message": "raw text layer contains visible characters, but output is empty after layout filtering; verify the original page or use OCR"
         }));
     }
     emit_visual_only_warning(pages, warnings, visual_notice);
@@ -140,20 +140,20 @@ fn emit_visual_only_warning(
                 warnings,
                 "visual_only_pages",
                 embedded,
-                "页面以图片或图表为主，已按图片导出并内联引用",
+                "page is primarily images or charts and was exported and linked inline as an image",
             );
             push_visual_warning(
                 warnings,
                 "visual_only_pages_not_exported",
                 missing,
-                "这些视觉页没有成功内联图片，请核对原页",
+                "these visual-only pages failed to embed images inline; please verify against the original pages",
             );
         }
         VisualPageNotice::Omitted => push_visual_warning(
             warnings,
             "visual_only_pages_omitted",
             visual_only_page_numbers(pages),
-            "纯文本或标准输出模式省略了这些页的图片，保留可提取的正文；如需保留图片请转换为文件型 Markdown、DOCX 或 HTML",
+            "images on these visual-only pages were omitted in plain-text or stdout mode while keeping extractable text; convert to file-based Markdown, DOCX, or HTML to keep images",
         ),
     }
 }
@@ -223,7 +223,7 @@ pub(super) fn run_convert(
         markdown.push_str(&page_body);
     }
     markdown.push('\n');
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     fs::write(output, markdown)?;
     Ok(())
 }
@@ -270,7 +270,7 @@ fn record_image_summary(
 }
 
 pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<()> {
-    let output = task.output.as_deref().context("缺少输出路径")?;
+    let output = task.output.as_deref().context("missing output path")?;
     let report = if let Some(bytes) = &task.decrypted {
         extractor.baseline_memory(bytes.as_ref())?
     } else {
@@ -364,9 +364,9 @@ fn finalize_readable_pages(
         .any(|page| !page.needs_ocr && !page.is_visual_only && !page.markdown.trim().is_empty());
     if !skipped.is_empty() && (!task.spec.allow_partial() || !has_readable_content) {
         let message = if has_readable_content {
-            "部分页面需要 OCR，未提交产物；可选择可读页或指定 --allow-partial 和输出文件"
+            "some pages require OCR and no output was committed; select readable pages or pass --allow-partial with an output file"
         } else {
-            "所选页面没有可交付的文本，需要 OCR，未提交产物"
+            "selected pages contain no deliverable text and require OCR; no output was committed"
         };
         return Err(Failure::from_code(ErrorCode::NeedsOcr, message)
             .with_details(json!({
@@ -394,7 +394,7 @@ fn finalize_readable_pages(
         warnings,
         "ocr_pages_embedded",
         ocr_as_image,
-        "这些页面已按图像在原页序保留，如需提取其中的文字可对原页进行 OCR",
+        "these pages were preserved in page order as full-page images; run OCR on the original pages to extract text",
     );
     emit_page_quality_warnings(&extracted, warnings, visual_notice);
     Ok(extracted.into_iter().filter(can_deliver).collect())

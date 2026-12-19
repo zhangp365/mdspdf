@@ -42,15 +42,15 @@ impl Budget {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessError {
-    #[error("任务已取消，已终止子进程组")]
+    #[error("task cancelled; child process group terminated")]
     Interrupted,
-    #[error("任务超时，已终止子进程组")]
+    #[error("task timed out; child process group terminated")]
     Timeout,
-    #[error("子进程日志超过大小上限，已终止子进程组")]
+    #[error("child process log exceeded size limit; child process group terminated")]
     OutputLimit,
-    #[error("子进程启动或通信失败：{0}")]
+    #[error("failed to spawn or communicate with child process: {0}")]
     Io(#[from] io::Error),
-    #[error("引擎退出码 {code}：{log}")]
+    #[error("engine exited with code {code}: {log}")]
     Exit { code: i32, log: String },
 }
 

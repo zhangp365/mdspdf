@@ -70,7 +70,7 @@ impl PdfConversion<'_> {
         } = *self;
         let to = route
             .target
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少目标格式"))?
+            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing target format"))?
             .name();
         let reference = if route.target == Some(Format::Docx) {
             let (path, label) = docx::reference(args, extracted, task_dir)?;
@@ -106,7 +106,7 @@ impl PdfConversion<'_> {
                 deadline,
             )
             .map_err(process_error)?;
-        verify_artifact(output, route.target.expect("已校验目标格式"))?;
+        verify_artifact(output, route.target.expect("target format already validated"))?;
         if route.target == Some(Format::Docx) {
             verify_media(output, report["images"]["embedded"].as_u64().unwrap_or(0))?;
         }

@@ -10,7 +10,7 @@ impl TryFrom<u32> for PageNumber {
     type Error = &'static str;
     fn try_from(value: u32) -> Result<Self, Self::Error> {
         if value == 0 {
-            Err("页码必须从 1 开始")
+            Err("page numbers must start at 1")
         } else {
             Ok(Self(value))
         }
@@ -45,7 +45,7 @@ impl PageSelection {
             Failure::new(
                 2,
                 "invalid_arguments",
-                format!("无效的 --pages；实际页数：{count}"),
+                format!("invalid --pages specification; actual page count: {count}"),
             )
             .with_details(serde_json::json!({"page_count": count}))
         };
@@ -88,7 +88,7 @@ impl PageSelection {
             if pages.len() as u64 + u64::from(end.saturating_sub(start)) / step as u64 + 1
                 > 1_000_000
             {
-                return Err(Failure::new(6, "resource_limit", "选页展开超过 100 万页"));
+                return Err(Failure::new(6, "resource_limit", "expanded page selection exceeds 1,000,000 pages"));
             }
             pages.extend((start..=end).step_by(step).map(PageNumber));
         }

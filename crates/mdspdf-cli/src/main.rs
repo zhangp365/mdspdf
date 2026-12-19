@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         mdspdf_core::register_guard_exe(exe);
     }
     if let Err(error) = mdspdf_core::cancel::install() {
-        let _ = console::write_stderr_text(&format!("无法注册取消处理：{error}\n"));
+        let _ = console::write_stderr_text(&format!("failed to install cancellation handler: {error}\n"));
         return ExitCode::from(1);
     }
     #[cfg(feature = "test-hooks")]
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             error.exit
         }
         Err(_) => {
-            let error = Failure::from_code(ErrorCode::InternalError, "已捕获 Rust panic");
+            let error = Failure::from_code(ErrorCode::InternalError, "caught Rust panic");
             if json {
                 let _ = write_json(&error.report(operation.as_deref()));
             }
@@ -105,12 +105,12 @@ fn run_worker(raw: &[OsString]) -> ExitCode {
             .and_then(|s| s.to_str())
             .and_then(|s| s.parse::<u32>().ok())
         else {
-            let _ = console::write_stderr_text("invalid_arguments: 无效的父进程 PID\n");
+            let _ = console::write_stderr_text("invalid_arguments: invalid parent process PID\n");
             return ExitCode::from(2);
         };
         #[cfg(target_os = "macos")]
         if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
-            let _ = console::write_stderr_text(&format!("无法监听父进程退出：{error}\n"));
+            let _ = console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
             return ExitCode::from(1);
         }
         #[cfg(not(target_os = "macos"))]
@@ -118,7 +118,7 @@ fn run_worker(raw: &[OsString]) -> ExitCode {
         index += 2;
     }
     let Some(request) = raw.get(index) else {
-        let _ = console::write_stderr_text("invalid_arguments: 缺少工作请求路径\n");
+        let _ = console::write_stderr_text("invalid_arguments: missing worker request path\n");
         return ExitCode::from(2);
     };
     let response = raw.get(index + 1);
@@ -148,15 +148,15 @@ fn run_guard(raw: &[OsString]) -> ExitCode {
         .and_then(|s| s.to_str())
         .and_then(|s| s.parse::<u32>().ok())
     else {
-        let _ = console::write_stderr_text("invalid_arguments: 守护模式缺少有效 --parent\n");
+        let _ = console::write_stderr_text("invalid_arguments: guard mode requires a valid --parent\n");
         return ExitCode::from(2);
     };
     if raw.get(4).is_none_or(|s| s != "--") || raw.len() < 6 {
-        let _ = console::write_stderr_text("invalid_arguments: 守护模式缺少目标命令\n");
+        let _ = console::write_stderr_text("invalid_arguments: guard mode requires a target command\n");
         return ExitCode::from(2);
     }
     if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
-        let _ = console::write_stderr_text(&format!("无法监听父进程退出：{error}\n"));
+        let _ = console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
         return ExitCode::from(1);
     }
     match std::process::Command::new(&raw[5]).args(&raw[6..]).status() {
@@ -168,7 +168,7 @@ fn run_guard(raw: &[OsString]) -> ExitCode {
             ExitCode::from(code.clamp(0, 255) as u8)
         }
         Err(error) => {
-            let _ = console::write_stderr_text(&format!("启动受监管子进程失败：{error}\n"));
+            let _ = console::write_stderr_text(&format!("failed to launch guarded child process: {error}\n"));
             ExitCode::from(127)
         }
     }
@@ -190,7 +190,7 @@ fn dispatch(
     }
     if is_advanced {
         let (index, cmd) =
-            explicit.ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少高级命令"))?;
+            explicit.ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing advanced command"))?;
         return advanced::execute(raw, index, cmd, json);
     }
     let mut normalized = raw.to_vec();
@@ -206,7 +206,7 @@ fn dispatch(
     }
     if args.version {
         let text = format!(
-            "mdspdf {} ({}, {})\nqpdf {}\nPDFium {}\nopendataloader-rs {}\nPandoc >= {}（按需使用系统版本）\n",
+            "mdspdf {} ({}, {})\nqpdf {}\nPDFium {}\nopendataloader-rs {}\nPandoc >= {} (uses system binary on demand)\n",
             env!("CARGO_PKG_VERSION"),
             env!("MDSPDF_TARGET_TRIPLE"),
             env!("MDSPDF_GIT_COMMIT"),
@@ -263,7 +263,7 @@ fn run_help(raw: &[OsString], help_index: usize) -> Result<u8, Failure> {
     if !args.inputs.is_empty() || topic.is_some_and(|(_, cmd)| cmd == ExplicitCommand::Help) {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "未知帮助主题，请使用 mdspdf help 或 mdspdf help COMMAND",
+            "unknown help topic; use `mdspdf help` or `mdspdf help COMMAND`",
         ));
     }
     match topic.map(|(_, cmd)| cmd) {
@@ -288,12 +288,12 @@ fn render_result(
     }
     if operation == Operation::Info {
         let text = format!(
-            "{} 页；PDF {}；加密：{}\n标题：{}\n作者：{}\n需 OCR 页面：{}；纯图/图表页：{}；签名：{}\n",
+            "{} pages; PDF {}; encrypted: {}\nTitle: {}\nAuthor: {}\nPages needing OCR: {}; visual-only pages: {}; signatures: {}\n",
             report["pages"],
             report["pdf_version"].as_str().unwrap_or("?"),
             report["encrypted"],
-            report["metadata"]["Title"].as_str().unwrap_or("未设置"),
-            report["metadata"]["Author"].as_str().unwrap_or("未设置"),
+            report["metadata"]["Title"].as_str().unwrap_or("(not set)"),
+            report["metadata"]["Author"].as_str().unwrap_or("(not set)"),
             report["pages_needing_ocr"],
             report["visual_only_pages"],
             report["signatures"]
@@ -304,10 +304,10 @@ fn render_result(
             .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
         let _ = console::write_stdout_text(&format!("{pretty}\n"));
     } else if report["outputs"].as_array().is_some_and(|s| !s.is_empty()) {
-        let _ = console::write_stderr_text(&format!("已生成 {}\n", report["outputs"]));
+        let _ = console::write_stderr_text(&format!("Generated {}\n", report["outputs"]));
     }
     for warning in report["warnings"].as_array().into_iter().flatten() {
-        let _ = console::write_stderr_text(&format!("警告：{warning}\n"));
+        let _ = console::write_stderr_text(&format!("Warning: {warning}\n"));
     }
     Ok(code)
 }

@@ -31,7 +31,7 @@ pub(super) fn prepare_staged_output(
     if to_stdout && binary && io::stdout().is_terminal() {
         return Err(Failure::from_code(
             ErrorCode::BinaryStdoutRequiresRedirect,
-            "二进制输出须通过管道或文件重定向，或使用 -o FILE",
+            "binary stdout must be piped or redirected to a file, or use -o FILE",
         ));
     }
     let file =
@@ -47,7 +47,7 @@ pub(super) fn prepare_staged_output(
         let path = args
             .output
             .as_deref()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "缺少输出目录"))?;
+            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing output directory"))?;
         Some(DirectoryOutput::prepare(path).map_err(map_prepare_error)?)
     } else {
         None
@@ -145,12 +145,12 @@ pub(super) fn commit_output(
             .get("parts")
             .or_else(|| report.get("images"))
             .and_then(Value::as_array)
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少拆分产物清单"))?;
+            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing directory output manifest"))?;
         let mut outputs = Vec::with_capacity(parts.len());
         for part in parts {
             let name = part["file"]
                 .as_str()
-                .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "拆分产物名无效"))?;
+                .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "invalid directory output file name"))?;
             outputs.push(path.join(name));
         }
         report["outputs"] = json!(outputs);
@@ -164,7 +164,7 @@ pub(super) fn commit_output(
         if size > mdspdf_core::MAX_OUTPUT_BYTES {
             return Err(Failure::from_code(
                 ErrorCode::ResourceLimit,
-                "stdout 产物大小超过上限",
+                "stdout output exceeds size limit",
             ));
         }
         io::copy(&mut file, &mut io::stdout().lock())
@@ -222,7 +222,7 @@ fn commit_sidecar_assets(
     }
     let parent = output_file
         .parent()
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "缺少输出父目录"))?;
+        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing output parent directory"))?;
     let target = parent.join(assets_name);
     let existed = target.try_exists().unwrap_or(false);
     let staged_dir =

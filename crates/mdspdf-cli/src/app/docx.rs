@@ -75,7 +75,7 @@ pub(super) fn verify_media(path: &Path, expected: u64) -> Result<(), Failure> {
     if count != expected {
         return Err(Failure::from_code(
             ErrorCode::EngineFailed,
-            format!("DOCX 图片数量不符：预期 {expected}，实际 {count}"),
+            format!("DOCX media count mismatch: expected {expected}, found {count}"),
         ));
     }
     Ok(())
@@ -91,7 +91,7 @@ pub(super) fn verify_docx(path: &Path) -> Result<(), Failure> {
         ] {
             anyhow::ensure!(
                 archive.by_name(entry)?.size() > 0,
-                "DOCX 缺少必要条目：{entry}"
+                "DOCX is missing required entry: {entry}"
             );
         }
         Ok(())

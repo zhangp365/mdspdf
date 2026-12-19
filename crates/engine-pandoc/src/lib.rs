@@ -113,7 +113,7 @@ impl Pandoc {
                     code: "dependency_incompatible",
                     found_version: None,
                     message: format!(
-                        "pandoc --version 未正常完成，请安装兼容版本后重试。{}",
+                        "pandoc --version did not exit cleanly; install a compatible version and retry. {}",
                         versions::PANDOC_INSTALL_URL
                     ),
                 }),
@@ -137,7 +137,7 @@ fn parse_version(output: &str) -> Result<String> {
             code: "dependency_incompatible",
             found_version: None,
             message: format!(
-                "无法确认 Pandoc 版本，请升级后运行 pandoc --version。{}",
+                "unable to determine Pandoc version; upgrade and run pandoc --version. {}",
                 versions::PANDOC_INSTALL_URL
             ),
         })?
@@ -147,7 +147,7 @@ fn parse_version(output: &str) -> Result<String> {
         code: "dependency_incompatible",
         found_version: Some(version.clone()),
         message: format!(
-            "Pandoc {version} 不满足已验证下限 {MINIMUM_VERSION}；请升级后重试。{}",
+            "Pandoc {version} is below the minimum supported version {MINIMUM_VERSION}; upgrade and retry. {}",
             versions::PANDOC_INSTALL_URL
         ),
     };

@@ -29,15 +29,15 @@ pub fn process_error(error: anyhow::Error) -> Failure {
     for cause in error.chain() {
         match cause.downcast_ref::<ProcessError>() {
             Some(ProcessError::Interrupted) => {
-                return Failure::from_code(ErrorCode::Interrupted, "任务已取消，未提交产物");
+                return Failure::from_code(ErrorCode::Interrupted, "task cancelled; no output was committed");
             }
             Some(ProcessError::Timeout) => {
-                return Failure::from_code(ErrorCode::ResourceLimit, "任务超时，已终止子进程组");
+                return Failure::from_code(ErrorCode::ResourceLimit, "task timed out; child process group terminated");
             }
             Some(ProcessError::OutputLimit) => {
                 return Failure::from_code(
                     ErrorCode::ResourceLimit,
-                    "子进程日志超过大小上限，已终止子进程组",
+                    "child process log exceeded size limit; child process group terminated",
                 );
             }
             _ => {}
@@ -50,13 +50,13 @@ pub fn input(path: &Path) -> Result<PathBuf, Failure> {
     let path = fs::canonicalize(path).map_err(|e| {
         Failure::from_code(
             ErrorCode::PathUnreachable,
-            format!("无法访问 {}：{e}", path.display()),
+            format!("cannot access {}: {e}", path.display()),
         )
     })?;
     if !path.is_file() {
         return Err(Failure::from_code(
             ErrorCode::PathUnreachable,
-            format!("输入须为文件：{}", path.display()),
+            format!("input must be a file: {}", path.display()),
         ));
     }
     File::open(&path).map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?;
@@ -163,7 +163,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     let mut report = if route.operation == Operation::Convert && route.source != Some(Format::Pdf) {
         let converter = pandoc
             .as_ref()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "缺少 Pandoc 实例"))?;
+            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing Pandoc instance"))?;
         run_document_convert(
             args,
             route,
@@ -193,7 +193,7 @@ fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
     if args.docx_template.is_some() && route.source != Some(Format::Pdf) {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "--docx-template 仅用于 PDF → DOCX",
+            "--docx-template is only supported for PDF to DOCX conversion",
         ));
     }
     if (args.reference_doc.is_some() || args.docx_template.is_some())
@@ -201,7 +201,7 @@ fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
     {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "--reference-doc 仅适用于 DOCX 输出",
+            "--reference-doc is only applicable to DOCX output",
         ));
     }
     Ok(())
@@ -332,13 +332,13 @@ fn task_spec(
                 .as_ref()
                 .or(user.as_ref())
                 .cloned()
-                .expect("已校验密码参数");
+                .expect("password arguments already validated");
             TaskSpec::Encrypt { user, owner }
         }
         _ => {
             return Err(Failure::from_code(
                 ErrorCode::UnsupportedOption,
-                "此命令不使用 PDF 工作进程",
+                "this command does not use the PDF worker process",
             ));
         }
     })

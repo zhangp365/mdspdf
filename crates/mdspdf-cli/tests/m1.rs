@@ -234,15 +234,15 @@ fn assert_blind_command_cases(cases: &[(&str, &[&str])]) {
             "info" => {
                 let text = String::from_utf8(result.stdout).unwrap();
                 for field in [
-                    "12 页",
+                    "12 pages",
                     "PDF 1.7",
                     "M1 blind sample",
                     "mdspdf acceptance",
-                    "加密：false",
-                    "需 OCR 页面：[]",
-                    "签名：[]",
+                    "encrypted: false",
+                    "Pages needing OCR: []",
+                    "signatures: []",
                 ] {
-                    assert!(text.contains(field), "缺少 {field}: {text}");
+                    assert!(text.contains(field), "missing {field}: {text}");
                 }
             }
             "convert" => {
@@ -440,7 +440,7 @@ fn assert_page_sequence(path: &Path, pages: &[u32]) {
 #[test]
 fn help_routes_and_input_output_boundaries() {
     for (args, expected) in [
-        (vec!["help"], "示例："),
+        (vec!["help"], "Examples:"),
         (
             vec!["help", "merge"],
             "mdspdf merge first.pdf second.pdf -o merged.pdf",
@@ -449,7 +449,7 @@ fn help_routes_and_input_output_boundaries() {
             vec!["merge", "--help"],
             "mdspdf merge first.pdf second.pdf -o merged.pdf",
         ),
-        (vec!["help", "select"], "保留指定页序与重复页"),
+        (vec!["help", "select"], "Preserves requested page order and duplicate pages"),
         (vec!["help", "qpdf"], "--show-npages"),
         (vec!["help", "pandoc"], "--defaults"),
     ] {

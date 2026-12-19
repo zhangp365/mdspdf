@@ -9,8 +9,8 @@ pub(super) fn run_document_convert(
     pandoc: &dyn DocumentConverter,
     budget: Budget,
 ) -> Result<Value, Failure> {
-    let source = route.source.expect("已校验源格式");
-    let target = route.target.expect("已校验目标格式");
+    let source = route.source.expect("source format already validated");
+    let target = route.target.expect("target format already validated");
     let temporary = mdspdf_core::create_task_dir().map_err(|e| process_error(e.into()))?;
     let mut count = 0;
     let stripped = temporary.path().join("source.json");
@@ -110,14 +110,14 @@ pub(super) fn verify_artifact(path: &Path, target: Format) -> Result<(), Failure
     if metadata.len() > mdspdf_core::MAX_OUTPUT_BYTES {
         return Err(Failure::from_code(
             ErrorCode::ResourceLimit,
-            "产物大小超过上限",
+            "output size exceeds limit",
         ));
     }
     let text = fs::read_to_string(path).map_err(|e| process_error(e.into()))?;
     if target == Format::Html && !text.to_ascii_lowercase().contains("<html") {
         return Err(Failure::from_code(
             ErrorCode::EngineFailed,
-            "HTML 缺少完整文档结构",
+            "HTML output is missing a complete document structure",
         ));
     }
     Ok(())

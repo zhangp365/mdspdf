@@ -38,7 +38,7 @@ pub(super) fn extract(
     let raws: Vec<RawImage> = serde_json::from_value(manifest["images"].clone())?;
     let mut skipped = manifest["skipped_images"]
         .as_array()
-        .context("无效图片清单")?
+        .context("invalid image manifest")?
         .clone();
     let mut images = Vec::with_capacity(raws.len());
     let mut bytes = 0u64;
@@ -51,7 +51,7 @@ pub(super) fn extract(
                 {
                     return Err(Failure::from_code(
                         ErrorCode::ResourceLimit,
-                        "图片产物超过目录配额",
+                        "extracted images exceed directory quota",
                     )
                     .into());
                 }
@@ -86,7 +86,7 @@ fn write_image(image: &RawImage, raw: &Path, output: &Path) -> Result<String> {
     // 清单只接受单个文件名，所有文件都由内部引擎生成。
     anyhow::ensure!(
         Path::new(&image.file).components().count() == 1,
-        "无效图片文件名"
+        "invalid image file name"
     );
     if image.format == "jpg" {
         fs::copy(raw.join(&image.file), output.join(&image.file))?;

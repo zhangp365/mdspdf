@@ -50,7 +50,7 @@ fn write_console_handle(std_handle: u32, text: &str) -> io::Result<bool> {
         if written == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::WriteZero,
-                "WriteConsoleW 写入零字符",
+                "WriteConsoleW wrote zero characters",
             ));
         }
         offset += written as usize;

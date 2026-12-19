@@ -182,7 +182,7 @@ impl Job {
 pub fn execute(path: &Path) -> Result<()> {
     let request: Request = serde_json::from_slice(&fs::read(path)?)?;
     match request {
-        Request::Task(_) => anyhow::bail!("Task 需要结构化响应路径"),
+        Request::Task(_) => anyhow::bail!("Task requires a structured response path"),
         Request::Check(config) => {
             let code = QpdfEngine.check(&config)?;
             std::process::exit(code);
@@ -269,18 +269,18 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
                 task,
                 &QpdfEngine,
                 &PdfiumEngine,
-                request.parent().context("缺少任务目录")?,
+                request.parent().context("missing task directory")?,
             ),
             #[cfg(feature = "test-hooks")]
             Request::Panic => panic!("injected worker panic"),
-            _ => anyhow::bail!("无效工作请求"),
+            _ => anyhow::bail!("invalid worker request"),
         }
     });
     let outcome = match outcome {
         Ok(result) => result.map_err(error),
         Err(_) => Err(Failure::from_code(
             ErrorCode::InternalError,
-            "工作进程 Rust panic",
+            "worker process Rust panic",
         )),
     };
     fs::write(response, serde_json::to_vec(&outcome)?)?;
@@ -363,7 +363,7 @@ fn inspect_inputs(
             {
                 Failure::from_code(
                     ErrorCode::InvalidArguments,
-                    "输入已加密，请先 decrypt 再 encrypt",
+                    "input PDF is already encrypted; run decrypt before encrypt",
                 )
             } else {
                 error(e).with_details(json!({"input": task.originals[i]}))
@@ -409,7 +409,7 @@ fn enforce_signature_policy(
     if !task.ignore_signatures {
         return Err(Failure::from_code(
             ErrorCode::SignedPdf,
-            "输入含签名，改写可能使其失效；请告知用户影响，由用户决定是否传入 --ignore-signatures",
+            "input PDF contains digital signatures that may be invalidated by rewriting; inform the user and pass --ignore-signatures if approved",
         )
         .with_details(json!({"affected_inputs": affected}))
         .into());
@@ -448,14 +448,14 @@ fn dispatch(
                 task,
                 pdf,
                 &pages,
-                task.output.as_deref().context("缺少图片目录")?,
+                task.output.as_deref().context("missing image output directory")?,
                 warnings,
             )?;
             report["images"] = manifest["images"].clone();
             report["skipped_images"] = manifest["skipped_images"].clone();
         }
         Operation::Baseline => run_baseline(task, extractor)?,
-        _ => anyhow::bail!("未知工作操作"),
+        _ => anyhow::bail!("unknown worker operation"),
     }
     Ok(())
 }

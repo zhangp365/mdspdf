@@ -240,7 +240,7 @@ fn password_error(error: anyhow::Error, password: Option<&Password>) -> anyhow::
         } else {
             mdspdf_core::ErrorCode::PasswordRequired
         };
-        return mdspdf_core::Failure::from_code(code, "无法打开加密 PDF，请检查 --password-file")
+        return mdspdf_core::Failure::from_code(code, "unable to open encrypted PDF; check --password-file")
             .into();
     }
     error
@@ -273,7 +273,7 @@ impl std::ops::Deref for OwnedBuffer {
 fn owned_buffer(ptr: *mut u8, size: u64) -> Result<OwnedBuffer> {
     anyhow::ensure!(
         !ptr.is_null() && size <= isize::MAX as u64,
-        "无效的 qpdf 缓冲区"
+        "invalid qpdf buffer"
     );
     Ok(OwnedBuffer(ptr, size as usize))
 }
@@ -361,13 +361,13 @@ fn run_json(config: &str) -> Result<()> {
 }
 
 fn utf8_path(path: &Path) -> Result<&str> {
-    let path = path.to_str().context("qpdf 要求路径可表示为 UTF-8")?;
-    anyhow::ensure!(!path.contains('\0'), "路径不能包含 NUL");
+    let path = path.to_str().context("qpdf requires UTF-8 file paths")?;
+    anyhow::ensure!(!path.contains('\0'), "path cannot contain NUL bytes");
     Ok(path)
 }
 
 pub fn merge(inputs: &[impl AsRef<Path>], output: &Path) -> Result<()> {
-    anyhow::ensure!(inputs.len() >= 2, "合并至少需要两个 PDF");
+    anyhow::ensure!(inputs.len() >= 2, "merge requires at least two PDF files");
     let pages = inputs
         .iter()
         .map(|p| Ok(json!({"file": utf8_path(p.as_ref())?})))
