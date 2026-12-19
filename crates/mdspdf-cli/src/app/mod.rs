@@ -29,10 +29,16 @@ pub fn process_error(error: anyhow::Error) -> Failure {
     for cause in error.chain() {
         match cause.downcast_ref::<ProcessError>() {
             Some(ProcessError::Interrupted) => {
-                return Failure::from_code(ErrorCode::Interrupted, "task cancelled; no output was committed");
+                return Failure::from_code(
+                    ErrorCode::Interrupted,
+                    "task cancelled; no output was committed",
+                );
             }
             Some(ProcessError::Timeout) => {
-                return Failure::from_code(ErrorCode::ResourceLimit, "task timed out; child process group terminated");
+                return Failure::from_code(
+                    ErrorCode::ResourceLimit,
+                    "task timed out; child process group terminated",
+                );
             }
             Some(ProcessError::OutputLimit) => {
                 return Failure::from_code(
@@ -161,9 +167,9 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
         None
     };
     let mut report = if route.operation == Operation::Convert && route.source != Some(Format::Pdf) {
-        let converter = pandoc
-            .as_ref()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing Pandoc instance"))?;
+        let converter = pandoc.as_ref().ok_or_else(|| {
+            Failure::from_code(ErrorCode::InternalError, "missing Pandoc instance")
+        })?;
         run_document_convert(
             args,
             route,

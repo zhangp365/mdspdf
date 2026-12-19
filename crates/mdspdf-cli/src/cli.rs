@@ -421,13 +421,17 @@ fn operation_example(operation: Operation) -> &'static str {
         Operation::Convert => "Example: mdspdf convert in.pdf -o report.md",
         Operation::Merge => "Example: mdspdf merge a.pdf b.pdf -o merged.pdf",
         Operation::ExtractPages => "Example: mdspdf select in.pdf --pages 5,1-3,1 -o out.pdf",
-        Operation::Split => "Example: mdspdf split in.pdf -o parts/ or mdspdf split in.pdf --every 5 -o parts/",
+        Operation::Split => {
+            "Example: mdspdf split in.pdf -o parts/ or mdspdf split in.pdf --every 5 -o parts/"
+        }
         Operation::Rotate => "Example: mdspdf rotate in.pdf --degrees 90 -o out.pdf",
         Operation::Optimize => "Example: mdspdf optimize in.pdf -o out.pdf",
         Operation::Encrypt => {
             "Example: mdspdf encrypt in.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf"
         }
-        Operation::Decrypt => "Example: mdspdf decrypt locked.pdf --password-file user.txt -o out.pdf",
+        Operation::Decrypt => {
+            "Example: mdspdf decrypt locked.pdf --password-file user.txt -o out.pdf"
+        }
         Operation::ExtractText => "Example: mdspdf extract-text in.pdf --pages 2-4 -o out.txt",
         Operation::ExtractImages => "Example: mdspdf extract-images in.pdf -o images/",
         Operation::Baseline => "Example: mdspdf baseline in.pdf -o baseline.json",
@@ -616,7 +620,10 @@ fn diagnose_targeted_parse_error(
     if explicit_cmd == Some(ExplicitCommand::Operation(Operation::Split)) && invalid == "-n" {
         let mut failure = Failure::from_code(
             ErrorCode::InvalidArguments,
-            format!("split does not support -n; use --every N instead. {}", operation_example(Operation::Split)),
+            format!(
+                "split does not support -n; use --every N instead. {}",
+                operation_example(Operation::Split)
+            ),
         );
         if let Some(retry) = replace_flag_occurrence(raw, "-n", "--every")
             && let Some(suggestion) = verified_suggestion(retry)
@@ -658,14 +665,16 @@ fn diagnose_targeted_parse_error(
             );
             if let Some((retry, _)) = remove_flag_occurrence(raw, "--plain", false) {
                 if let Some(suggestion) = verified_suggestion(retry.clone()) {
-                    failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
+                    failure =
+                        failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
                 } else if explicit_cmd == Some(ExplicitCommand::Extract)
                     && let Some((idx, ExplicitCommand::Extract)) = explicit(&retry)
                 {
                     let mut alt = retry;
                     alt[idx] = OsString::from("extract-text");
                     if let Some(suggestion) = verified_suggestion(alt) {
-                        failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
+                        failure =
+                            failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
                     }
                 }
             }
@@ -754,7 +763,11 @@ fn diagnose_targeted_parse_error(
     None
 }
 
-pub fn parse_error(error: clap::Error, raw: &[OsString], explicit_cmd: Option<ExplicitCommand>) -> Failure {
+pub fn parse_error(
+    error: clap::Error,
+    raw: &[OsString],
+    explicit_cmd: Option<ExplicitCommand>,
+) -> Failure {
     let invalid = match error.get(ContextKind::InvalidArg) {
         Some(ContextValue::String(s)) => Some(s.as_str()),
         _ => None,
@@ -1012,12 +1025,16 @@ fn diagnose_unknown_subcommand(args: &Args, raw: &[OsString]) -> Option<Failure>
         }
         return Some(Failure::from_code(
             ErrorCode::InvalidArguments,
-            format!("unknown subcommand \"{word}\", use {suggested} instead; see `mdspdf help {suggested}` for usage"),
+            format!(
+                "unknown subcommand \"{word}\", use {suggested} instead; see `mdspdf help {suggested}` for usage"
+            ),
         ));
     }
     Some(Failure::from_code(
         ErrorCode::InvalidArguments,
-        format!("unknown subcommand \"{word}\"; see `mdspdf --help`. Available commands: {AVAILABLE_COMMANDS}"),
+        format!(
+            "unknown subcommand \"{word}\"; see `mdspdf --help`. Available commands: {AVAILABLE_COMMANDS}"
+        ),
     ))
 }
 
@@ -1111,16 +1128,25 @@ fn op_fail(operation: Operation, message: &str) -> Failure {
 fn validate_inputs(args: &Args, operation: Operation) -> Result<(), Failure> {
     if operation.expects_no_inputs() {
         if !args.inputs.is_empty() {
-            return Err(op_fail(operation, "this command does not accept input files"));
+            return Err(op_fail(
+                operation,
+                "this command does not accept input files",
+            ));
         }
         return Ok(());
     }
     if operation == Operation::Merge {
         if args.inputs.len() < 2 {
-            return Err(op_fail(operation, "merge requires at least two input files"));
+            return Err(op_fail(
+                operation,
+                "merge requires at least two input files",
+            ));
         }
     } else if args.inputs.len() != 1 {
-        return Err(op_fail(operation, "this command requires exactly one input file"));
+        return Err(op_fail(
+            operation,
+            "this command requires exactly one input file",
+        ));
     }
     Ok(())
 }
@@ -1130,7 +1156,10 @@ fn validate_password_flags(args: &Args, operation: Operation) -> Result<(), Fail
         && operation != Operation::Encrypt
         || args.password_file.is_some() && operation.expects_no_inputs()
     {
-        return Err(op_fail(operation, "password options are not applicable to this command"));
+        return Err(op_fail(
+            operation,
+            "password options are not applicable to this command",
+        ));
     }
     if args.password_file.is_some() && args.user_password_file.is_some() {
         return Err(op_fail(
@@ -1164,7 +1193,10 @@ fn validate_flags(
         ));
     }
     if args.summary && operation != Operation::Licenses {
-        return Err(op_fail(operation, "--summary is only supported for licenses"));
+        return Err(op_fail(
+            operation,
+            "--summary is only supported for licenses",
+        ));
     }
     if args.json && args.output.as_deref() == Some(Path::new("-")) {
         return Err(op_fail(
@@ -1183,7 +1215,10 @@ fn validate_flags(
         ));
     }
     if args.per_page && operation != Operation::Split {
-        return Err(op_fail(operation, "option is not applicable to this command"));
+        return Err(op_fail(
+            operation,
+            "option is not applicable to this command",
+        ));
     }
     if args.per_page && args.every.is_some_and(|n| n != 1) {
         return Err(op_fail(
@@ -1210,12 +1245,18 @@ fn validate_flags(
         || args.degrees.is_some() && operation != Operation::Rotate
         || args.pages.is_some() && !operation.allows_pages()
     {
-        return Err(op_fail(operation, "option is not applicable to this command"));
+        return Err(op_fail(
+            operation,
+            "option is not applicable to this command",
+        ));
     }
     if args.ignore_signatures && !operation.is_pdf_rewrite()
         || args.force && !operation.allows_force()
     {
-        return Err(op_fail(operation, "overwrite or signature options are not applicable to this command"));
+        return Err(op_fail(
+            operation,
+            "overwrite or signature options are not applicable to this command",
+        ));
     }
     let extract_text_to_allowed = from_extract
         && operation == Operation::ExtractText
@@ -1231,7 +1272,10 @@ fn validate_flags(
         || args.no_images)
         && operation != Operation::Convert
     {
-        return Err(op_fail(operation, "format, template, image, and resource options are only supported for convert"));
+        return Err(op_fail(
+            operation,
+            "format, template, image, and resource options are only supported for convert",
+        ));
     }
     Ok(())
 }
@@ -1243,29 +1287,45 @@ fn validate_convert(
 ) -> Result<(), Failure> {
     let op = Operation::Convert;
     let (Some(source), Some(target)) = (source, target) else {
-        return Err(op_fail(op, "convert requires source and target formats via file extensions or -f/-t"));
+        return Err(op_fail(
+            op,
+            "convert requires source and target formats via file extensions or -f/-t",
+        ));
     };
     if target == Format::Pdf || source == Format::Txt || source == target {
         return Err(Failure::from_code(
             ErrorCode::UnsupportedFormat,
-            format!("unsupported conversion: {} -> {}", source.name(), target.name()),
+            format!(
+                "unsupported conversion: {} -> {}",
+                source.name(),
+                target.name()
+            ),
         )
         .with_details(serde_json::json!({"operation": op.as_str()})));
     }
     if args.password_file.is_some() && source != Format::Pdf {
-        return Err(op_fail(op, "--password-file is only supported for PDF inputs"));
+        return Err(op_fail(
+            op,
+            "--password-file is only supported for PDF inputs",
+        ));
     }
     if args.pages.is_some() && source != Format::Pdf {
         return Err(op_fail(op, "--pages is only supported for PDF inputs"));
     }
     if args.allow_partial && source != Format::Pdf {
-        return Err(op_fail(op, "--allow-partial is only supported for PDF inputs"));
+        return Err(op_fail(
+            op,
+            "--allow-partial is only supported for PDF inputs",
+        ));
     }
     if args.no_images && source != Format::Pdf {
         return Err(op_fail(op, "--no-images is only supported for PDF inputs"));
     }
     if args.json && args.output.is_none() {
-        return Err(op_fail(op, "--json exclusively owns stdout; specify an output file path with -o"));
+        return Err(op_fail(
+            op,
+            "--json exclusively owns stdout; specify an output file path with -o",
+        ));
     }
     if args.output.is_none()
         && !matches!(
@@ -1285,7 +1345,10 @@ fn validate_output_rules(
 ) -> Result<(), Failure> {
     if operation == Operation::ExtractText {
         if args.json && args.output.is_none() {
-            return Err(op_fail(operation, "--json exclusively owns stdout; specify an output file path with -o"));
+            return Err(op_fail(
+                operation,
+                "--json exclusively owns stdout; specify an output file path with -o",
+            ));
         }
         if target.is_some_and(|f| f != Format::Txt) {
             return Err(op_fail(
@@ -1782,7 +1845,11 @@ mod tests {
         assert!(removed.message.contains("unknown subcommand \"skill\""));
 
         let escaped = selected(&["--", "inspect", "a.pdf"]).unwrap_err();
-        assert!(escaped.message.contains("multiple inputs are only supported"));
+        assert!(
+            escaped
+                .message
+                .contains("multiple inputs are only supported")
+        );
 
         let mixed = selected(&["a.pdf", "b.md", "-o", "c.pdf"]).unwrap_err();
         assert!(mixed.message.contains("multiple inputs are only supported"));
@@ -1794,11 +1861,25 @@ mod tests {
             // 盲测真实 extract 案例
             (&["extract", "source.pdf", "report.md"], Operation::Convert),
             (
-                &["extract", "source.pdf", "--pages", "2-4", "--output", "out.txt"],
+                &[
+                    "extract",
+                    "source.pdf",
+                    "--pages",
+                    "2-4",
+                    "--output",
+                    "out.txt",
+                ],
                 Operation::ExtractText,
             ),
             (
-                &["extract", "source.pdf", "--pages", "5,1-3,1", "-o", "selected.pdf"],
+                &[
+                    "extract",
+                    "source.pdf",
+                    "--pages",
+                    "5,1-3,1",
+                    "-o",
+                    "selected.pdf",
+                ],
                 Operation::ExtractPages,
             ),
             (
@@ -1806,11 +1887,24 @@ mod tests {
                 Operation::Baseline,
             ),
             (
-                &["extract", "source.pdf", "--pages", "5,1-3,1", "--output", "selected.pdf"],
+                &[
+                    "extract",
+                    "source.pdf",
+                    "--pages",
+                    "5,1-3,1",
+                    "--output",
+                    "selected.pdf",
+                ],
                 Operation::ExtractPages,
             ),
             (
-                &["extract", "source.pdf", "selected.pdf", "--pages", "5,1-3,1"],
+                &[
+                    "extract",
+                    "source.pdf",
+                    "selected.pdf",
+                    "--pages",
+                    "5,1-3,1",
+                ],
                 Operation::ExtractPages,
             ),
             (
@@ -1822,15 +1916,37 @@ mod tests {
                 Operation::Baseline,
             ),
             (
-                &["extract", "-p", "5,1-3,1", "source.pdf", "-o", "selected.pdf"],
+                &[
+                    "extract",
+                    "-p",
+                    "5,1-3,1",
+                    "source.pdf",
+                    "-o",
+                    "selected.pdf",
+                ],
                 Operation::ExtractPages,
             ),
             // 显式 -t 与各格式后缀
-            (&["extract", "source.pdf", "-t", "txt"], Operation::ExtractText),
-            (&["extract", "source.pdf", "-t", "plain"], Operation::ExtractText),
-            (&["extract", "source.pdf", "-o", "report.htm"], Operation::Convert),
-            (&["extract", "source.pdf", "-o", "report.html"], Operation::Convert),
-            (&["extract", "source.pdf", "-o", "report.docx"], Operation::Convert),
+            (
+                &["extract", "source.pdf", "-t", "txt"],
+                Operation::ExtractText,
+            ),
+            (
+                &["extract", "source.pdf", "-t", "plain"],
+                Operation::ExtractText,
+            ),
+            (
+                &["extract", "source.pdf", "-o", "report.htm"],
+                Operation::Convert,
+            ),
+            (
+                &["extract", "source.pdf", "-o", "report.html"],
+                Operation::Convert,
+            ),
+            (
+                &["extract", "source.pdf", "-o", "report.docx"],
+                Operation::Convert,
+            ),
             (&["extract", "source.pdf", "-t", "gfm"], Operation::Convert),
         ];
         for &(words, wanted) in routed_cases {
@@ -1844,8 +1960,15 @@ mod tests {
         assert_eq!(missing_pages.details["operation"], "extract-pages");
 
         // 盲测真实 extract 带无效标志案例
-        let extract_plain =
-            selected(&["extract", "--pages", "2-4", "--plain", "source.pdf", "out.txt"]).unwrap_err();
+        let extract_plain = selected(&[
+            "extract",
+            "--pages",
+            "2-4",
+            "--plain",
+            "source.pdf",
+            "out.txt",
+        ])
+        .unwrap_err();
         assert_eq!(extract_plain.exit, 2);
         assert!(extract_plain.message.contains("plain text"));
         assert_eq!(
@@ -1892,12 +2015,34 @@ mod tests {
     fn split_extract_images_and_targeted_diagnostics() {
         // P0-2: 目录与粒度参数
         for words in [
-            vec!["split", "small.pdf", "--out", "pages", "--pages-per-file", "1"],
+            vec![
+                "split",
+                "small.pdf",
+                "--out",
+                "pages",
+                "--pages-per-file",
+                "1",
+            ],
             vec!["split", "small.pdf", "--output-dir", "pages"],
-            vec!["split", "source.pdf", "--chunk-size", "5", "--output-dir", "parts"],
+            vec![
+                "split",
+                "source.pdf",
+                "--chunk-size",
+                "5",
+                "--output-dir",
+                "parts",
+            ],
             vec!["split", "small.pdf", "--output", "pages", "--per-page"],
             vec!["split", "small.pdf", "--output", "pages", "--single-page"],
-            vec!["split", "small.pdf", "--output", "pages", "--per-page", "--every", "1"],
+            vec![
+                "split",
+                "small.pdf",
+                "--output",
+                "pages",
+                "--per-page",
+                "--every",
+                "1",
+            ],
             vec!["extract-images", "with_image.pdf", "--output-dir", "images"],
             vec!["licenses", "--summary"],
         ] {
@@ -1905,14 +2050,29 @@ mod tests {
         }
 
         // --per-page 与非 1 的 --every 冲突
-        let conflict = selected(&["split", "a.pdf", "--per-page", "--every", "5", "-o", "parts"])
-            .unwrap_err();
+        let conflict = selected(&[
+            "split",
+            "a.pdf",
+            "--per-page",
+            "--every",
+            "5",
+            "-o",
+            "parts",
+        ])
+        .unwrap_err();
         assert_eq!(conflict.exit, 2);
         assert!(conflict.message.contains("conflicts"));
 
         // 单文件命令拒绝 --output-dir
-        let bad_dir = selected(&["rotate", "a.pdf", "--degrees", "90", "--output-dir", "out.pdf"])
-            .unwrap_err();
+        let bad_dir = selected(&[
+            "rotate",
+            "a.pdf",
+            "--degrees",
+            "90",
+            "--output-dir",
+            "out.pdf",
+        ])
+        .unwrap_err();
         assert_eq!(bad_dir.exit, 2);
         assert!(bad_dir.message.contains("--output-dir"));
         assert!(bad_dir.message.contains("-o"));
@@ -1926,7 +2086,15 @@ mod tests {
         assert!(split_n.message.contains("--every"));
         assert_eq!(
             split_n.details["suggestions"],
-            serde_json::json!([["mdspdf", "split", "source.pdf", "-o", "parts", "--every", "5"]])
+            serde_json::json!([[
+                "mdspdf",
+                "split",
+                "source.pdf",
+                "-o",
+                "parts",
+                "--every",
+                "5"
+            ]])
         );
 
         // split --pages-dir pages 定向纠错（不误提示 --pages）
@@ -1940,9 +2108,11 @@ mod tests {
         );
 
         // P1-1: 跨子命令 clap tip 清洗 + 附带示例
-        let bad_split = selected(&["split", "small.pdf", "--from", "pdf", "-o", "parts"]).unwrap_err();
+        let bad_split =
+            selected(&["split", "small.pdf", "--from", "pdf", "-o", "parts"]).unwrap_err();
         assert_eq!(bad_split.exit, 2);
-        let bad_split_tip = selected(&["split", "small.pdf", "--angl", "90", "-o", "parts"]).unwrap_err();
+        let bad_split_tip =
+            selected(&["split", "small.pdf", "--angl", "90", "-o", "parts"]).unwrap_err();
         assert!(!bad_split_tip.message.contains("a similar argument exists"));
         assert!(bad_split_tip.message.contains("mdspdf split"));
         assert!(bad_split_tip.details.is_null());

@@ -16,8 +16,12 @@ impl Password {
                 "password file must not exceed 1 KiB",
             ));
         }
-        let value = std::str::from_utf8(&bytes)
-            .map_err(|_| Failure::from_code(ErrorCode::InvalidArguments, "password file must be valid UTF-8"))?;
+        let value = std::str::from_utf8(&bytes).map_err(|_| {
+            Failure::from_code(
+                ErrorCode::InvalidArguments,
+                "password file must be valid UTF-8",
+            )
+        })?;
         let value = value
             .strip_suffix("\r\n")
             .or_else(|| value.strip_suffix('\n'))

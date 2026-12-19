@@ -17,7 +17,10 @@ pub(super) fn run_merge(
     )?;
     let expected = inspections.iter().map(|v| u64::from(v.pages)).sum::<u64>();
     let written = pdf.inspect(output.into(), false)?;
-    anyhow::ensure!(u64::from(written.pages) == expected, "merged PDF page count mismatch");
+    anyhow::ensure!(
+        u64::from(written.pages) == expected,
+        "merged PDF page count mismatch"
+    );
     report["pages"] = json!(expected);
     report["input_signatures"] = json!(
         inspections
@@ -66,7 +69,11 @@ pub(super) fn run_split(
     };
     let every = every.get();
     if info.pages.div_ceil(every) as usize > mdspdf_core::MAX_OUTPUT_FILES {
-        return Err(Failure::from_code(ErrorCode::ResourceLimit, "split output exceeds 10000 files").into());
+        return Err(Failure::from_code(
+            ErrorCode::ResourceLimit,
+            "split output exceeds 10000 files",
+        )
+        .into());
     }
     let mut bytes = 0u64;
     let mut parts = Vec::new();
@@ -79,12 +86,17 @@ pub(super) fn run_split(
             .collect::<Vec<_>>();
         pdf.extract_pages(task.source(0), &path, &pages)?;
         let written = pdf.inspect(task.written(&path), false)?;
-        anyhow::ensure!(written.pages == last - first + 1, "split part page count mismatch");
+        anyhow::ensure!(
+            written.pages == last - first + 1,
+            "split part page count mismatch"
+        );
         bytes = bytes.saturating_add(fs::metadata(&path)?.len());
         if bytes > mdspdf_core::MAX_OUTPUT_BYTES {
-            return Err(
-                Failure::from_code(ErrorCode::ResourceLimit, "total split output size exceeds limit").into(),
-            );
+            return Err(Failure::from_code(
+                ErrorCode::ResourceLimit,
+                "total split output size exceeds limit",
+            )
+            .into());
         }
         let page_nums = (first..=last).collect::<Vec<_>>();
         parts.push(json!({"file": name, "pages": page_nums, "signatures": written.signatures}));
@@ -110,7 +122,10 @@ pub(super) fn run_rotate(
     report["degrees"] = json!(rotation.degrees());
     report["rotated_pages"] = json!(selected);
     let written = pdf.inspect(task.written(output), false)?;
-    anyhow::ensure!(written.pages == info.pages, "rotated PDF page count mismatch");
+    anyhow::ensure!(
+        written.pages == info.pages,
+        "rotated PDF page count mismatch"
+    );
     report["pages"] = json!(info.pages);
     report["input_signatures"] = json!(info.signatures);
     report["output_encrypted"] = json!(written.encrypted);
@@ -194,7 +209,10 @@ pub(super) fn run_rewrite(
         password: user.as_ref().or(task.password.as_ref()),
     };
     let written = pdf.inspect(open, false)?;
-    anyhow::ensure!(written.pages == info.pages, "rewritten PDF page count mismatch");
+    anyhow::ensure!(
+        written.pages == info.pages,
+        "rewritten PDF page count mismatch"
+    );
     report["pages"] = json!(written.pages);
     report["output_encrypted"] = json!(written.encrypted);
     report["input_signatures"] = json!(info.signatures);

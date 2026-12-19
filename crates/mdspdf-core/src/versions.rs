@@ -15,7 +15,8 @@ pub const PANDOC_PLATFORM_INSTALL: &str =
     "Windows install: winget install --source winget --exact --id JohnMacFarlane.Pandoc";
 
 #[cfg(target_os = "linux")]
-pub const PANDOC_PLATFORM_INSTALL: &str = "Linux install: install a compatible distro package or official release";
+pub const PANDOC_PLATFORM_INSTALL: &str =
+    "Linux install: install a compatible distro package or official release";
 
 #[cfg(target_os = "macos")]
 pub const PANDOC_PLATFORM_INSTALL: &str = "macOS install: brew install pandoc, or download pandoc-3.10-arm64-macOS.pkg (if a GUI host cannot find it, ensure PATH includes /opt/homebrew/bin)";

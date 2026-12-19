@@ -33,7 +33,9 @@ fn main() -> ExitCode {
         mdspdf_core::register_guard_exe(exe);
     }
     if let Err(error) = mdspdf_core::cancel::install() {
-        let _ = console::write_stderr_text(&format!("failed to install cancellation handler: {error}\n"));
+        let _ = console::write_stderr_text(&format!(
+            "failed to install cancellation handler: {error}\n"
+        ));
         return ExitCode::from(1);
     }
     #[cfg(feature = "test-hooks")]
@@ -131,7 +133,9 @@ fn run_worker(raw: &[OsString]) -> ExitCode {
         };
         #[cfg(target_os = "macos")]
         if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
-            let _ = console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
+            let _ = console::write_stderr_text(&format!(
+                "failed to watch parent process exit: {error}\n"
+            ));
             return ExitCode::from(1);
         }
         #[cfg(not(target_os = "macos"))]
@@ -169,15 +173,18 @@ fn run_guard(raw: &[OsString]) -> ExitCode {
         .and_then(|s| s.to_str())
         .and_then(|s| s.parse::<u32>().ok())
     else {
-        let _ = console::write_stderr_text("invalid_arguments: guard mode requires a valid --parent\n");
+        let _ =
+            console::write_stderr_text("invalid_arguments: guard mode requires a valid --parent\n");
         return ExitCode::from(2);
     };
     if raw.get(4).is_none_or(|s| s != "--") || raw.len() < 6 {
-        let _ = console::write_stderr_text("invalid_arguments: guard mode requires a target command\n");
+        let _ =
+            console::write_stderr_text("invalid_arguments: guard mode requires a target command\n");
         return ExitCode::from(2);
     }
     if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
-        let _ = console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
+        let _ =
+            console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
         return ExitCode::from(1);
     }
     match std::process::Command::new(&raw[5]).args(&raw[6..]).status() {
@@ -189,7 +196,9 @@ fn run_guard(raw: &[OsString]) -> ExitCode {
             ExitCode::from(code.clamp(0, 255) as u8)
         }
         Err(error) => {
-            let _ = console::write_stderr_text(&format!("failed to launch guarded child process: {error}\n"));
+            let _ = console::write_stderr_text(&format!(
+                "failed to launch guarded child process: {error}\n"
+            ));
             ExitCode::from(127)
         }
     }
@@ -217,8 +226,9 @@ fn dispatch(
         return run_help(raw, index);
     }
     if is_advanced {
-        let (index, cmd) =
-            explicit.ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing advanced command"))?;
+        let (index, cmd) = explicit.ok_or_else(|| {
+            Failure::from_code(ErrorCode::InternalError, "missing advanced command")
+        })?;
         return advanced::execute(raw, index, cmd, json);
     }
     let mut normalized = raw.to_vec();

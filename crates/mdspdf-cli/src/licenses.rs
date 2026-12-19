@@ -36,7 +36,10 @@ fn default_port_notice() -> String {
 impl LicenseManifest {
     fn load() -> Result<Self, Failure> {
         serde_json::from_str(MANIFEST_JSON).map_err(|e| {
-            Failure::from_code(ErrorCode::InternalError, format!("embedded license manifest is corrupted: {e}"))
+            Failure::from_code(
+                ErrorCode::InternalError,
+                format!("embedded license manifest is corrupted: {e}"),
+            )
         })
     }
 }
@@ -134,7 +137,11 @@ pub fn format_text() -> Result<String, Failure> {
 
 pub fn summary_report() -> Result<Value, Failure> {
     let manifest = LicenseManifest::load()?;
-    let mut notice_paths = vec!["LICENSE".to_owned(), SUMMARY_PATH.to_owned(), manifest.port_notice.clone()];
+    let mut notice_paths = vec![
+        "LICENSE".to_owned(),
+        SUMMARY_PATH.to_owned(),
+        manifest.port_notice.clone(),
+    ];
     for entry in &manifest.files {
         if entry.path != SUMMARY_PATH && !notice_paths.contains(&entry.path) {
             notice_paths.push(entry.path.clone());
@@ -184,7 +191,10 @@ pub fn format_summary_text() -> Result<String, Failure> {
     let _ = writeln!(out, "Bundled components:");
     if let Some(items) = manifest.components.as_array() {
         for item in items {
-            let name = item.get("name").and_then(Value::as_str).unwrap_or("unknown");
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
             let version = item.get("version").and_then(Value::as_str).unwrap_or("-");
             let license = item.get("license").and_then(Value::as_str).unwrap_or("-");
             let _ = writeln!(out, "- {name} {version} ({license})");
@@ -194,7 +204,10 @@ pub fn format_summary_text() -> Result<String, Failure> {
     let _ = writeln!(out, "- LICENSE");
     let _ = writeln!(out, "- {SUMMARY_PATH}");
     let _ = writeln!(out, "- {}", manifest.port_notice);
-    let _ = writeln!(out, "(Run `mdspdf licenses` or `mdspdf licenses --json` for full texts)");
+    let _ = writeln!(
+        out,
+        "(Run `mdspdf licenses` or `mdspdf licenses --json` for full texts)"
+    );
     Ok(out)
 }
 

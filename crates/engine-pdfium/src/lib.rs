@@ -116,7 +116,11 @@ fn image_export_configs(link_prefix: &str) -> (LayoutConfig, MarkdownConfig, Ass
 
 fn map_asset_error(err: ExtractError, sink: &FileAssetSink) -> anyhow::Error {
     if sink.quota_exceeded {
-        Failure::from_code(ErrorCode::ResourceLimit, "extracted images exceed directory quota").into()
+        Failure::from_code(
+            ErrorCode::ResourceLimit,
+            "extracted images exceed directory quota",
+        )
+        .into()
     } else {
         err.into()
     }

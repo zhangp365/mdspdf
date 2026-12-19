@@ -82,11 +82,9 @@ pub(super) fn export_document_assets(
             }
             continue;
         }
-        let handles = if has_asset_node(
-            &page.nodes,
-            config.export_header_footer_images,
-            |node| matches!(node, LayoutNode::Image(_)),
-        ) {
+        let handles = if has_asset_node(&page.nodes, config.export_header_footer_images, |node| {
+            matches!(node, LayoutNode::Image(_))
+        }) {
             collect_page_image_handles(&pdf_page, &geometry)
         } else {
             Vec::new()

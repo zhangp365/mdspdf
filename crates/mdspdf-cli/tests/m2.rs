@@ -900,7 +900,11 @@ fn pdf_to_markdown_extracts_images_to_assets_and_respects_overwrite() {
     assert_eq!(rejected_non_pdf["error"]["code"], "invalid_arguments");
 
     let rejected_non_convert = report(
-        &["info".as_ref(), image_pdf.as_os_str(), "--no-images".as_ref()],
+        &[
+            "info".as_ref(),
+            image_pdf.as_os_str(),
+            "--no-images".as_ref(),
+        ],
         2,
     );
     assert_eq!(rejected_non_convert["error"]["code"], "invalid_arguments");
@@ -1879,7 +1883,13 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
         0,
     );
     assert_eq!(pages_rep["operation"], "extract-pages");
-    assert_eq!(lopdf::Document::load(&selected_pdf).unwrap().get_pages().len(), 5);
+    assert_eq!(
+        lopdf::Document::load(&selected_pdf)
+            .unwrap()
+            .get_pages()
+            .len(),
+        5
+    );
 
     // 2. extract -> extract-text (.txt & -t txt stdout)
     let out_txt = dir.path().join("out.txt");
@@ -1897,7 +1907,12 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
     assert_eq!(text_rep["operation"], "extract-text");
     assert!(out_txt.is_file());
 
-    let stdout_txt = run(&["extract".as_ref(), source.as_os_str(), "-t".as_ref(), "txt".as_ref()]);
+    let stdout_txt = run(&[
+        "extract".as_ref(),
+        source.as_os_str(),
+        "-t".as_ref(),
+        "txt".as_ref(),
+    ]);
     assert!(stdout_txt.status.success());
     assert!(!stdout_txt.stdout.is_empty());
 
@@ -1980,7 +1995,13 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
     let summary_text = String::from_utf8(summary_out.stdout).unwrap();
     assert_contains_all(
         &summary_text,
-        &["GPL-3.0-or-later", "PDFium", "qpdf", "THIRD_PARTY_NOTICES.md", "LICENSE"],
+        &[
+            "GPL-3.0-or-later",
+            "PDFium",
+            "qpdf",
+            "THIRD_PARTY_NOTICES.md",
+            "LICENSE",
+        ],
         "licenses --summary text",
     );
     assert!(summary_text.len() < 4096, "summary should stay compact");

@@ -117,10 +117,14 @@ impl Output {
         force: bool,
     ) -> Result<Self, OutputError> {
         if destination.as_os_str() == "-" {
-            return Err(OutputError::InvalidDestination("output must be written to a file"));
+            return Err(OutputError::InvalidDestination(
+                "output must be written to a file",
+            ));
         }
         if destination.is_dir() {
-            return Err(OutputError::InvalidDestination("output destination must be a file"));
+            return Err(OutputError::InvalidDestination(
+                "output destination must be a file",
+            ));
         }
         if !force && destination.try_exists()? {
             return Err(OutputError::OutputExists(destination.to_path_buf()));
@@ -249,7 +253,9 @@ impl DirectoryOutput {
         let parent = resolve_parent(destination)?;
         let dir_name = destination
             .file_name()
-            .ok_or(OutputError::InvalidDestination("missing output directory name"))?;
+            .ok_or(OutputError::InvalidDestination(
+                "missing output directory name",
+            ))?;
         let resolved = parent.join(dir_name);
         let staged = tempfile::Builder::new()
             .prefix(&staging_prefix('d'))
@@ -271,7 +277,9 @@ impl DirectoryOutput {
                 let entry = entry?;
                 let metadata = entry.file_type()?;
                 if metadata.is_symlink() {
-                    return Err(OutputError::InvalidDestination("output directory cannot contain symlinks"));
+                    return Err(OutputError::InvalidDestination(
+                        "output directory cannot contain symlinks",
+                    ));
                 }
                 if metadata.is_dir() {
                     visit(&entry.path(), files, bytes)?;
@@ -303,7 +311,9 @@ impl DirectoryOutput {
             let backup = self
                 .destination
                 .parent()
-                .ok_or(OutputError::InvalidDestination("missing output parent directory"))?
+                .ok_or(OutputError::InvalidDestination(
+                    "missing output parent directory",
+                ))?
                 .join(format!("{}bak-{}", staging_prefix('d'), std::process::id()));
             let _ = fs::remove_dir_all(&backup);
             rename_directory_noreplace(&self.destination, &backup)?;

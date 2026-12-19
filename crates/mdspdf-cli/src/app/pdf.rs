@@ -106,7 +106,10 @@ impl PdfConversion<'_> {
                 deadline,
             )
             .map_err(process_error)?;
-        verify_artifact(output, route.target.expect("target format already validated"))?;
+        verify_artifact(
+            output,
+            route.target.expect("target format already validated"),
+        )?;
         if route.target == Some(Format::Docx) {
             verify_media(output, report["images"]["embedded"].as_u64().unwrap_or(0))?;
         }

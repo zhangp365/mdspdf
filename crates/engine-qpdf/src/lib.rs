@@ -240,8 +240,11 @@ fn password_error(error: anyhow::Error, password: Option<&Password>) -> anyhow::
         } else {
             mdspdf_core::ErrorCode::PasswordRequired
         };
-        return mdspdf_core::Failure::from_code(code, "unable to open encrypted PDF; check --password-file")
-            .into();
+        return mdspdf_core::Failure::from_code(
+            code,
+            "unable to open encrypted PDF; check --password-file",
+        )
+        .into();
     }
     error
 }

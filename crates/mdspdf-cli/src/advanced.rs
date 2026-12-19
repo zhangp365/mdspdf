@@ -242,8 +242,9 @@ fn qpdf(raw: &[OsString], command_index: usize, deadline: Budget) -> Result<u8, 
             "a qpdf inspection option is required, e.g. `mdspdf qpdf --show-npages in.pdf` or `mdspdf qpdf --check in.pdf`; see `mdspdf qpdf --help` for all options",
         ));
     }
-    let input = input
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing qpdf input file"))?;
+    let input = input.ok_or_else(|| {
+        Failure::from_code(ErrorCode::InvalidArguments, "missing qpdf input file")
+    })?;
     config["inputFile"] = json!(input);
     run_qpdf_check(config, deadline)
 }
@@ -315,14 +316,18 @@ fn check_format(value: &str) -> Result<(), Failure> {
 
 fn local_file(value: &str) -> Result<PathBuf, Failure> {
     if value.contains("://") {
-        return Err(unsupported("only local input files and resources are supported"));
+        return Err(unsupported(
+            "only local input files and resources are supported",
+        ));
     }
     app::input(Path::new(value))
 }
 
 fn validate_resource_path(value: &str) -> Result<(), Failure> {
     if value.contains("://") {
-        return Err(unsupported("only local resource search paths are supported"));
+        return Err(unsupported(
+            "only local resource search paths are supported",
+        ));
     }
     Ok(())
 }
@@ -336,7 +341,9 @@ fn output_format(
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
     {
-        return Err(unsupported("Pandoc advanced entrypoint does not support PDF output"));
+        return Err(unsupported(
+            "Pandoc advanced entrypoint does not support PDF output",
+        ));
     }
     *output = Some(value.into());
     if writer.is_none() {
@@ -487,7 +494,8 @@ fn consume_pandoc_option(
         };
         let mut failure = unsupported(message);
         if let Some(prefix) = raw_prefix
-            && let Some(retry) = suggest_pandoc_without_option(args, index, key, inline, task, prefix)
+            && let Some(retry) =
+                suggest_pandoc_without_option(args, index, key, inline, task, prefix)
         {
             failure = failure.with_details(json!({"suggestions": [retry]}));
         }
@@ -500,7 +508,10 @@ fn consume_pandoc_option(
                 .get(index + 1)
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| {
-                    Failure::from_code(ErrorCode::InvalidArguments, format!("{key} requires a value"))
+                    Failure::from_code(
+                        ErrorCode::InvalidArguments,
+                        format!("{key} requires a value"),
+                    )
                 })?;
             (v, index + 2)
         }
@@ -578,13 +589,19 @@ fn defaults(
     let text = fs::read_to_string(path)
         .map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?;
     let yaml: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| {
-        Failure::from_code(ErrorCode::InvalidArguments, format!("invalid defaults file: {e}"))
+        Failure::from_code(
+            ErrorCode::InvalidArguments,
+            format!("invalid defaults file: {e}"),
+        )
     })?;
     let mut value = serde_json::to_value(yaml)
         .map_err(|e| Failure::from_code(ErrorCode::InvalidArguments, e.to_string()))?;
-    let map = value
-        .as_object_mut()
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "defaults file must be a key-value mapping"))?;
+    let map = value.as_object_mut().ok_or_else(|| {
+        Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "defaults file must be a key-value mapping",
+        )
+    })?;
     for (key, entry) in map {
         if !DEFAULTS_KEYS.contains(&key.as_str()) {
             return Err(unsupported(format!("unsupported defaults key: {key}")));
@@ -596,7 +613,10 @@ fn defaults(
             expand_path_entry(key, entry, &directory, writer, output)?;
         } else if matches!(key.as_str(), "from" | "to" | "reader" | "writer") {
             let format = entry.as_str().ok_or_else(|| {
-                Failure::from_code(ErrorCode::InvalidArguments, "defaults format value must be a string")
+                Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    "defaults format value must be a string",
+                )
             })?;
             check_format(format)?;
             if key == "to" || key == "writer" {
@@ -616,9 +636,12 @@ fn expand_path_entry(
     output: &mut Option<String>,
 ) -> Result<(), Failure> {
     let mut expand = |v: &mut Value| -> Result<(), Failure> {
-        let text = v
-            .as_str()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "defaults path value must be a string"))?;
+        let text = v.as_str().ok_or_else(|| {
+            Failure::from_code(
+                ErrorCode::InvalidArguments,
+                "defaults path value must be a string",
+            )
+        })?;
         let expanded = text.replace("${.}", directory);
         if matches!(key, "input-files" | "reference-doc" | "template") && expanded != "-" {
             local_file(&expanded)?;

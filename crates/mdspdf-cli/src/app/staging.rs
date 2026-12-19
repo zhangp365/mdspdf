@@ -44,10 +44,9 @@ pub(super) fn prepare_staged_output(
             None
         };
     let dir = if matches!(route.operation, Operation::Split | Operation::ExtractImages) {
-        let path = args
-            .output
-            .as_deref()
-            .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing output directory"))?;
+        let path = args.output.as_deref().ok_or_else(|| {
+            Failure::from_code(ErrorCode::InvalidArguments, "missing output directory")
+        })?;
         Some(DirectoryOutput::prepare(path).map_err(map_prepare_error)?)
     } else {
         None
@@ -145,12 +144,20 @@ pub(super) fn commit_output(
             .get("parts")
             .or_else(|| report.get("images"))
             .and_then(Value::as_array)
-            .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "missing directory output manifest"))?;
+            .ok_or_else(|| {
+                Failure::from_code(
+                    ErrorCode::InternalError,
+                    "missing directory output manifest",
+                )
+            })?;
         let mut outputs = Vec::with_capacity(parts.len());
         for part in parts {
-            let name = part["file"]
-                .as_str()
-                .ok_or_else(|| Failure::from_code(ErrorCode::InternalError, "invalid directory output file name"))?;
+            let name = part["file"].as_str().ok_or_else(|| {
+                Failure::from_code(
+                    ErrorCode::InternalError,
+                    "invalid directory output file name",
+                )
+            })?;
             outputs.push(path.join(name));
         }
         report["outputs"] = json!(outputs);
@@ -220,9 +227,12 @@ fn commit_sidecar_assets(
     if entries.is_empty() {
         return Ok(None);
     }
-    let parent = output_file
-        .parent()
-        .ok_or_else(|| Failure::from_code(ErrorCode::InvalidArguments, "missing output parent directory"))?;
+    let parent = output_file.parent().ok_or_else(|| {
+        Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "missing output parent directory",
+        )
+    })?;
     let target = parent.join(assets_name);
     let existed = target.try_exists().unwrap_or(false);
     let staged_dir =

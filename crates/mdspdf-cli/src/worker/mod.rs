@@ -448,7 +448,9 @@ fn dispatch(
                 task,
                 pdf,
                 &pages,
-                task.output.as_deref().context("missing image output directory")?,
+                task.output
+                    .as_deref()
+                    .context("missing image output directory")?,
                 warnings,
             )?;
             report["images"] = manifest["images"].clone();

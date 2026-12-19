@@ -2484,11 +2484,7 @@ impl Table {
         if self.has_merged_cells() || self.col_count <= 1 {
             return false;
         }
-        let header_rows = self
-            .rows
-            .iter()
-            .take_while(|row| row.is_header_row)
-            .count();
+        let header_rows = self.rows.iter().take_while(|row| row.is_header_row).count();
         if header_rows > 1 {
             return false;
         }

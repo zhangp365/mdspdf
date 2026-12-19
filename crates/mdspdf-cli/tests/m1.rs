@@ -449,7 +449,10 @@ fn help_routes_and_input_output_boundaries() {
             vec!["merge", "--help"],
             "mdspdf merge first.pdf second.pdf -o merged.pdf",
         ),
-        (vec!["help", "select"], "Preserves requested page order and duplicate pages"),
+        (
+            vec!["help", "select"],
+            "Preserves requested page order and duplicate pages",
+        ),
         (vec!["help", "qpdf"], "--show-npages"),
         (vec!["help", "pandoc"], "--defaults"),
     ] {

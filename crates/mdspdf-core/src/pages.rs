@@ -88,7 +88,11 @@ impl PageSelection {
             if pages.len() as u64 + u64::from(end.saturating_sub(start)) / step as u64 + 1
                 > 1_000_000
             {
-                return Err(Failure::new(6, "resource_limit", "expanded page selection exceeds 1,000,000 pages"));
+                return Err(Failure::new(
+                    6,
+                    "resource_limit",
+                    "expanded page selection exceeds 1,000,000 pages",
+                ));
             }
             pages.extend((start..=end).step_by(step).map(PageNumber));
         }
