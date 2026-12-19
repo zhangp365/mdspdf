@@ -29,17 +29,17 @@ impl Operation {
             "validate" | "check" => Some(Self::Validate),
             "convert" => Some(Self::Convert),
             "merge" => Some(Self::Merge),
-            "extract-pages" | "select" => Some(Self::ExtractPages),
+            "extract-pages" | "extract_pages" | "select" => Some(Self::ExtractPages),
             "split" => Some(Self::Split),
             "rotate" => Some(Self::Rotate),
             "baseline" => Some(Self::Baseline),
             "doctor" => Some(Self::Doctor),
             "licenses" | "license" => Some(Self::Licenses),
-            "extract-text" => Some(Self::ExtractText),
+            "extract-text" | "extract_text" => Some(Self::ExtractText),
             "encrypt" => Some(Self::Encrypt),
             "decrypt" => Some(Self::Decrypt),
             "optimize" => Some(Self::Optimize),
-            "extract-images" => Some(Self::ExtractImages),
+            "extract-images" | "extract_images" => Some(Self::ExtractImages),
             _ => None,
         }
     }
@@ -159,14 +159,14 @@ impl Operation {
     pub fn allows_option(self, option: &str) -> bool {
         match option {
             "--json" | "--timeout-seconds" | "-h" | "--help" | "-V" | "--version" => true,
-            "-i" | "--input" => !self.expects_no_inputs(),
+            "-i" | "--input" | "--in" => !self.expects_no_inputs(),
             "-o" | "--output" | "--out" => !self.rejects_output(),
-            "--output-dir" => matches!(self, Self::Split | Self::ExtractImages),
+            "--output-dir" | "--outdir" => matches!(self, Self::Split | Self::ExtractImages),
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
             | "--docx-template" | "--no-images" => self == Self::Convert,
             "-p" | "--pages" => self.allows_pages(),
             "--every" | "--size" | "--pages-per-part" | "--pages-per-file" | "--chunk-size"
-            | "--per-page" | "--single-page" => self == Self::Split,
+            | "--parts-size" | "--per-page" | "--single-page" => self == Self::Split,
             "--password-file" => !self.expects_no_inputs(),
             "--user-password-file" | "--owner-password-file" => self == Self::Encrypt,
             "--degrees" | "--angle" => self == Self::Rotate,

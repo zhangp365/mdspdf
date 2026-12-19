@@ -1565,14 +1565,8 @@ fn blind_revision_extraction_split_and_baseline_positional_outputs() {
     assert!(!body.contains("source page 1") && body.contains("source page 4"));
 
     let base_out = dir.path().join("baseline.json");
-    report(
-        &[
-            "baseline".as_ref(),
-            source.as_os_str(),
-            base_out.as_os_str(),
-        ],
-        0,
-    );
+    let baseline = report(&[source.as_os_str(), base_out.as_os_str()], 0);
+    assert_eq!(baseline["operation"], "baseline");
     let base: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&base_out).unwrap()).unwrap();
     assert_eq!(base["pages"], 4);
@@ -1589,6 +1583,42 @@ fn blind_revision_extraction_split_and_baseline_positional_outputs() {
         0,
     );
     assert_eq!(split["outputs"].as_array().unwrap().len(), 2);
+
+    let summary_dir = dir.path().join("summary-parts");
+    let split_text = run(&[
+        "split".as_ref(),
+        source.as_os_str(),
+        "--parts-size".as_ref(),
+        "3".as_ref(),
+        "--outdir".as_ref(),
+        summary_dir.as_os_str(),
+    ]);
+    assert!(split_text.status.success());
+    assert!(split_text.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&split_text.stderr);
+    assert!(
+        stderr.contains("split: split 4 pages into 2 files"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("summary-parts"), "{stderr}");
+
+    for (cmd, flag) in [("encrypt", "--user-password"), ("decrypt", "--password")] {
+        let secret = "synthetic-password-for-regression";
+        let raw_password = run(&[
+            cmd.as_ref(),
+            source.as_os_str(),
+            "--unknown".as_ref(),
+            format!("{flag}={secret}").as_ref(),
+            "--json".as_ref(),
+        ]);
+        assert_eq!(raw_password.status.code(), Some(2));
+        let stdout = String::from_utf8_lossy(&raw_password.stdout);
+        let stderr = String::from_utf8_lossy(&raw_password.stderr);
+        let error: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(error["error"]["code"], "invalid_arguments");
+        assert!(stderr.contains("Never read password file contents"));
+        assert!(!stdout.contains(secret) && !stderr.contains(secret));
+    }
 
     let img_pdf = dir.path().join("img.pdf");
     images::readable_fixture(&img_pdf);
@@ -1706,7 +1736,14 @@ fn blind_revision_removes_skill_and_keeps_strict_option_errors() {
 
     for bad in [
         vec!["split", "source.pdf", "--to", "pages"],
-        vec!["split", "source.pdf", "--outdir", "parts"],
+        vec![
+            "rotate",
+            "source.pdf",
+            "--degrees",
+            "90",
+            "--outdir",
+            "out.pdf",
+        ],
         vec!["--encrypt", "source.pdf", "out.pdf"],
         vec!["--pandoc", "notes.md", "-o", "notes.html"],
     ] {

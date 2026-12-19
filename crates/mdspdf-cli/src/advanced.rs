@@ -123,7 +123,7 @@ pub fn execute(
         return Ok(0);
     }
     if command == ExplicitCommand::Qpdf {
-        return qpdf(forwarded, deadline);
+        return qpdf(raw, index, deadline);
     }
     let task = mdspdf_core::create_task_dir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
@@ -190,16 +190,35 @@ fn requests_help(args: &[OsString], value_options: &[&str]) -> bool {
     false
 }
 
-fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
+fn qpdf(raw: &[OsString], command_index: usize, deadline: Budget) -> Result<u8, Failure> {
     let mut config = json!({});
     let mut input = None;
     let mut positional = false;
     let mut action = false;
-    for arg in args {
+    for (index, arg) in raw.iter().enumerate().skip(command_index + 1) {
         let text = arg
             .to_str()
             .ok_or_else(|| unsupported("qpdf arguments must be valid UTF-8"))?;
         if text == "--" && !positional {
+            if (!action || index + 2 < raw.len())
+                && raw
+                    .get(index + 1)
+                    .and_then(|arg| arg.to_str())
+                    .is_some_and(|option| {
+                        option.starts_with("--") && parse_qpdf_option(option).is_ok()
+                    })
+            {
+                let retry = raw
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != index)
+                    .map(|(_, arg)| arg.to_string_lossy())
+                    .collect::<Vec<_>>();
+                return Err(Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    "do not place -- before qpdf options. Put inspection options directly after qpdf, e.g. `mdspdf qpdf --show-npages in.pdf`",
+                ).with_details(json!({"suggestions": [retry]})));
+            }
             positional = true;
             continue;
         }
@@ -626,6 +645,46 @@ fn expand_path_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qpdf_options_after_separator_suggest_a_direct_retry() {
+        for option in [
+            "--show-npages",
+            "--check",
+            "--show-pages",
+            "--show-object=1,0",
+        ] {
+            let raw = [
+                "mdspdf",
+                "--timeout-seconds",
+                "5",
+                "qpdf",
+                "--",
+                option,
+                "source.pdf",
+            ]
+            .map(OsString::from);
+            let error =
+                qpdf(&raw, 3, Budget::after(std::time::Duration::from_secs(5))).unwrap_err();
+            assert_eq!(error.code, "invalid_arguments");
+            assert!(
+                error
+                    .message
+                    .contains("do not place -- before qpdf options")
+            );
+            assert_eq!(
+                error.details["suggestions"],
+                json!([[
+                    "mdspdf",
+                    "--timeout-seconds",
+                    "5",
+                    "qpdf",
+                    option,
+                    "source.pdf"
+                ]])
+            );
+        }
+    }
 
     #[test]
     fn help_detection_respects_double_dash_and_value_options() {

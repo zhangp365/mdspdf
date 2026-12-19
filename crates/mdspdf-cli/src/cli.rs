@@ -4,7 +4,7 @@ use clap::{
 };
 use mdspdf_core::{ErrorCode, Failure, Format, Operation, console, versions};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -23,6 +23,7 @@ Examples:
   mdspdf extract-text report.pdf --pages 2-4 -o out.txt
   mdspdf extract-images report.pdf -o images/
   mdspdf baseline report.pdf -o baseline.json
+  mdspdf report.pdf baseline.json
   mdspdf extract report.pdf --pages 2-4 -o out.txt
 
 Commands: info, validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
@@ -33,7 +34,7 @@ Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (s
 Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
 Trailing positional output for merge is only recognized when the path does not yet exist.
 Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
-PDF: -p/--pages N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
+PDF: -p/--pages N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
 Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
 Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
 Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images
@@ -58,6 +59,16 @@ Paths requiring Pandoc need Pandoc 3.10+ on PATH.
 "#;
 
 const AVAILABLE_COMMANDS: &str = "info, validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline, doctor, licenses (license), qpdf, pandoc";
+
+const PASSWORD_FILE_WARNING: &str = "Never read password file contents or pass raw passwords as CLI arguments; always pass file paths.";
+const RAW_PASSWORD_OPTIONS: &[&str] = &["--password", "--user-password", "--owner-password"];
+
+pub fn missing_arguments() -> Failure {
+    Failure::from_code(
+        ErrorCode::InvalidArguments,
+        "no arguments supplied. Try one of these commands:\n  mdspdf info in.pdf\n  mdspdf convert in.pdf -o out.md\n  mdspdf extract in.pdf -o baseline.json\n  mdspdf qpdf --show-npages in.pdf\nSee `mdspdf --help` for all commands.",
+    )
+}
 
 const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target from the output extension or -t option; add an output extension or use an explicit subcommand:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Extract images: mdspdf extract-images in.pdf -o images/\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
 
@@ -89,10 +100,12 @@ const KNOWN_COMMANDS: &[&str] = &[
 const VALUE_OPTIONS: &[&str] = &[
     "-i",
     "--input",
+    "--in",
     "-o",
     "--output",
     "--out",
     "--output-dir",
+    "--outdir",
     "-f",
     "--from",
     "-t",
@@ -104,6 +117,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--pages-per-part",
     "--pages-per-file",
     "--chunk-size",
+    "--parts-size",
     "--degrees",
     "--angle",
     "--password-file",
@@ -144,6 +158,15 @@ impl ExplicitCommand {
 }
 
 pub fn print_help_command(command: Option<ExplicitCommand>) {
+    let password_help = matches!(
+        command,
+        Some(ExplicitCommand::Operation(
+            Operation::Encrypt | Operation::Decrypt
+        ))
+    );
+    if password_help || command.is_none() {
+        let _ = console::write_stdout_text(&format!("{PASSWORD_FILE_WARNING}\n\n"));
+    }
     let usage = match command {
         Some(ExplicitCommand::Extract) => {
             "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nAuto-routes by output extension or -t: .pdf -> extract-pages (requires --pages); .txt or -t txt/plain -> extract-text; .json -> baseline; .md/.gfm/.markdown/.html/.htm/.docx -> convert. Use `extract-images` explicitly to extract embedded images."
@@ -161,7 +184,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf select in.pdf out.pdf --pages 5,1-3,1\nmdspdf select --input in.pdf --pages 5,1-3,1 --output out.pdf\nmdspdf -i in.pdf -p 5,1-3,1 -o out.pdf\nPreserves requested page order and duplicate pages."
         }
         Some(ExplicitCommand::Operation(Operation::Split)) => {
-            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --output-dir parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-file 5 --output-dir parts/\n--size, --pages-per-part, --pages-per-file, and --chunk-size are aliases for --every; --per-page/--single-page equals --every 1; --out and --output-dir are aliases for --output.\nDefaults to 1 page per file; N must be a positive integer; output must be a new directory."
+            "mdspdf split in.pdf -o parts/\nmdspdf split in.pdf --output-dir parts/\nmdspdf split in.pdf --every 5 -o parts/\nmdspdf split in.pdf --pages-per-file 5 --output-dir parts/\n--size, --pages-per-part, --pages-per-file, --chunk-size, and --parts-size are aliases for --every; --per-page/--single-page equals --every 1; --out and --output-dir are aliases for --output.\nDefaults to 1 page per file; N must be a positive integer; output must be a new directory."
         }
         Some(ExplicitCommand::Operation(Operation::Rotate)) => {
             "mdspdf rotate in.pdf --degrees 90 -o out.pdf\nmdspdf rotate in.pdf out.pdf --angle 90 [--pages 2,4]\n--angle is an alias for --degrees; rotates clockwise by 90, 180, or 270 degrees; optional --pages is treated as a page set."
@@ -170,7 +193,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf validate in.pdf [--json]\nAlias: check. Validates PDF structure without modifying the file."
         }
         Some(ExplicitCommand::Operation(Operation::Baseline)) => {
-            "mdspdf baseline in.pdf -o baseline.json\nmdspdf baseline in.pdf baseline.json\nGenerates a PDF extraction baseline report using the current engine."
+            "mdspdf baseline in.pdf -o baseline.json\nmdspdf in.pdf baseline.json\nGenerates a PDF extraction baseline report using the current engine."
         }
         Some(ExplicitCommand::Operation(Operation::Doctor)) => {
             "mdspdf doctor [--json]\nChecks built-in PDF engines and system Pandoc availability."
@@ -209,13 +232,13 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
 #[command(name = "mdspdf", disable_help_flag = true, disable_version_flag = true)]
 pub struct Args {
     pub inputs: Vec<PathBuf>,
-    #[arg(short = 'i', long = "input")]
+    #[arg(short = 'i', long = "input", alias = "in")]
     pub named_inputs: Vec<PathBuf>,
     #[arg(skip)]
     trailing_positional: bool,
     #[arg(skip)]
     pub output_dir_used: bool,
-    #[arg(short, long, visible_aliases = ["out", "output-dir"])]
+    #[arg(short, long, visible_aliases = ["out", "output-dir"], alias = "outdir")]
     pub output: Option<PathBuf>,
     #[arg(short = 'f', long)]
     pub from: Option<String>,
@@ -223,7 +246,7 @@ pub struct Args {
     pub to: Option<String>,
     #[arg(short = 'p', long)]
     pub pages: Option<String>,
-    #[arg(long, visible_aliases = ["size", "pages-per-part", "pages-per-file", "chunk-size"])]
+    #[arg(long, visible_aliases = ["size", "pages-per-part", "pages-per-file", "chunk-size", "parts-size"])]
     pub every: Option<u32>,
     #[arg(long, visible_alias = "single-page")]
     pub per_page: bool,
@@ -261,30 +284,39 @@ pub struct Args {
     pub version: bool,
 }
 
-fn used_output_dir(raw: &[OsString]) -> bool {
-    let mut i = 1;
-    while i < raw.len() {
-        let text = raw[i].to_string_lossy();
-        if text == "--" {
-            break;
+fn option_name(arg: &OsStr) -> &[u8] {
+    arg.as_encoded_bytes()
+        .split(|&b| b == b'=')
+        .next()
+        .unwrap_or_default()
+}
+
+// Yield arguments before `--`, skipping separate values of recognized options.
+fn argument_indices(raw: &[OsString]) -> impl Iterator<Item = usize> {
+    let mut next = 1;
+    std::iter::from_fn(move || {
+        let index = next;
+        let arg = raw.get(index)?;
+        if arg == "--" {
+            return None;
         }
-        if text == "--output-dir" || text.starts_with("--output-dir=") {
-            return true;
+        next += 1;
+        if arg.to_str().is_some_and(|text| {
+            VALUE_OPTIONS.contains(&text) || RAW_PASSWORD_OPTIONS.contains(&text)
+        }) && raw.get(next).is_some_and(|value| value != "--")
+        {
+            next += 1;
         }
-        if VALUE_OPTIONS.contains(&text.as_ref()) {
-            i += 2;
-            continue;
-        }
-        i += 1;
-    }
-    false
+        Some(index)
+    })
 }
 
 impl Args {
     pub fn parse_args(raw: &[OsString]) -> Result<Self, clap::Error> {
         let matches = Self::command().try_get_matches_from(raw)?;
         let mut args = Self::from_arg_matches(&matches)?;
-        args.output_dir_used = used_output_dir(raw);
+        args.output_dir_used = argument_indices(raw)
+            .any(|i| matches!(option_name(&raw[i]), b"--output-dir" | b"--outdir"));
         let last_positional = matches
             .indices_of("inputs")
             .and_then(|mut indices| indices.next_back());
@@ -333,6 +365,11 @@ impl Args {
         let single_input_output = (is_extract
             || explicit_op.is_some_and(Operation::allows_positional_output))
             && self.inputs.len() == 2;
+        let baseline = command.is_none()
+            && self.from.is_none()
+            && self.to.is_none()
+            && matches!(self.inputs.as_slice(), [input, output]
+                if Format::suffix(input) == Some(Format::Pdf) && has_json_extension(output));
         let merge = self.inputs.len() >= 3
             && matches!(explicit_op, None | Some(Operation::Merge))
             && !is_extract
@@ -346,30 +383,16 @@ impl Args {
                 .inputs
                 .last()
                 .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
-        if conversion || single_input_output || merge {
+        if conversion || single_input_output || baseline || merge {
             self.output = self.inputs.pop();
         }
     }
 }
 
 fn first_positional(raw: &[OsString]) -> Option<(usize, &OsString)> {
-    let mut i = 1;
-    while i < raw.len() {
-        let text = raw[i].to_string_lossy();
-        if text == "--" {
-            break;
-        }
-        if VALUE_OPTIONS.contains(&text.as_ref()) {
-            i += 2;
-            continue;
-        }
-        if text.starts_with('-') {
-            i += 1;
-            continue;
-        }
-        return Some((i, &raw[i]));
-    }
-    None
+    argument_indices(raw)
+        .find(|&i| !raw[i].as_encoded_bytes().starts_with(b"-"))
+        .map(|i| (i, &raw[i]))
 }
 
 pub fn explicit(raw: &[OsString]) -> Option<(usize, ExplicitCommand)> {
@@ -388,22 +411,7 @@ fn parse_explicit_word(word: &str) -> Option<ExplicitCommand> {
 }
 
 pub fn requested_json(raw: &[OsString]) -> bool {
-    let mut i = 1;
-    while i < raw.len() {
-        let text = raw[i].to_string_lossy();
-        if text == "--" {
-            break;
-        }
-        if VALUE_OPTIONS.contains(&text.as_ref()) {
-            i += 2;
-            continue;
-        }
-        if text == "--json" {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    argument_indices(raw).any(|i| raw[i] == "--json")
 }
 
 fn operation_example(operation: Operation) -> &'static str {
@@ -428,25 +436,68 @@ fn operation_example(operation: Operation) -> &'static str {
     }
 }
 
-fn sanitize_clap_error(text: &str, strip_tip: bool) -> String {
-    if !strip_tip {
+pub fn reject_raw_password_args(
+    raw: &[OsString],
+    command: Option<ExplicitCommand>,
+) -> Result<(), Failure> {
+    let password_operation = command
+        .and_then(ExplicitCommand::operation)
+        .filter(|op| matches!(op, Operation::Encrypt | Operation::Decrypt));
+    let found = raw
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .any(|arg| {
+            let raw_long = RAW_PASSWORD_OPTIONS
+                .iter()
+                .any(|name| option_name(arg) == name.as_bytes());
+            let raw_short = password_operation.is_some()
+                && arg
+                    .as_encoded_bytes()
+                    .strip_prefix(b"-")
+                    .is_some_and(|short| {
+                        short.iter().find(|&&b| !matches!(b, b'h' | b'V')) == Some(&b'p')
+                    });
+            raw_long || raw_short
+        });
+    if !found {
+        return Ok(());
+    }
+    // Build the entire diagnostic from static text. Clap errors and retries can contain argv values.
+    let examples = password_operation.map_or_else(
+        || {
+            format!(
+                "{}\n{}",
+                operation_example(Operation::Encrypt),
+                operation_example(Operation::Decrypt)
+            )
+        },
+        |op| operation_example(op).to_owned(),
+    );
+    Err(Failure::from_code(
+        ErrorCode::InvalidArguments,
+        format!(
+            "{PASSWORD_FILE_WARNING} Use --password-file for decryption, or --user-password-file and --owner-password-file for encryption.\n{examples}"
+        ),
+    ))
+}
+
+fn sanitize_clap_error(text: &str, suppress_correction: bool) -> String {
+    if !suppress_correction {
         return text.trim_end().to_owned();
     }
-    let mut lines = Vec::new();
-    let mut prev_blank = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("tip: a similar argument exists:") {
-            continue;
-        }
-        let blank = trimmed.is_empty();
-        if blank && prev_blank {
-            continue;
-        }
-        lines.push(line);
-        prev_blank = blank;
-    }
-    lines.join("\n").trim_end().to_owned()
+    // Clap can also include its correction as a required option in the Usage line.
+    text.lines()
+        .take_while(|line| !line.trim_start().starts_with("Usage:"))
+        .filter(|line| {
+            !line
+                .trim_start()
+                .starts_with("tip: a similar argument exists:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_owned()
 }
 
 fn raw_to_strings(raw: &[OsString]) -> Vec<String> {
@@ -459,65 +510,52 @@ fn verified_suggestion(retry: Vec<OsString>) -> Option<Vec<String>> {
     verify_retry_command(&retry).then(|| raw_to_strings(&retry))
 }
 
-fn remove_flag_occurrence(raw: &[OsString], flag: &str, takes_value: bool) -> Option<(Vec<OsString>, Option<String>)> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    let mut removed = false;
-    let mut captured_value = None;
-    while i < raw.len() {
-        let text = raw[i].to_string_lossy();
-        if i > 0 && text == "--" {
-            out.extend_from_slice(&raw[i..]);
-            break;
-        }
-        if !removed && i > 0 {
-            if text == flag {
-                removed = true;
-                if takes_value {
-                    if let Some(next) = raw.get(i + 1) {
-                        captured_value = Some(next.to_string_lossy().into_owned());
-                        i += 2;
-                        continue;
-                    }
-                }
-                i += 1;
-                continue;
-            } else if let Some(rest) = text.strip_prefix(flag)
-                && let Some(val) = rest.strip_prefix('=')
-            {
-                removed = true;
-                captured_value = Some(val.to_owned());
-                i += 1;
-                continue;
-            }
-        }
-        out.push(raw[i].clone());
-        i += 1;
-    }
-    removed.then_some((out, captured_value))
+fn remove_flag_occurrence(
+    raw: &[OsString],
+    flag: &str,
+    takes_value: bool,
+) -> Option<(Vec<OsString>, Option<String>)> {
+    let index = argument_indices(raw).find(|&i| option_name(&raw[i]) == flag.as_bytes())?;
+    let mut end = index + 1;
+    let option = raw[index].to_string_lossy();
+    let value = if let Some((_, value)) = option.split_once('=') {
+        Some(value.to_owned())
+    } else if takes_value && let Some(value) = raw.get(end).filter(|value| *value != "--") {
+        end += 1;
+        Some(value.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let retry = raw[..index].iter().chain(&raw[end..]).cloned().collect();
+    Some((retry, value))
 }
 
-fn replace_flag_occurrence(raw: &[OsString], invalid: &str, replacement: &str) -> Option<Vec<OsString>> {
+fn replace_flag_occurrence(
+    raw: &[OsString],
+    invalid: &str,
+    replacement: &str,
+) -> Option<Vec<OsString>> {
+    let (index, tail) = argument_indices(raw).find_map(|i| {
+        let tail = raw[i].to_str()?.strip_prefix(invalid)?;
+        (tail.is_empty() || tail.starts_with('=') || invalid == "-p").then_some((i, tail))
+    })?;
     let mut retry = raw.to_vec();
-    let mut replaced = false;
-    for word in retry.iter_mut().skip(1) {
-        let text = word.to_string_lossy();
-        if text == "--" {
-            break;
-        }
-        if text == invalid {
-            *word = OsString::from(replacement);
-            replaced = true;
-            break;
-        } else if let Some(rest) = text.strip_prefix(invalid)
-            && rest.starts_with('=')
-        {
-            *word = OsString::from(format!("{replacement}{rest}"));
-            replaced = true;
-            break;
-        }
+    retry[index] = if tail.is_empty() {
+        OsString::from(replacement)
+    } else {
+        OsString::from(format!(
+            "{replacement}={}",
+            tail.strip_prefix('=').unwrap_or(tail)
+        ))
+    };
+    Some(retry)
+}
+
+fn with_retry(mut failure: Failure, retry: Option<Vec<OsString>>) -> Failure {
+    if let Some(suggestion) = retry.and_then(verified_suggestion) {
+        failure.details["suggestions"] = serde_json::json!([suggestion]);
     }
-    replaced.then_some(retry)
+    failure
 }
 
 fn diagnose_targeted_parse_error(
@@ -525,6 +563,44 @@ fn diagnose_targeted_parse_error(
     raw: &[OsString],
     explicit_cmd: Option<ExplicitCommand>,
 ) -> Option<Failure> {
+    let operation = explicit_cmd.and_then(ExplicitCommand::operation);
+    let (message, retry) = match (explicit_cmd, invalid) {
+        (None | Some(ExplicitCommand::Operation(Operation::Baseline)), "--baseline") => {
+            let retry = replace_flag_occurrence(raw, invalid, "-o").map(|mut retry| {
+                if explicit_cmd.is_none() {
+                    retry.insert(1, OsString::from("baseline"));
+                }
+                retry
+            });
+            (
+                "use `mdspdf baseline in.pdf -o baseline.json` to write a baseline JSON file",
+                retry,
+            )
+        }
+        (None | Some(ExplicitCommand::Operation(Operation::Convert)), "--format") => (
+            "use -t/--to to specify the output format, e.g. `mdspdf convert in.pdf -t md -o out.md`",
+            replace_flag_occurrence(raw, invalid, "-t"),
+        ),
+        (None, "--info") => {
+            let retry = remove_flag_occurrence(raw, invalid, false).map(|(mut retry, _)| {
+                retry.insert(1, OsString::from("info"));
+                retry
+            });
+            ("use `mdspdf info in.pdf` to inspect PDF metadata", retry)
+        }
+        (Some(ExplicitCommand::Operation(Operation::ExtractImages)), "--all") => (
+            "extract-images exports embedded images from all pages by default; remove --all. Example: mdspdf extract-images in.pdf -o images/",
+            remove_flag_occurrence(raw, invalid, false).map(|(retry, _)| retry),
+        ),
+        _ => ("", None),
+    };
+    if !message.is_empty() {
+        let failure = match operation {
+            Some(op) => op_fail(op, message),
+            None => Failure::from_code(ErrorCode::InvalidArguments, message),
+        };
+        return Some(with_retry(failure, retry));
+    }
     if explicit_cmd.is_none() && invalid == "--license" {
         let mut failure = Failure::from_code(
             ErrorCode::InvalidArguments,
@@ -595,34 +671,38 @@ fn diagnose_targeted_parse_error(
             }
             return Some(failure);
         }
-        if invalid == "--format" {
-            if let Some((retry, value)) = remove_flag_occurrence(raw, "--format", true) {
-                let is_plain = value
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("plain") || v.eq_ignore_ascii_case("text"));
-                if is_plain || explicit_cmd == Some(ExplicitCommand::Operation(Operation::ExtractText)) {
-                    let mut failure = Failure::from_code(
-                        ErrorCode::InvalidArguments,
-                        format!(
-                            "extract-text outputs plain text by default; --format is not needed. {}",
-                            operation_example(Operation::ExtractText)
-                        ),
-                    );
-                    if is_plain {
-                        if let Some(suggestion) = verified_suggestion(retry.clone()) {
-                            failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
-                        } else if explicit_cmd == Some(ExplicitCommand::Extract)
-                            && let Some((idx, ExplicitCommand::Extract)) = explicit(&retry)
-                        {
-                            let mut alt = retry;
-                            alt[idx] = OsString::from("extract-text");
-                            if let Some(suggestion) = verified_suggestion(alt) {
-                                failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
-                            }
+        if invalid == "--format"
+            && let Some((retry, value)) = remove_flag_occurrence(raw, "--format", true)
+        {
+            let is_plain = value
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("plain") || v.eq_ignore_ascii_case("text"));
+            if is_plain || explicit_cmd == Some(ExplicitCommand::Operation(Operation::ExtractText))
+            {
+                let mut failure = Failure::from_code(
+                    ErrorCode::InvalidArguments,
+                    format!(
+                        "extract-text outputs plain text by default; --format is not needed. {}",
+                        operation_example(Operation::ExtractText)
+                    ),
+                );
+                if is_plain {
+                    if let Some(suggestion) = verified_suggestion(retry.clone()) {
+                        failure =
+                            failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
+                    } else if explicit_cmd == Some(ExplicitCommand::Extract)
+                        && let Some((idx, ExplicitCommand::Extract)) = explicit(&retry)
+                    {
+                        let mut alt = retry;
+                        alt[idx] = OsString::from("extract-text");
+                        if let Some(suggestion) = verified_suggestion(alt) {
+                            failure = failure
+                                .with_details(serde_json::json!({"suggestions": [suggestion]}));
                         }
                     }
                     return Some(failure);
                 }
+                return Some(failure);
             }
         }
     }
@@ -642,32 +722,33 @@ fn diagnose_targeted_parse_error(
             }
             return Some(failure);
         }
-        if invalid == "--direction" {
-            if let Some((retry, value)) = remove_flag_occurrence(raw, "--direction", true) {
-                let is_cw = value
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("clockwise") || v.eq_ignore_ascii_case("cw"));
-                if is_cw {
-                    let mut failure = Failure::from_code(
-                        ErrorCode::InvalidArguments,
-                        format!(
-                            "rotate rotates clockwise by default; --direction is not needed. {}",
-                            operation_example(Operation::Rotate)
-                        ),
-                    );
-                    if let Some(suggestion) = verified_suggestion(retry) {
-                        failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
-                    }
-                    return Some(failure);
-                }
-                return Some(Failure::from_code(
+        if invalid == "--direction"
+            && let Some((retry, value)) = remove_flag_occurrence(raw, "--direction", true)
+        {
+            let is_cw = value.as_deref().is_some_and(|v| {
+                v.eq_ignore_ascii_case("clockwise") || v.eq_ignore_ascii_case("cw")
+            });
+            if is_cw {
+                let mut failure = Failure::from_code(
                     ErrorCode::InvalidArguments,
                     format!(
                         "rotate only supports clockwise rotation (--degrees 90|180|270); --direction is not needed (use --degrees 270 for 90 degrees counterclockwise). {}",
                         operation_example(Operation::Rotate)
                     ),
-                ));
+                );
+                if let Some(suggestion) = verified_suggestion(retry) {
+                    failure =
+                        failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
+                }
+                return Some(failure);
             }
+            return Some(Failure::from_code(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "rotate only supports clockwise rotation (--degrees 90|180|270); --direction is not needed (use --degrees 270 for 90 degrees counterclockwise). {}",
+                    operation_example(Operation::Rotate)
+                ),
+            ));
         }
     }
     None
@@ -689,7 +770,14 @@ pub fn parse_error(error: clap::Error, raw: &[OsString], explicit_cmd: Option<Ex
         Some(ContextValue::Strings(s)) => s.first().map(String::as_str),
         _ => None,
     };
-    let disallowed_tip = operation.is_some_and(|op| correction.is_some_and(|c| !op.allows_option(c)));
+    let disallowed_tip = operation.is_some_and(|op| {
+        correction.is_some_and(|c| {
+            !op.allows_option(c)
+                || (op == Operation::Split
+                    && c == "--password-file"
+                    && !invalid.is_some_and(|flag| flag.starts_with("--pass")))
+        })
+    });
     let mut message = sanitize_clap_error(&error.to_string(), disallowed_tip);
     if let Some(op) = operation {
         message.push('\n');
@@ -698,18 +786,14 @@ pub fn parse_error(error: clap::Error, raw: &[OsString], explicit_cmd: Option<Ex
         message.push('\n');
         message.push_str(EXTRACT_AMBIGUOUS_HELP);
     }
-    let mut failure = Failure::from_code(ErrorCode::InvalidArguments, message);
+    let failure = Failure::from_code(ErrorCode::InvalidArguments, message);
     let (Some(invalid), Some(correction)) = (invalid, correction) else {
         return failure;
     };
     if disallowed_tip {
         return failure;
     }
-    if let Some(retry) = replace_flag_occurrence(raw, invalid, correction) {
-        let suggestion = raw_to_strings(&retry);
-        failure = failure.with_details(serde_json::json!({"suggestions": [suggestion]}));
-    }
-    failure
+    with_retry(failure, replace_flag_occurrence(raw, invalid, correction))
 }
 
 #[derive(Debug)]
@@ -719,7 +803,14 @@ pub struct Route {
     pub target: Option<Format>,
 }
 
-pub fn route(args: &Args, explicit: Option<ExplicitCommand>, raw: &[OsString]) -> Result<Route, Failure> {
+pub fn route(
+    args: &Args,
+    explicit: Option<ExplicitCommand>,
+    raw: &[OsString],
+) -> Result<Route, Failure> {
+    if raw.len() == 1 {
+        return Err(missing_arguments());
+    }
     let source = if args.inputs.len() == 1 {
         Format::resolve(
             args.inputs.first().map(PathBuf::as_path),
@@ -732,7 +823,7 @@ pub fn route(args: &Args, explicit: Option<ExplicitCommand>, raw: &[OsString]) -
     let from_extract = explicit == Some(ExplicitCommand::Extract);
     let operation = select_operation(args, explicit, source, target, raw)?;
     validate_inputs(args, operation)?;
-    validate_flags(args, operation, from_extract)?;
+    validate_flags(args, operation, from_extract, raw)?;
     if operation == Operation::Convert {
         validate_convert(args, source, target)?;
     }
@@ -742,6 +833,48 @@ pub fn route(args: &Args, explicit: Option<ExplicitCommand>, raw: &[OsString]) -
         source,
         target,
     })
+}
+
+fn has_json_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
+fn ambiguous_extract(args: &Args) -> Failure {
+    let mut failure = Failure::from_code(ErrorCode::InvalidArguments, EXTRACT_AMBIGUOUS_HELP);
+    if let [input] = args.inputs.as_slice() {
+        let suggestions = [
+            (Operation::Baseline, "baseline.json"),
+            (Operation::ExtractText, "out.txt"),
+        ]
+        .into_iter()
+        .filter_map(|(operation, output)| {
+            let mut retry = vec![OsString::from("mdspdf"), operation.as_str().into()];
+            let input_after_separator = input.as_os_str().as_encoded_bytes().starts_with(b"-");
+            if !input_after_separator {
+                retry.push(input.as_os_str().to_owned());
+            }
+            retry.extend([OsString::from("-o"), output.into()]);
+            if let Some(file) = &args.password_file {
+                retry.extend([
+                    OsString::from("--password-file"),
+                    file.as_os_str().to_owned(),
+                ]);
+            }
+            if operation == Operation::ExtractText
+                && let Some(pages) = &args.pages
+            {
+                retry.extend([OsString::from("--pages"), pages.into()]);
+            }
+            if input_after_separator {
+                retry.extend([OsString::from("--"), input.as_os_str().to_owned()]);
+            }
+            verified_suggestion(retry)
+        })
+        .collect::<Vec<_>>();
+        failure.details["suggestions"] = serde_json::json!(suggestions);
+    }
+    failure
 }
 
 fn resolve_extract_operation(args: &Args) -> Result<Operation, Failure> {
@@ -770,10 +903,7 @@ fn resolve_extract_operation(args: &Args) -> Result<Operation, Failure> {
     ) {
         return Ok(Operation::Convert);
     }
-    Err(Failure::from_code(
-        ErrorCode::InvalidArguments,
-        EXTRACT_AMBIGUOUS_HELP,
-    ))
+    Err(ambiguous_extract(args))
 }
 
 fn select_operation(
@@ -790,6 +920,13 @@ fn select_operation(
     }
     if args.from.is_some() && args.to.is_some() {
         return Ok(Operation::Convert);
+    }
+    if source == Some(Format::Pdf)
+        && args.output.as_deref().is_some_and(has_json_extension)
+        && args.from.is_none()
+        && args.to.is_none()
+    {
+        return Ok(Operation::Baseline);
     }
     if args.inputs.len() == 1
         && source == Some(Format::Pdf)
@@ -847,6 +984,15 @@ fn diagnose_unknown_subcommand(args: &Args, raw: &[OsString]) -> Option<Failure>
     }
     if args.inputs.len() == 1 && (args.from.is_some() || args.to.is_some()) {
         return None;
+    }
+    if word == "version" {
+        return Some(
+            Failure::from_code(
+                ErrorCode::InvalidArguments,
+                "use `mdspdf --version` to print version information",
+            )
+            .with_details(serde_json::json!({"suggestions": [["mdspdf", "--version"]]})),
+        );
     }
     if let Some(suggested) = suggest_subcommand(word) {
         let mut retry = raw.to_vec();
@@ -935,19 +1081,26 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 fn verify_retry_command(retry_raw: &[OsString]) -> bool {
-    let Some((index, cmd)) = explicit(retry_raw) else {
-        return false;
-    };
-    if !matches!(cmd, ExplicitCommand::Operation(_) | ExplicitCommand::Extract) {
+    let mut normalized = retry_raw.to_vec();
+    let command = explicit(retry_raw);
+    if let Some((index, cmd)) = command {
+        if !matches!(
+            cmd,
+            ExplicitCommand::Operation(_) | ExplicitCommand::Extract
+        ) {
+            return false;
+        }
+        normalized.remove(index);
+    }
+    let cmd = command.map(|(_, cmd)| cmd);
+    if reject_raw_password_args(retry_raw, cmd).is_err() {
         return false;
     }
-    let mut normalized = retry_raw.to_vec();
-    normalized.remove(index);
     let Ok(mut args) = Args::parse_args(&normalized) else {
         return false;
     };
-    args.infer_output(Some(cmd));
-    route(&args, Some(cmd), retry_raw).is_ok()
+    args.infer_output(cmd);
+    route(&args, cmd, retry_raw).is_ok()
 }
 
 fn op_fail(operation: Operation, message: &str) -> Failure {
@@ -997,7 +1150,12 @@ fn validate_password_flags(args: &Args, operation: Operation) -> Result<(), Fail
     Ok(())
 }
 
-fn validate_flags(args: &Args, operation: Operation, from_extract: bool) -> Result<(), Failure> {
+fn validate_flags(
+    args: &Args,
+    operation: Operation,
+    from_extract: bool,
+    raw: &[OsString],
+) -> Result<(), Failure> {
     validate_password_flags(args, operation)?;
     if args.output_dir_used && !matches!(operation, Operation::Split | Operation::ExtractImages) {
         return Err(op_fail(
@@ -1031,6 +1189,21 @@ fn validate_flags(args: &Args, operation: Operation, from_extract: bool) -> Resu
         return Err(op_fail(
             operation,
             "--per-page/--single-page conflicts with --every; do not specify --every other than 1 when splitting per page",
+        ));
+    }
+    if operation == Operation::Split
+        && args.pages.as_deref().is_some_and(|pages| {
+            pages.bytes().all(|b| b.is_ascii_digit()) && pages.parse::<u32>().is_ok_and(|n| n > 0)
+        })
+    {
+        let retry = replace_flag_occurrence(raw, "--pages", "--every")
+            .or_else(|| replace_flag_occurrence(raw, "-p", "--every"));
+        return Err(with_retry(
+            op_fail(
+                operation,
+                "split does not support --pages for chunk size; --pages selects page ranges, while --every sets pages per part",
+            ),
+            retry,
         ));
     }
     if args.every.is_some() && operation != Operation::Split
@@ -1173,10 +1346,225 @@ mod tests {
             normalized.remove(*i);
         }
         let cmd = command.map(|(_, cmd)| cmd);
-        let mut args = Args::parse_args(&normalized)
-            .map_err(|error| parse_error(error, &raw, cmd))?;
+        reject_raw_password_args(&raw, cmd)?;
+        let mut args =
+            Args::parse_args(&normalized).map_err(|error| parse_error(error, &raw, cmd))?;
         args.infer_output(cmd);
         route(&args, cmd, &raw).map(|r| r.operation)
+    }
+
+    #[test]
+    fn raw_passwords_are_rejected_before_other_parse_errors() {
+        let secret = "synthetic-password-for-regression";
+        for command in ["encrypt", "decrypt"] {
+            for flag in ["--password", "--user-password", "--owner-password", "-p"] {
+                for words in [
+                    vec![command, "in.pdf", flag, secret, "--json"],
+                    vec![
+                        command,
+                        "in.pdf",
+                        "--unknown",
+                        &format!("{flag}={secret}"),
+                        "--json",
+                    ],
+                ] {
+                    let failure = selected(&words).unwrap_err();
+                    assert_eq!(failure.code, "invalid_arguments");
+                    assert!(failure.message.contains(PASSWORD_FILE_WARNING));
+                    assert!(!failure.report(Some(command)).to_string().contains(secret));
+                }
+            }
+        }
+        for words in [
+            vec!["--password", secret, "in.pdf"],
+            vec!["--owner-password", secret, "encrypt", "in.pdf"],
+            vec!["decrypt", "in.pdf", &format!("-hp{secret}")],
+        ] {
+            let failure = selected(&words).unwrap_err();
+            assert!(failure.message.contains(PASSWORD_FILE_WARNING));
+            assert!(!failure.report(None).to_string().contains(secret));
+        }
+        assert!(selected(&["info", "--", "--password=literal.pdf"]).is_ok());
+        assert!(selected(&["-p", "5", "source.pdf", "-o", "out.pdf"]).is_ok());
+    }
+
+    #[test]
+    fn blind_retest_discovery_and_retry_commands() {
+        for (words, expected) in [
+            (&["source.pdf", "baseline.json"][..], Operation::Baseline),
+            (
+                &["--in", "source.PDF", "BASELINE.JSON"],
+                Operation::Baseline,
+            ),
+            (&["source.pdf", "-o", "baseline.json"], Operation::Baseline),
+            (
+                &[
+                    "split",
+                    "--input",
+                    "source.pdf",
+                    "--parts-size",
+                    "5",
+                    "--output-dir",
+                    "parts",
+                ],
+                Operation::Split,
+            ),
+            (
+                &["--in", "source.pdf", "split", "--outdir=parts"],
+                Operation::Split,
+            ),
+            (
+                &["extract_images", "source.pdf", "--outdir", "images"],
+                Operation::ExtractImages,
+            ),
+            (
+                &["extract_text", "source.pdf", "-o", "out.txt"],
+                Operation::ExtractText,
+            ),
+            (
+                &["extract_pages", "source.pdf", "-p", "1", "-o", "out.pdf"],
+                Operation::ExtractPages,
+            ),
+        ] {
+            assert_eq!(selected(words).unwrap(), expected);
+        }
+        assert!(selected(&["split", "source.pdf", "--parts-size", "0", "-o", "parts"]).is_err());
+        assert!(
+            selected(&[
+                "rotate",
+                "source.pdf",
+                "--degrees",
+                "90",
+                "--outdir",
+                "out.pdf"
+            ])
+            .is_err()
+        );
+        assert!(selected(&["info", "source.pdf", "--parts-size", "5"]).is_err());
+        assert!(selected(&["source.pdf", "-i", "another.json"]).is_err());
+
+        for (words, diagnostic, retry) in [
+            (
+                &["source.pdf", "--baseline", "capture.json"][..],
+                "mdspdf baseline",
+                &["baseline", "source.pdf", "-o", "capture.json"][..],
+            ),
+            (
+                &["source.pdf", "--info"],
+                "mdspdf info",
+                &["info", "source.pdf"],
+            ),
+            (
+                &["source.pdf", "--format=txt", "-o", "out.txt"],
+                "-t/--to",
+                &["source.pdf", "-t=txt", "-o", "out.txt"],
+            ),
+            (
+                &["convert", "source.pdf", "--format", "md"],
+                "-t/--to",
+                &["convert", "source.pdf", "-t", "md"],
+            ),
+            (
+                &["extract-images", "source.pdf", "--all", "-o", "images"],
+                "all pages by default",
+                &["extract-images", "source.pdf", "-o", "images"],
+            ),
+            (
+                &[
+                    "split",
+                    "source.pdf",
+                    "--pages",
+                    "5",
+                    "--output-dir",
+                    "parts",
+                ],
+                "--pages selects page ranges",
+                &[
+                    "split",
+                    "source.pdf",
+                    "--every",
+                    "5",
+                    "--output-dir",
+                    "parts",
+                ],
+            ),
+            (
+                &["split", "source.pdf", "-p5", "-o", "parts"],
+                "--every sets pages per part",
+                &["split", "source.pdf", "--every=5", "-o", "parts"],
+            ),
+            (&["version"], "mdspdf --version", &["--version"]),
+        ] {
+            let failure = selected(words).unwrap_err();
+            assert_eq!(failure.code, "invalid_arguments");
+            assert!(failure.message.contains(diagnostic), "{words:?}: {failure}");
+            let retry = std::iter::once("mdspdf")
+                .chain(retry.iter().copied())
+                .collect::<Vec<_>>();
+            assert_eq!(failure.details["suggestions"], serde_json::json!([retry]));
+        }
+        let failure = selected(&["source.pdf", "--format", "unknown"]).unwrap_err();
+        assert!(failure.message.contains("-t/--to"));
+        assert!(failure.details["suggestions"].is_null());
+        let failure =
+            selected(&["split", "source.pdf", "--pages", "1-5", "-o", "parts"]).unwrap_err();
+        assert!(failure.details["suggestions"].is_null());
+        let typo = selected(&[
+            "split",
+            "source.pdf",
+            "--assword-file",
+            "pw.txt",
+            "-o",
+            "parts",
+        ])
+        .unwrap_err();
+        assert!(!typo.message.contains("--password-file"));
+        assert!(typo.details["suggestions"].is_null());
+        let password_typo = selected(&[
+            "split",
+            "source.pdf",
+            "--passwor-file",
+            "pw.txt",
+            "-o",
+            "parts",
+        ])
+        .unwrap_err();
+        assert_eq!(
+            password_typo.details["suggestions"],
+            serde_json::json!([[
+                "mdspdf",
+                "split",
+                "source.pdf",
+                "--password-file",
+                "pw.txt",
+                "-o",
+                "parts"
+            ],])
+        );
+
+        for args in [
+            &["extract", "my source.pdf"][..],
+            &["extract", "my source.pdf", "--json"],
+        ] {
+            assert_eq!(
+                selected(args).unwrap_err().details["suggestions"],
+                serde_json::json!([
+                    ["mdspdf", "baseline", "my source.pdf", "-o", "baseline.json"],
+                    ["mdspdf", "extract-text", "my source.pdf", "-o", "out.txt"],
+                ])
+            );
+        }
+        let bare = selected(&[]).unwrap_err();
+        assert_eq!(bare.exit, 2);
+        for example in [
+            "mdspdf info",
+            "mdspdf convert",
+            "mdspdf extract",
+            "mdspdf qpdf",
+            "mdspdf --help",
+        ] {
+            assert!(bare.message.contains(example));
+        }
     }
 
     #[test]

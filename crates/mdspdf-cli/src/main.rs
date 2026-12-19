@@ -52,11 +52,32 @@ fn main() -> ExitCode {
     }));
     let code = match outcome {
         Ok(Ok(code)) => code,
-        Ok(Err(error)) => {
+        Ok(Err(mut error)) => {
+            if let Some(suggestions) = error
+                .details
+                .get_mut("suggestions")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                let program_path = raw[0].to_string_lossy();
+                for suggestion in suggestions {
+                    if let Some(program) = suggestion.get_mut(0)
+                        && program
+                            .as_str()
+                            .is_some_and(|program| program == program_path)
+                    {
+                        *program = serde_json::json!("mdspdf");
+                    }
+                }
+            }
             if json {
                 let _ = write_json(&error.report(operation.as_deref()));
             }
             let _ = console::write_stderr_text(&format!("{error}\n"));
+            if !json && let Some(suggestions) = error.details["suggestions"].as_array() {
+                for suggestion in suggestions {
+                    let _ = console::write_stderr_text(&format!("Retry arguments: {suggestion}\n"));
+                }
+            }
             error.exit
         }
         Err(_) => {
@@ -185,6 +206,13 @@ fn dispatch(
     if raw.get(1).is_some_and(|s| s == "__panic") {
         panic!("injected Rust panic");
     }
+    let explicit_cmd = explicit.map(|(_, cmd)| cmd);
+    let native_args = if let Some((index, _)) = explicit.filter(|_| is_advanced) {
+        &raw[..index]
+    } else {
+        raw
+    };
+    cli::reject_raw_password_args(native_args, explicit_cmd)?;
     if let Some((index, ExplicitCommand::Help)) = explicit {
         return run_help(raw, index);
     }
@@ -197,7 +225,6 @@ fn dispatch(
     if let Some((index, _)) = explicit {
         normalized.remove(index);
     }
-    let explicit_cmd = explicit.map(|(_, cmd)| cmd);
     let mut args = cli::Args::parse_args(&normalized)
         .map_err(|error| cli::parse_error(error, raw, explicit_cmd))?;
     if args.help {
@@ -303,6 +330,8 @@ fn render_result(
         let pretty = serde_json::to_string_pretty(report)
             .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
         let _ = console::write_stdout_text(&format!("{pretty}\n"));
+    } else if let Some(summary) = output_summary(operation, report) {
+        let _ = console::write_stderr_text(&summary);
     } else if report["outputs"].as_array().is_some_and(|s| !s.is_empty()) {
         let _ = console::write_stderr_text(&format!("Generated {}\n", report["outputs"]));
     }
@@ -310,6 +339,38 @@ fn render_result(
         let _ = console::write_stderr_text(&format!("Warning: {warning}\n"));
     }
     Ok(code)
+}
+
+fn output_summary(operation: Operation, report: &serde_json::Value) -> Option<String> {
+    let output = report["outputs"].get(0);
+    let destination = output.map_or_else(|| "stdout".to_owned(), ToString::to_string);
+    match operation {
+        Operation::Rotate => Some(format!(
+            "rotate: rotated {} pages by {} degrees clockwise. Output: {destination}\n",
+            report["rotated_pages"].as_array()?.len(),
+            report["degrees"].as_u64()?,
+        )),
+        Operation::Split => {
+            let parts = report["parts"].as_array()?;
+            let pages: usize = parts
+                .iter()
+                .filter_map(|part| part["pages"].as_array().map(Vec::len))
+                .sum();
+            Some(format!(
+                "split: split {pages} pages into {} files. Output directory: {}\n",
+                parts.len(),
+                report["output_directory"],
+            ))
+        }
+        Operation::ExtractPages => Some(format!(
+            "extract-pages: extracted {} pages. Output: {destination}\n",
+            report["pages"].as_u64()?,
+        )),
+        Operation::Baseline => Some(format!(
+            "baseline: wrote extraction baseline. Output: {destination}\n"
+        )),
+        _ => None,
+    }
 }
 
 fn write_json(value: &serde_json::Value) -> io::Result<()> {
