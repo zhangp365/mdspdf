@@ -161,16 +161,19 @@ impl Operation {
             "--json" | "--timeout-seconds" | "-h" | "--help" | "-V" | "--version" => true,
             "-i" | "--input" => !self.expects_no_inputs(),
             "-o" | "--output" | "--out" => !self.rejects_output(),
+            "--output-dir" => matches!(self, Self::Split | Self::ExtractImages),
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
             | "--docx-template" | "--no-images" => self == Self::Convert,
             "-p" | "--pages" => self.allows_pages(),
-            "--every" | "--size" | "--pages-per-part" => self == Self::Split,
+            "--every" | "--size" | "--pages-per-part" | "--pages-per-file" | "--chunk-size"
+            | "--per-page" | "--single-page" => self == Self::Split,
             "--password-file" => !self.expects_no_inputs(),
             "--user-password-file" | "--owner-password-file" => self == Self::Encrypt,
             "--degrees" | "--angle" => self == Self::Rotate,
             "--force" => self.allows_force(),
             "--ignore-signatures" => self.is_pdf_rewrite(),
             "--allow-partial" => matches!(self, Self::Convert | Self::ExtractText),
+            "--summary" => self == Self::Licenses,
             _ => false,
         }
     }
@@ -325,7 +328,7 @@ impl Format {
             "markdown" => Ok(Self::Markdown),
             "txt" | "plain" => Ok(Self::Txt),
             "docx" => Ok(Self::Docx),
-            "html" => Ok(Self::Html),
+            "html" | "htm" => Ok(Self::Html),
             _ => Err(Failure::from_code(
                 ErrorCode::UnsupportedFormat,
                 format!("不支持的格式：{text}"),

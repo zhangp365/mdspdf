@@ -66,6 +66,7 @@ impl PageSelection {
                 return Err(invalid());
             }
             let (start, end, step) = match item {
+                "all" if count > 0 => (1, count, 1),
                 "last" if count > 0 => (count, count, 1),
                 "odd" => (1, count, 2),
                 "even" => (2, count, 2),
@@ -124,6 +125,8 @@ mod tests {
         assert_eq!(read("5,1-3,1", PageOrder::Sequence), [5, 1, 2, 3, 1]);
         assert_eq!(read("5,1-3,1", PageOrder::Set), [1, 2, 3, 5]);
         assert_eq!(read("-2,4-,odd,even,last", PageOrder::Set), [1, 2, 3, 4, 5]);
+        assert_eq!(read("all", PageOrder::Set), [1, 2, 3, 4, 5]);
+        assert_eq!(read("all", PageOrder::Sequence), [1, 2, 3, 4, 5]);
         for s in ["0", "01", "3-1", "6", "1,,2", "-", "1-2-3", "odd,", " 1"] {
             assert!(
                 PageSelection::parse(Some(s), 5, PageOrder::Sequence).is_err(),
@@ -131,5 +134,6 @@ mod tests {
             );
         }
         assert!(PageSelection::parse(Some("even"), 1, PageOrder::Set).is_err());
+        assert!(PageSelection::parse(Some("all"), 0, PageOrder::Set).is_err());
     }
 }

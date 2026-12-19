@@ -197,11 +197,11 @@ fn dispatch(
     if let Some((index, _)) = explicit {
         normalized.remove(index);
     }
-    let explicit_op = explicit.and_then(|(_, cmd)| cmd.operation());
+    let explicit_cmd = explicit.map(|(_, cmd)| cmd);
     let mut args = cli::Args::parse_args(&normalized)
-        .map_err(|error| cli::parse_error(error, raw, explicit_op))?;
+        .map_err(|error| cli::parse_error(error, raw, explicit_cmd))?;
     if args.help {
-        cli::print_help(explicit_op);
+        cli::print_help_command(explicit_cmd);
         return Ok(0);
     }
     if args.version {
@@ -218,17 +218,28 @@ fn dispatch(
         let _ = console::write_stdout_text(&text);
         return Ok(0);
     }
-    args.infer_output(explicit_op);
-    let route = cli::route(&args, explicit_op, raw)?;
+    args.infer_output(explicit_cmd);
+    let route = cli::route(&args, explicit_cmd, raw)?;
     *operation = Some(route.operation.as_str().to_owned());
     if route.operation == Operation::Licenses {
-        return render_licenses(json);
+        return render_licenses(json, args.summary);
     }
     let report = app::execute(&args, &route, raw)?;
     render_result(route.operation, &report, json)
 }
 
-fn render_licenses(json: bool) -> Result<u8, Failure> {
+fn render_licenses(json: bool, summary: bool) -> Result<u8, Failure> {
+    if summary {
+        if json {
+            let report = licenses::summary_report()?;
+            write_json(&report)
+                .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+        } else {
+            let text = licenses::format_summary_text()?;
+            let _ = console::write_stdout_text(&text);
+        }
+        return Ok(0);
+    }
     if json {
         let report = licenses::report()?;
         write_json(&report)
@@ -259,7 +270,7 @@ fn run_help(raw: &[OsString], help_index: usize) -> Result<u8, Failure> {
         Some(cmd @ (ExplicitCommand::Qpdf | ExplicitCommand::Pandoc)) => {
             advanced::print_help(cmd);
         }
-        other => cli::print_help(other.and_then(ExplicitCommand::operation)),
+        other => cli::print_help_command(other),
     }
     Ok(0)
 }

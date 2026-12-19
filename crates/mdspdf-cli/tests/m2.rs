@@ -1822,6 +1822,167 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
     );
 }
 
+#[test]
+fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf");
+    pdf(&source, 5, false);
+
+    // 1. extract -> extract-pages (.pdf)
+    let selected_pdf = dir.path().join("selected.pdf");
+    let pages_rep = report(
+        &[
+            "extract".as_ref(),
+            source.as_os_str(),
+            "--pages".as_ref(),
+            "5,1-3,1".as_ref(),
+            "-o".as_ref(),
+            selected_pdf.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(pages_rep["operation"], "extract-pages");
+    assert_eq!(lopdf::Document::load(&selected_pdf).unwrap().get_pages().len(), 5);
+
+    // 2. extract -> extract-text (.txt & -t txt stdout)
+    let out_txt = dir.path().join("out.txt");
+    let text_rep = report(
+        &[
+            "extract".as_ref(),
+            source.as_os_str(),
+            "--pages".as_ref(),
+            "2-4".as_ref(),
+            "-o".as_ref(),
+            out_txt.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(text_rep["operation"], "extract-text");
+    assert!(out_txt.is_file());
+
+    let stdout_txt = run(&["extract".as_ref(), source.as_os_str(), "-t".as_ref(), "txt".as_ref()]);
+    assert!(stdout_txt.status.success());
+    assert!(!stdout_txt.stdout.is_empty());
+
+    // 3. extract -> baseline (.json)
+    let baseline_json = dir.path().join("baseline.json");
+    let base_rep = report(
+        &[
+            "extract".as_ref(),
+            source.as_os_str(),
+            "-o".as_ref(),
+            baseline_json.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(base_rep["operation"], "baseline");
+    assert!(baseline_json.is_file());
+
+    // 4. extract -> convert (.md) + --pages all
+    let report_md = dir.path().join("report.md");
+    let conv_rep = report(
+        &[
+            "extract".as_ref(),
+            source.as_os_str(),
+            report_md.as_os_str(),
+            "--pages".as_ref(),
+            "all".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(conv_rep["operation"], "convert");
+    assert!(report_md.is_file());
+
+    // 5. split --output-dir / --chunk-size / --per-page / --single-page
+    let per_page_dir = dir.path().join("pages-per-page");
+    let split_single = report(
+        &[
+            "split".as_ref(),
+            source.as_os_str(),
+            "--output-dir".as_ref(),
+            per_page_dir.as_os_str(),
+            "--single-page".as_ref(),
+        ],
+        0,
+    );
+    assert_eq!(split_single["operation"], "split");
+    assert_eq!(split_single["outputs"].as_array().unwrap().len(), 5);
+
+    let chunk_dir = dir.path().join("parts-chunk");
+    let split_chunk = report(
+        &[
+            "split".as_ref(),
+            source.as_os_str(),
+            "--chunk-size".as_ref(),
+            "2".as_ref(),
+            "--output-dir".as_ref(),
+            chunk_dir.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(split_chunk["operation"], "split");
+    assert_eq!(split_chunk["outputs"].as_array().unwrap().len(), 3);
+
+    // 6. extract-images --output-dir
+    let img_dir = dir.path().join("images-out");
+    let img_rep = report(
+        &[
+            "extract-images".as_ref(),
+            source.as_os_str(),
+            "--output-dir".as_ref(),
+            img_dir.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(img_rep["operation"], "extract-images");
+    assert!(img_dir.is_dir());
+
+    // 7. licenses --summary (text & json)
+    let summary_out = run(&["licenses".as_ref(), "--summary".as_ref()]);
+    assert!(summary_out.status.success());
+    let summary_text = String::from_utf8(summary_out.stdout).unwrap();
+    assert_contains_all(
+        &summary_text,
+        &["GPL-3.0-or-later", "PDFium", "qpdf", "THIRD_PARTY_NOTICES.md", "LICENSE"],
+        "licenses --summary text",
+    );
+    assert!(summary_text.len() < 4096, "summary should stay compact");
+
+    let summary_json = report(&["licenses".as_ref(), "--summary".as_ref()], 0);
+    assert_eq!(summary_json["operation"], "licenses");
+    assert_eq!(summary_json["summary"], true);
+    assert!(summary_json["notice_paths"].as_array().unwrap().len() >= 3);
+
+    // 8. qpdf missing-action guidance & help
+    let qpdf_err = run(&["qpdf".as_ref(), source.as_os_str()]);
+    assert_eq!(qpdf_err.status.code(), Some(2));
+    let qpdf_stderr = String::from_utf8_lossy(&qpdf_err.stderr);
+    assert!(qpdf_stderr.contains("--show-npages"));
+    assert!(qpdf_stderr.contains("--check"));
+
+    let qpdf_help = run(&["qpdf".as_ref(), "--help".as_ref()]);
+    assert!(qpdf_help.status.success());
+    assert!(String::from_utf8_lossy(&qpdf_help.stdout).contains("mdspdf qpdf --show-npages"));
+
+    // 9. pandoc --toc-depth=3 guidance
+    let notes = dir.path().join("notes.md");
+    fs::write(&notes, "# Title\n\nBody\n").unwrap();
+    let pandoc_err = run(&[
+        "pandoc".as_ref(),
+        "--standalone".as_ref(),
+        "--toc".as_ref(),
+        "--toc-depth=3".as_ref(),
+        "-o".as_ref(),
+        dir.path().join("notes.html").as_os_str(),
+        notes.as_os_str(),
+    ]);
+    assert_eq!(pandoc_err.status.code(), Some(2));
+    let pandoc_stderr = String::from_utf8_lossy(&pandoc_err.stderr);
+    assert!(pandoc_stderr.contains("unsupported_option"));
+    assert!(pandoc_stderr.contains("--toc-depth"));
+    assert!(pandoc_stderr.contains("--standalone --toc"));
+}
+
 #[cfg(feature = "test-hooks")]
 fn wait_for_pid_file(path: &std::path::Path) -> String {
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);

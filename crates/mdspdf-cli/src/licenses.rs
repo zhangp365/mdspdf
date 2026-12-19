@@ -132,6 +132,72 @@ pub fn format_text() -> Result<String, Failure> {
     Ok(out)
 }
 
+pub fn summary_report() -> Result<Value, Failure> {
+    let manifest = LicenseManifest::load()?;
+    let mut notice_paths = vec!["LICENSE".to_owned(), SUMMARY_PATH.to_owned(), manifest.port_notice.clone()];
+    for entry in &manifest.files {
+        if entry.path != SUMMARY_PATH && !notice_paths.contains(&entry.path) {
+            notice_paths.push(entry.path.clone());
+        }
+    }
+    let components = manifest
+        .components
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    json!({
+                        "id": item.get("id").cloned().unwrap_or(Value::Null),
+                        "name": item.get("name").cloned().unwrap_or(Value::Null),
+                        "version": item.get("version").cloned().unwrap_or(Value::Null),
+                        "license": item.get("license").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "schema_version": 1,
+        "status": "ok",
+        "operation": Operation::Licenses.as_str(),
+        "summary": true,
+        "outputs": [],
+        "project": {
+            "name": "mdspdf",
+            "version": env!("CARGO_PKG_VERSION"),
+            "license": manifest.project_license,
+            "license_file": "LICENSE",
+        },
+        "locked_versions": manifest.locked_versions,
+        "components": components,
+        "notice_paths": notice_paths,
+        "warnings": [],
+    }))
+}
+
+pub fn format_summary_text() -> Result<String, Failure> {
+    let manifest = LicenseManifest::load()?;
+    let mut out = String::new();
+    let _ = writeln!(out, "mdspdf {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "License: {}\n", manifest.project_license);
+    let _ = writeln!(out, "主要内置组件：");
+    if let Some(items) = manifest.components.as_array() {
+        for item in items {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("unknown");
+            let version = item.get("version").and_then(Value::as_str).unwrap_or("-");
+            let license = item.get("license").and_then(Value::as_str).unwrap_or("-");
+            let _ = writeln!(out, "- {name} {version} ({license})");
+        }
+    }
+    let _ = writeln!(out, "\n完整许可与 NOTICE 路径：");
+    let _ = writeln!(out, "- LICENSE");
+    let _ = writeln!(out, "- {SUMMARY_PATH}");
+    let _ = writeln!(out, "- {}", manifest.port_notice);
+    let _ = writeln!(out, "（运行 mdspdf licenses 或 mdspdf licenses --json 查看完整正文）");
+    Ok(out)
+}
+
 fn append_section(out: &mut String, title: &str, content: &str) {
     let _ = writeln!(out, "===== {title} =====\n");
     out.push_str(content.trim_end());

@@ -14,7 +14,7 @@ use std::{
 
 const PANDOC_HELP: &str = "mdspdf pandoc [本地输入] [-f FORMAT] [-t FORMAT] [-o FILE]\n支持 --defaults FILE、--reference-doc FILE、--template FILE、--resource-path PATH、\n--standalone/-s、--toc、--number-sections、--metadata/-M、--variable/-V、\n--wrap、--columns、--highlight-style、--print-default-data-file=reference.docx。\n支持 stdin/stdout，保留系统 Pandoc 标准流与正常退出码。\n格式：gfm、markdown、commonmark、plain、docx、html、html5（含内置方言扩展）。\n配置键：input-files、output-file、from/to、reader/writer、reference-doc、template、\nresource-path、standalone、toc/table-of-contents、number-sections、metadata、variables、wrap、columns、highlight-style。\ndefaults 中 ${.} 指向配置文件目录；不支持嵌套配置、过滤器、自定义读写器和 PDF 输出。\n";
 
-const QPDF_HELP: &str = "mdspdf qpdf [--show-npages | --check | --show-pages | --show-encryption | --check-linearization | --is-encrypted | --requires-password | --show-object=N[,G]] in.pdf\n支持 --with-images（与 --show-pages 配合）。仅提供检查；写入请用 mdspdf 自有命令。保留 qpdf 标准流与正常退出码。\n";
+const QPDF_HELP: &str = "mdspdf qpdf [--show-npages | --check | --show-pages | --show-encryption | --check-linearization | --is-encrypted | --requires-password | --show-object=N[,G]] in.pdf\n示例：mdspdf qpdf --show-npages in.pdf；mdspdf qpdf --check in.pdf\n支持 --with-images（与 --show-pages 配合）。仅提供检查；写入请用 mdspdf 自有命令。保留 qpdf 标准流与正常退出码。\n";
 
 const TEXT_FORMATS: &[&str] = &[
     "gfm",
@@ -127,7 +127,7 @@ pub fn execute(
     }
     let task = mdspdf_core::create_task_dir()
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
-    let (forwarded, binary_stdout) = pandoc_args(forwarded, task.path())?;
+    let (forwarded, binary_stdout) = pandoc_args(forwarded, task.path(), Some(&raw[..=index]))?;
     if binary_stdout && io::stdout().is_terminal() {
         return Err(Failure::from_code(
             ErrorCode::BinaryStdoutRequiresRedirect,
@@ -159,7 +159,9 @@ fn parse_prefix_timeout(prefix: &[OsString]) -> Result<TimeoutSeconds, Failure> 
         || args.resource_path.is_some()
         || args.force
         || args.ignore_signatures
-        || args.allow_partial;
+        || args.allow_partial
+        || args.per_page
+        || args.summary;
     if has_other {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
@@ -218,7 +220,7 @@ fn qpdf(args: &[OsString], deadline: Budget) -> Result<u8, Failure> {
     if !action {
         return Err(Failure::from_code(
             ErrorCode::InvalidArguments,
-            "须指定 qpdf 检查选项，请查看 mdspdf qpdf --help",
+            "须指定 qpdf 检查选项，例如：mdspdf qpdf --show-npages in.pdf 或 mdspdf qpdf --check in.pdf；全部选项见 mdspdf qpdf --help",
         ));
     }
     let input = input
@@ -348,7 +350,27 @@ struct PandocState {
     print_data: bool,
 }
 
-fn pandoc_args(args: &[OsString], task: &Path) -> Result<(Vec<OsString>, bool), Failure> {
+const PANDOC_REMOVABLE_VALUE_OPTIONS: &[&str] = &[
+    "--toc-depth",
+    "--shift-heading-level-by",
+    "--top-level-division",
+    "--tab-stop",
+    "--eol",
+];
+
+const PANDOC_REMOVABLE_SWITCHES: &[&str] = &[
+    "--embed-resources",
+    "--self-contained",
+    "--strip-comments",
+    "--ascii",
+    "--preserve-tabs",
+];
+
+fn pandoc_args(
+    args: &[OsString],
+    task: &Path,
+    raw_prefix: Option<&[OsString]>,
+) -> Result<(Vec<OsString>, bool), Failure> {
     let mut state = PandocState {
         result: Vec::new(),
         writer: None,
@@ -375,10 +397,47 @@ fn pandoc_args(args: &[OsString], task: &Path) -> Result<(Vec<OsString>, bool), 
             i += 1;
             continue;
         }
-        i = consume_pandoc_option(args, i, text, task, &mut state)?;
+        i = consume_pandoc_option(args, i, text, task, raw_prefix, &mut state)?;
     }
     let binary = is_binary_stdout(&state);
     Ok((state.result, binary))
+}
+
+fn suggest_pandoc_without_option(
+    args: &[OsString],
+    index: usize,
+    key: &str,
+    inline: Option<&str>,
+    task: &Path,
+    raw_prefix: &[OsString],
+) -> Option<Vec<String>> {
+    let remove_count = if PANDOC_REMOVABLE_VALUE_OPTIONS.contains(&key) {
+        if inline.is_some() {
+            1
+        } else if args.get(index + 1).is_some() {
+            2
+        } else {
+            1
+        }
+    } else if PANDOC_REMOVABLE_SWITCHES.contains(&key) {
+        1
+    } else {
+        return None;
+    };
+    let mut candidate = Vec::with_capacity(args.len().saturating_sub(remove_count));
+    candidate.extend_from_slice(&args[..index]);
+    if index + remove_count < args.len() {
+        candidate.extend_from_slice(&args[index + remove_count..]);
+    }
+    if pandoc_args(&candidate, task, None).is_err() {
+        return None;
+    }
+    let mut retry = raw_prefix
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    retry.extend(candidate.iter().map(|s| s.to_string_lossy().into_owned()));
+    Some(retry)
 }
 
 fn consume_pandoc_option(
@@ -386,6 +445,7 @@ fn consume_pandoc_option(
     index: usize,
     text: &str,
     task: &Path,
+    raw_prefix: Option<&[OsString]>,
     state: &mut PandocState,
 ) -> Result<usize, Failure> {
     let (key, inline) = split_option(text);
@@ -397,9 +457,22 @@ fn consume_pandoc_option(
         return Ok(index + 1);
     }
     if !PANDOC_VALUE_OPTIONS.contains(&key) {
-        return Err(unsupported(format!(
-            "不支持 Pandoc 选项 {key}；请查看 mdspdf pandoc --help"
-        )));
+        let removable = PANDOC_REMOVABLE_VALUE_OPTIONS.contains(&key)
+            || PANDOC_REMOVABLE_SWITCHES.contains(&key);
+        let message = if removable {
+            format!(
+                "不支持 Pandoc 选项 {key}；可移除该选项后重试（例如保留 --standalone --toc），全部开放选项见 mdspdf pandoc --help"
+            )
+        } else {
+            format!("不支持 Pandoc 选项 {key}；请查看 mdspdf pandoc --help")
+        };
+        let mut failure = unsupported(message);
+        if let Some(prefix) = raw_prefix
+            && let Some(retry) = suggest_pandoc_without_option(args, index, key, inline, task, prefix)
+        {
+            failure = failure.with_details(json!({"suggestions": [retry]}));
+        }
+        return Err(failure);
     }
     let (value, next) = match inline {
         Some(v) => (v, index + 1),
@@ -588,5 +661,51 @@ mod tests {
             print_data: false,
         };
         assert!(is_binary_stdout(&docx));
+    }
+
+    #[test]
+    fn pandoc_unsupported_option_suggests_retry_for_removable_flags_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("notes.md");
+        fs::write(&input, "# Title\n\nBody\n").unwrap();
+        let task = dir.path().join("task");
+        fs::create_dir(&task).unwrap();
+        let prefix = vec![OsString::from("mdspdf"), OsString::from("pandoc")];
+
+        let with_toc_depth = vec![
+            OsString::from("--standalone"),
+            OsString::from("--toc"),
+            OsString::from("--toc-depth=3"),
+            OsString::from("-o"),
+            OsString::from("notes.html"),
+            input.as_os_str().to_os_string(),
+        ];
+        let err = pandoc_args(&with_toc_depth, &task, Some(&prefix)).unwrap_err();
+        assert_eq!(err.exit, 2);
+        assert_eq!(err.code, "unsupported_option");
+        assert!(err.message.contains("--toc-depth"));
+        assert!(err.message.contains("--standalone --toc"));
+        assert_eq!(
+            err.details["suggestions"],
+            json!([[
+                "mdspdf",
+                "pandoc",
+                "--standalone",
+                "--toc",
+                "-o",
+                "notes.html",
+                input.to_string_lossy()
+            ]])
+        );
+
+        let with_filter = vec![
+            OsString::from("--lua-filter=evil.lua"),
+            OsString::from("-o"),
+            OsString::from("notes.html"),
+            input.as_os_str().to_os_string(),
+        ];
+        let filter_err = pandoc_args(&with_filter, &task, Some(&prefix)).unwrap_err();
+        assert_eq!(filter_err.code, "unsupported_option");
+        assert!(filter_err.details.is_null());
     }
 }
