@@ -58,7 +58,7 @@ def main():
         assert json.loads(call("info", "--json", source).stdout)["pages"] == 1
         assert json.loads(call("--json", "info", source).stdout)["pages"] == 1
         assert call("split", "--help").stdout.startswith(b"mdspdf split in.pdf -o parts/")
-        assert call("--help").stdout.decode("utf-8").startswith("mdspdf：")
+        assert "mdspdf:" in call("--help").stdout.decode("utf-8")
         (root / "info").write_bytes(source.read_bytes())
         call("-f", "pdf", "-t", "gfm", "-o", root / "named.md", "--", "info", cwd=root)
         assert "readable text" in (root / "named.md").read_text(encoding="utf-8")

@@ -259,7 +259,7 @@ cargo build --locked --release -p mdspdf-cli
 
 ### Publish a Release
 
-Run `python xtask/release_version.py --tag v0.9.3` with the intended version to update `Cargo.toml` and `Cargo.lock`. Open a pull request to `main` and wait for **Verify release bundle**. It runs after the Windows, Linux, and macOS builds and tests pass, then checks the release archives, source bundles, and checksums.
+Run `python xtask/release_version.py --tag v0.9.4` with the intended version to update `Cargo.toml` and `Cargo.lock`. Open a pull request to `main` and wait for **Verify release bundle**. It runs after the Windows, Linux, and macOS builds and tests pass, then checks the release archives, source bundles, and checksums.
 
 Merging a new workspace version into `main` starts the release workflow. CI builds and verifies the merged commit, then creates its version tag and publishes the release. A manual **CI** run uses the selected branch's workspace version and publishes only when `publish_release` is enabled. **Release From Latest CI** can reuse artifacts from a successful push or manual CI run.
 

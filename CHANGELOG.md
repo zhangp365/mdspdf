@@ -1,5 +1,15 @@
 # 更新日志
 
+## [0.9.4](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.4) · 2026-12-19
+
+- **提取表单字段与注释内容。** 支持提取 AcroForm 表单控件值（文本框、下拉框、复选框、单选框等）与文本注释，自动展平印章和自由文本注释，避免纯注释页漏提或误判为空白页。
+- **大幅减少乱码与 OCR 误判。** 修正 Type1 CFF 字体误报 
+eeds_ocr、复选框符号（☑/☐）、数学公式伪粗体与分数线、CID 偏移字符、跨段连字及 Symbol/TeX 编码问题，清理控制字符与 PUA 字形。
+- **保护矢量图纸并优化表格与图片输出。** 为密集矢量图/CAD 蓝图增加版面熔断防止漏字和耗时异常；转换新增 --no-images 选项，默认跳过页眉页脚装饰条和重复页边 Logo，并优化财务表格与紧凑 GFM 表格输出。
+- **CLI 全面英文化并增强命令发现性。** 将全部帮助文本、错误、警告与 JSON 消息统一为英文，新增 extract 路由、split/extract-images 别名、针对性错误诊断和精简 licenses 摘要。
+
+[查看相对于 0.9.3 的完整提交记录](https://github.com/zhangp365/mdspdf/compare/v0.9.3...v0.9.4)
+
 ## [0.9.3](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.3) · 2026-12-18
 
 - **转换时保留更多图片和图表。** PDF 转 Markdown、Word 或 HTML 时可保留内嵌图片，并将矢量图表转成图片。Markdown 文件会引用同一目录下的 `<文件名>_assets` 图片目录。

@@ -183,11 +183,19 @@ def write_mixed_ocr_pdf(path, root):
 def verify_stage6_partial_delivery(work, record, root):
     mixed_pdf = work / "混合 扫描.pdf"
     write_mixed_ocr_pdf(mixed_pdf, root)
+    embedded = work / "mixed-embedded.md"
+    embedded_report = record("pdf mixed scan embeds ocr page", mixed_pdf, "-o", embedded, code=0)
+    assert embedded_report["processed_pages"] == [1, 2] and embedded_report["skipped_pages"] == [], embedded_report
+    assert embedded_report["pages_needing_ocr"] == [2], embedded_report
+    assert any(
+        w.get("code") == "ocr_pages_embedded" and w.get("pages") == [2]
+        for w in embedded_report.get("warnings", [])
+    ), embedded_report
     blocked = work / "partial-blocked.md"
-    denied = record("pdf needs_ocr blocks default", mixed_pdf, "-o", blocked, code=4)
+    denied = record("pdf needs_ocr blocks no-images", mixed_pdf, "--no-images", "-o", blocked, code=4)
     assert denied["error"]["code"] == "needs_ocr" and not blocked.exists(), denied
     delivered = work / "partial-delivered.md"
-    partial = record("pdf allow-partial delivery", mixed_pdf, "--allow-partial", "-o", delivered, code=7)
+    partial = record("pdf allow-partial delivery", mixed_pdf, "--no-images", "--allow-partial", "-o", delivered, code=7)
     assert partial["status"] == "partial", partial
     assert partial["processed_pages"] == [1] and partial["skipped_pages"] == [2], partial
     assert "Stage 6 readable page one content" in delivered.read_text(encoding="utf-8")

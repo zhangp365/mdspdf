@@ -259,7 +259,7 @@ cargo build --locked --release -p mdspdf-cli
 
 ### 发布新版本
 
-将命令 `python xtask/release_version.py --tag v0.9.3` 中的版本号替换为目标版本，更新 `Cargo.toml` 和 `Cargo.lock`。向 `main` 提交 PR，等待 **Verify release bundle** 通过。该检查会在 Windows、Linux 和 macOS 的构建与测试通过后，验证发行压缩包、对应源码包和校验和。
+将命令 `python xtask/release_version.py --tag v0.9.4` 中的版本号替换为目标版本，更新 `Cargo.toml` 和 `Cargo.lock`。向 `main` 提交 PR，等待 **Verify release bundle** 通过。该检查会在 Windows、Linux 和 macOS 的构建与测试通过后，验证发行压缩包、对应源码包和校验和。
 
 版本变更合入 `main` 后，CI 会重新构建并验证合并提交，通过后创建版本标签并发布。手动运行 **CI** 时使用所选分支的工作区版本，勾选 `publish_release` 即可在校验后发布。**Release From Latest CI** 可复用推送或手动运行所产生的成功 CI 产物。
 
