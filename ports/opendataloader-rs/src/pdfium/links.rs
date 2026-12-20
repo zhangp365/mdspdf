@@ -3,7 +3,7 @@ use super::{
     geom::PageGeometry,
     handles::{Document, Page},
 };
-use crate::model::{BBox, LinkAnnot};
+use crate::model::{BBox, LinkAnnot, sanitize_uri};
 use std::ffi::{c_int, c_ulong, c_void};
 
 pub(super) fn extract_links(
@@ -77,6 +77,6 @@ fn read_link_uri(
         return None;
     }
     let text = String::from_utf8_lossy(&buffer[..written - 1]);
-    let trimmed = text.trim_end_matches('\0').trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    let trimmed = text.trim_end_matches('\0');
+    sanitize_uri(trimmed).map(str::to_string)
 }

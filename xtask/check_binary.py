@@ -9,6 +9,15 @@ import subprocess
 from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
+FORBIDDEN_PDFIUM_SYMBOL_RE = re.compile(
+    r"(CXFA_|CJX_|FXJSE_|CFXJS_Engine|_ZN2v8|@v8@@)"
+)
+FORBIDDEN_BINARY_MARKERS = (
+    b"v8::internal::Isolate",
+    b"V8_FATAL",
+    b"CXFA_Document",
+    b"FXJSE_Runtime",
+)
 MACOS_ALLOWED_DYLIBS = frozenset({
     "/usr/lib/libSystem.B.dylib",
     "/usr/lib/libc++.1.dylib",
@@ -86,6 +95,67 @@ def check_macos_minos(otool_load_output, max_minos):
     return f"{highest[0]}.{highest[1]}"
 
 
+def find_rust_tool(name):
+    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    version = subprocess.check_output(["rustc", "-vV"], text=True)
+    host = next(line.removeprefix("host: ") for line in version.splitlines() if line.startswith("host: "))
+    filename = host_platform().exe_name(name)
+    tool = sysroot / "lib/rustlib" / host / "bin" / filename
+    if not tool.is_file():
+        raise RuntimeError(f"未找到 Rust 工具链中的 {filename}，请运行 rustup component add llvm-tools")
+    return tool
+
+
+def parse_defined_symbols(output, strip_leading_underscore=False):
+    defined = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and len(fields[1]) == 1 and fields[1].isalpha():
+            name = fields[0]
+            if strip_leading_underscore and name.startswith("_"):
+                name = name[1:]
+            defined.add(name)
+    return defined
+
+
+def read_defined_symbols(archive, nm_output=None, strip_leading_underscore=False):
+    output = nm_output
+    if output is None:
+        nm = find_rust_tool("llvm-nm")
+        output = subprocess.check_output(
+            [str(nm), "--extern-only", "--defined-only", "--format=posix", str(archive)],
+            text=True,
+            errors="replace",
+        )
+    return parse_defined_symbols(output, strip_leading_underscore=strip_leading_underscore)
+
+
+def check_forbidden_pdfium_symbols(
+    archive,
+    nm_output=None,
+    strip_leading_underscore=False,
+    defined=None,
+):
+    symbols = (
+        defined
+        if defined is not None
+        else read_defined_symbols(
+            archive, nm_output=nm_output, strip_leading_underscore=strip_leading_underscore
+        )
+    )
+    hits = sorted(symbol for symbol in symbols if FORBIDDEN_PDFIUM_SYMBOL_RE.search(symbol))
+    if hits:
+        preview = ", ".join(hits[:5])
+        raise RuntimeError(f"PDFium 静态归档 {archive} 检测到禁止的 V8/XFA 符号：{preview}")
+
+
+def check_binary_no_v8_xfa_markers(binary):
+    data = binary.read_bytes()
+    found = [marker.decode("ascii") for marker in FORBIDDEN_BINARY_MARKERS if marker in data]
+    if found:
+        raise RuntimeError(f"最终二进制检测到禁止的 V8/XFA 引擎特征：{', '.join(found)}")
+
+
 def check_windows_binary(binary, prefix, require_pdfium):
     output = read("dumpbin", "/DEPENDENTS", binary)
     libs = re.findall(r"(?im)^\s+([a-z0-9_.-]+\.dll)\s*$", output)
@@ -99,7 +169,9 @@ def check_windows_binary(binary, prefix, require_pdfium):
     pdfium = prefix / "pdfium/lib/pdfium.lib"
     if require_pdfium or pdfium.exists():
         check_windows_archive(pdfium)
-    return {"dependencies": libs, "crt": "MT_StaticRelease"}
+        check_forbidden_pdfium_symbols(pdfium)
+    check_binary_no_v8_xfa_markers(binary)
+    return {"dependencies": libs, "crt": "MT_StaticRelease", "no_v8_xfa": True}
 
 
 def check_linux_binary(binary, prefix, require_pdfium):
@@ -111,11 +183,15 @@ def check_linux_binary(binary, prefix, require_pdfium):
     glibc = [tuple(map(int, version.split("."))) for version in re.findall(r"GLIBC_([0-9.]+)", versions)]
     if not glibc or max(glibc) > (2, 35):
         raise RuntimeError(f"超出 glibc 2.35 基线：{sorted(set(glibc))}")
+    pdfium = prefix / "pdfium/lib/libpdfium.a"
     if require_pdfium:
         for name in ("libpdfium.a", "libc++.a", "libc++abi.a"):
             if not (prefix / "pdfium/lib" / name).is_file():
                 raise RuntimeError(f"缺少 PDFium 静态归档：{name}")
-    return {"dependencies": needed, "glibc_max": ".".join(map(str, max(glibc)))}
+    if require_pdfium or pdfium.is_file():
+        check_forbidden_pdfium_symbols(pdfium)
+    check_binary_no_v8_xfa_markers(binary)
+    return {"dependencies": needed, "glibc_max": ".".join(map(str, max(glibc))), "no_v8_xfa": True}
 
 
 def check_macos_binary(binary, prefix, require_pdfium):
@@ -125,9 +201,13 @@ def check_macos_binary(binary, prefix, require_pdfium):
     libs = check_macos_dependencies(read("otool", "-L", binary))
     minos = check_macos_minos(read("otool", "-l", binary), max_minos)
     subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True, capture_output=True)
-    if require_pdfium and not (prefix / "pdfium/lib/libpdfium.a").is_file():
+    pdfium = prefix / "pdfium/lib/libpdfium.a"
+    if require_pdfium and not pdfium.is_file():
         raise RuntimeError("缺少 PDFium 静态归档：libpdfium.a")
-    return {"archs": archs, "dependencies": libs, "minos": minos, "signed": True}
+    if require_pdfium or pdfium.is_file():
+        check_forbidden_pdfium_symbols(pdfium, strip_leading_underscore=True)
+    check_binary_no_v8_xfa_markers(binary)
+    return {"archs": archs, "dependencies": libs, "minos": minos, "signed": True, "no_v8_xfa": True}
 
 
 def main():

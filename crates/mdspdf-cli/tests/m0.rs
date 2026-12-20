@@ -192,3 +192,59 @@ fn timeout_terminates_worker_and_descendant() {
         }
     }
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn isolated_worker_strips_env_and_blocks_child_spawn() {
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("probe.json");
+    let response = dir.path().join("response.json");
+    fs::write(
+        &request,
+        serde_json::to_vec(&serde_json::json!({
+            "ProbeIsolation": {"secret_env": "CARGO_MANIFEST_DIR"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    mdspdf_core::run_worker(
+        Path::new(env!("CARGO_BIN_EXE_mdspdf")),
+        &[
+            "__worker".into(),
+            request.into_os_string(),
+            response.as_os_str().to_owned(),
+        ],
+        mdspdf_core::Budget::after(Duration::from_secs(10)),
+        mdspdf_core::WorkerPolicy::strict(),
+    )
+    .unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&fs::read(&response).unwrap()).unwrap();
+    let report = &payload["Ok"];
+    assert_eq!(report["has_secret_env"], serde_json::json!(false));
+    if cfg!(windows) || report["sandbox_applied"] == serde_json::json!(true) {
+        assert_eq!(report["spawn_blocked"], serde_json::json!(true));
+    }
+    if cfg!(unix) && report["sandbox_applied"] == serde_json::json!(true) {
+        assert_eq!(report["network_blocked"], serde_json::json!(true));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn guard_rejects_direct_external_invocation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_mdspdf"))
+        .args([
+            "__guard",
+            "--parent",
+            &std::process::id().to_string(),
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo pwned",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("pwned"));
+}

@@ -6,6 +6,7 @@ mod password;
 mod process;
 mod report;
 mod rotation;
+mod sandbox;
 mod source;
 mod traits;
 mod types;
@@ -17,15 +18,21 @@ pub use output::{
 };
 pub use pages::{PageNumber, PageOrder, PageSelection};
 pub use password::{DecryptedPdf, Password};
-pub use process::{Budget, ProcessError, run, run_inherited};
+pub use process::{
+    Budget, ProcessError, run, run_inherited, run_worker, run_worker_inherited,
+    validate_guard_target,
+};
 #[cfg(target_os = "macos")]
-pub use process::{register_guard_exe, watch_parent_exit, watch_parent_exit_with};
+pub use process::{
+    register_guard_exe, validate_guard_invocation, watch_parent_exit, watch_parent_exit_with,
+};
 pub use report::{
     DocumentIndex, DocumentPageLocation, Failure, HeadingLocation, ImageItem, ImageKind, LineRange,
     MarkdownIndexEntries, RenderedPage, TableContinuation, TableLocation, TextPageLocation,
     TextPageStatus,
 };
 pub use rotation::Rotation;
+pub use sandbox::{SandboxStatus, WorkerPolicy, apply_worker_sandbox, is_allowed_worker_env_key};
 pub use source::PdfSource;
 pub use traits::{
     BaselineReport, ConvertRequest, DocumentConverter, ExportedImageSummary, ExtractedDocument,

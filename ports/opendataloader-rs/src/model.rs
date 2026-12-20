@@ -3166,6 +3166,23 @@ fn dominant_rgba(items: impl Iterator<Item = (Rgba, usize)>) -> Option<Rgba> {
     dominant_by(items, |a, b| a == b)
 }
 
+const ALLOWED_LINK_SCHEMES: &[&str] = &["http://", "https://", "mailto:"];
+
+pub fn sanitize_uri(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    ALLOWED_LINK_SCHEMES
+        .iter()
+        .any(|scheme| {
+            trimmed.len() > scheme.len()
+                && trimmed.is_char_boundary(scheme.len())
+                && trimmed[..scheme.len()].eq_ignore_ascii_case(scheme)
+        })
+        .then_some(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3201,5 +3218,27 @@ mod tests {
         assert_eq!(RotationDeg::normalized(-90.0), RotationDeg(270.0));
         assert_eq!(RotationDeg::normalized(360.0), RotationDeg(0.0));
         assert_eq!(RotationDeg::normalized(f32::NAN), RotationDeg(0.0));
+    }
+
+    #[test]
+    fn sanitize_uri_allows_safe_schemes_and_rejects_dangerous_ones() {
+        assert_eq!(
+            sanitize_uri("  HTTPS://example.com/a?b=1  "),
+            Some("HTTPS://example.com/a?b=1")
+        );
+        assert_eq!(
+            sanitize_uri("mailto:user@example.com"),
+            Some("mailto:user@example.com")
+        );
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "https://",
+            "https://example.com/\ninjected",
+        ] {
+            assert_eq!(sanitize_uri(bad), None, "{bad}");
+        }
     }
 }

@@ -7,13 +7,19 @@ import unittest
 from unittest.mock import patch
 
 from check_binary import (
+    check_binary_no_v8_xfa_markers,
     check_macos_archs,
     check_macos_dependencies,
     check_macos_minos,
     check_windows_archive,
 )
 from native import cmake_options, is_native_ready, native_fingerprint
-from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
+from pdfium_native import (
+    check_forbidden_pdfium_symbols,
+    check_required_symbols,
+    check_windows_msvc_version,
+    extract_static,
+)
 from platforms import LINUX_X64, MACOS_ARM64, PLATFORMS, WINDOWS_X64, host_platform, resolve_platform
 from sync_licenses import ASSETS_LICENSES, PDFIUM_LICENSE_METADATA, check_licenses, check_native_parity
 
@@ -70,10 +76,35 @@ class NativeChecks(unittest.TestCase):
             check_windows_msvc_version('14.44', env={}, cl_output='')
 
     def test_validates_required_pdfium_symbols(self):
-        nm_ok = 'FPDF_InitLibrary T 0 0\nFPDFText_CountChars T 0 0\n'
-        check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFText_CountChars'), nm_output=nm_ok)
+        nm_ok = 'FPDF_InitLibrary T 0 0\nFPDFText_CountChars T 0 0\nFPDF_LoadXFA T 0 0\n'
+        defined = check_required_symbols(
+            Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFText_CountChars'), nm_output=nm_ok
+        )
+        check_forbidden_pdfium_symbols(Path('pdfium.lib'), defined=defined)
         with self.assertRaises(RuntimeError):
             check_required_symbols(Path('pdfium.lib'), ('FPDF_InitLibrary', 'FPDFPage_TransformAnnots'), nm_output=nm_ok)
+        for bad_symbol in [
+            '_ZN2v87Isolate3NewEv T 0 0\n',
+            '?Initialize@V8@v8@@SA_NXZ T 0 0\n',
+            'CXFA_Document_Create T 0 0\n',
+            'FXJSE_Runtime_Create T 0 0\n',
+            'CFXJS_Engine_Init T 0 0\n',
+        ]:
+            with self.subTest(bad_symbol=bad_symbol):
+                with self.assertRaises(RuntimeError):
+                    check_forbidden_pdfium_symbols(Path('pdfium.lib'), nm_output=bad_symbol)
+
+    def test_rejects_v8_and_xfa_markers_in_final_binary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            clean = Path(temporary) / 'clean.bin'
+            clean.write_bytes(b'mdspdf release binary')
+            check_binary_no_v8_xfa_markers(clean)
+            for marker in [b'v8::internal::Isolate', b'V8_FATAL', b'CXFA_Document', b'FXJSE_Runtime']:
+                with self.subTest(marker=marker):
+                    dirty = Path(temporary) / 'dirty.bin'
+                    dirty.write_bytes(b'prefix' + marker + b'suffix')
+                    with self.assertRaises(RuntimeError):
+                        check_binary_no_v8_xfa_markers(dirty)
 
     def test_validates_release_license_bundle_and_detects_drift(self):
         check_licenses(native_dir=Path('nonexistent-native-dir'), require_native=False)

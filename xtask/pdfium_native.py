@@ -11,7 +11,12 @@ import tarfile
 import tempfile
 import urllib.request
 
-from check_binary import check_windows_archive
+from check_binary import (
+    check_forbidden_pdfium_symbols,
+    check_windows_archive,
+    find_rust_tool,
+    read_defined_symbols,
+)
 from platforms import host_platform, resolve_platform
 
 REQUIRED_PDFIUM_SYMBOLS = (
@@ -131,42 +136,19 @@ def check_windows_msvc_version(minimum, env=None, cl_output=None):
     return actual
 
 
-def find_rust_tool(name):
-    sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
-    version = subprocess.check_output(["rustc", "-vV"], text=True)
-    host = next(line.removeprefix("host: ") for line in version.splitlines() if line.startswith("host: "))
-    filename = host_platform().exe_name(name)
-    tool = sysroot / "lib/rustlib" / host / "bin" / filename
-    if not tool.is_file():
-        raise RuntimeError(f"未找到 Rust 工具链中的 {filename}，请运行 rustup component add llvm-tools")
-    return tool
-
-
 def check_required_symbols(
     archive,
     symbols=REQUIRED_PDFIUM_SYMBOLS,
     nm_output=None,
     strip_leading_underscore=False,
 ):
-    output = nm_output
-    if output is None:
-        nm = find_rust_tool("llvm-nm")
-        output = subprocess.check_output(
-            [str(nm), "--extern-only", "--defined-only", "--format=posix", str(archive)],
-            text=True,
-            errors="replace",
-        )
-    defined = set()
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and len(fields[1]) == 1 and fields[1].isalpha():
-            name = fields[0]
-            if strip_leading_underscore and name.startswith("_"):
-                name = name[1:]
-            defined.add(name)
+    defined = read_defined_symbols(
+        archive, nm_output=nm_output, strip_leading_underscore=strip_leading_underscore
+    )
     missing = [symbol for symbol in symbols if symbol not in defined]
     if missing:
         raise RuntimeError(f"PDFium 静态归档 {archive} 缺少必需 FFI 符号：{', '.join(missing)}")
+    return defined
 
 
 def max_macho_archive_minos(archive_path):
@@ -260,9 +242,13 @@ def validate_package(directory, dep, target):
                 raise RuntimeError(
                     f"PDFium 归档 minos {actual_minos} 高于锁定基线 {artifact['macos_minos']}"
                 )
-    check_required_symbols(
+    defined = check_required_symbols(
         directory / "lib" / plat.pdfium_primary,
         strip_leading_underscore=plat.is_macos,
+    )
+    check_forbidden_pdfium_symbols(
+        directory / "lib" / plat.pdfium_primary,
+        defined=defined,
     )
     if not (directory / "licenses").is_dir():
         raise RuntimeError("PDFium 归档缺少第三方许可证目录")

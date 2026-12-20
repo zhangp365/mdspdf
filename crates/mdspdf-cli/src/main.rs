@@ -146,6 +146,8 @@ fn run_worker(raw: &[OsString]) -> ExitCode {
         let _ = console::write_stderr_text("invalid_arguments: missing worker request path\n");
         return ExitCode::from(2);
     };
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = mdspdf_core::apply_worker_sandbox();
     let response = raw.get(index + 1);
     let outcome = std::panic::catch_unwind(|| {
         if let Some(response) = response {
@@ -182,12 +184,19 @@ fn run_guard(raw: &[OsString]) -> ExitCode {
             console::write_stderr_text("invalid_arguments: guard mode requires a target command\n");
         return ExitCode::from(2);
     }
+    let target = match mdspdf_core::validate_guard_invocation(pid, Path::new(&raw[5]), &raw[6..]) {
+        Ok(path) => path,
+        Err(reason) => {
+            let _ = console::write_stderr_text(&format!("invalid_arguments: {reason}\n"));
+            return ExitCode::from(2);
+        }
+    };
     if let Err(error) = mdspdf_core::watch_parent_exit(pid) {
         let _ =
             console::write_stderr_text(&format!("failed to watch parent process exit: {error}\n"));
         return ExitCode::from(1);
     }
-    match std::process::Command::new(&raw[5]).args(&raw[6..]).status() {
+    match std::process::Command::new(target).args(&raw[6..]).status() {
         Ok(status) => {
             let code = status
                 .code()

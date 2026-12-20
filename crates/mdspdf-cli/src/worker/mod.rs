@@ -32,6 +32,10 @@ pub enum Request {
     },
     #[cfg(feature = "test-hooks")]
     Panic,
+    #[cfg(feature = "test-hooks")]
+    ProbeIsolation {
+        secret_env: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +203,7 @@ pub fn execute(path: &Path) -> Result<()> {
     match request {
         Request::Task(_) => anyhow::bail!("Task requires a structured response path"),
         Request::Check(config) => {
+            let _ = mdspdf_core::apply_worker_sandbox();
             let code = QpdfEngine.check(&config)?;
             std::process::exit(code);
         }
@@ -207,9 +212,16 @@ pub fn execute(path: &Path) -> Result<()> {
             milliseconds,
             pid_file,
             descendant,
-        } => run_sleep_hook(milliseconds, &pid_file, descendant),
+        } => {
+            if !descendant {
+                let _ = mdspdf_core::apply_worker_sandbox();
+            }
+            run_sleep_hook(milliseconds, &pid_file, descendant)
+        }
         #[cfg(feature = "test-hooks")]
         Request::Panic => panic!("injected worker panic"),
+        #[cfg(feature = "test-hooks")]
+        Request::ProbeIsolation { .. } => anyhow::bail!("ProbeIsolation requires a response path"),
     }
 }
 
@@ -256,7 +268,29 @@ pub fn error(error: anyhow::Error) -> Failure {
     Failure::from_code(ErrorCode::EngineFailed, format!("{error:#}"))
 }
 
+#[cfg(feature = "test-hooks")]
+fn probe_isolation(secret_env: &str, status: mdspdf_core::SandboxStatus) -> Value {
+    let has_secret_env = std::env::var_os(secret_env).is_some();
+    let spawn_blocked = std::env::current_exe()
+        .ok()
+        .map(|exe| {
+            std::process::Command::new(exe)
+                .arg("--version")
+                .status()
+                .is_err()
+        })
+        .unwrap_or(false);
+    let network_blocked = std::net::TcpListener::bind("127.0.0.1:0").is_err();
+    json!({
+        "sandbox_applied": status == mdspdf_core::SandboxStatus::Applied,
+        "has_secret_env": has_secret_env,
+        "spawn_blocked": spawn_blocked,
+        "network_blocked": network_blocked,
+    })
+}
+
 pub fn respond(request: &Path, response: &Path) -> Result<()> {
+    let _sandbox_status = mdspdf_core::apply_worker_sandbox();
     #[cfg(feature = "test-hooks")]
     if let Some(path) = std::env::var_os("MDSPDF_TEST_WORKER_READY") {
         fs::write(path, std::process::id().to_string())?;
@@ -288,6 +322,10 @@ pub fn respond(request: &Path, response: &Path) -> Result<()> {
             ),
             #[cfg(feature = "test-hooks")]
             Request::Panic => panic!("injected worker panic"),
+            #[cfg(feature = "test-hooks")]
+            Request::ProbeIsolation { secret_env } => {
+                Ok(probe_isolation(&secret_env, _sandbox_status))
+            }
             _ => anyhow::bail!("invalid worker request"),
         }
     });

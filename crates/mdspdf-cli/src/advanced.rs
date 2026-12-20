@@ -300,9 +300,13 @@ fn run_qpdf_check(config: Value, deadline: Budget) -> Result<u8, Failure> {
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let exe = std::env::current_exe()
         .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
-    let code =
-        mdspdf_core::run_inherited(&exe, &["__worker".into(), file.into_os_string()], deadline)
-            .map_err(|e| app::process_error(e.into()))?;
+    let code = mdspdf_core::run_worker_inherited(
+        &exe,
+        &["__worker".into(), file.into_os_string()],
+        deadline,
+        app::worker_policy(),
+    )
+    .map_err(|e| app::process_error(e.into()))?;
     Ok(code.clamp(0, 255) as u8)
 }
 

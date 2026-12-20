@@ -1,7 +1,9 @@
+use crate::sandbox::WorkerPolicy;
 use std::{
     ffi::{OsStr, OsString},
+    fs,
     io::{self, PipeReader, PipeWriter, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -12,6 +14,19 @@ use std::{
 
 const LOG_PREVIEW_LIMIT: usize = 64 * 1024;
 const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
+const FORBIDDEN_GUARD_FLAGS: &[&str] = &[
+    "--lua-filter",
+    "--filter",
+    "-F",
+    "--pdf-engine",
+    "--pdf-engine-opt",
+];
+
+#[derive(Clone, Copy)]
+enum ExecutionMode {
+    Standard,
+    Worker(WorkerPolicy),
+}
 
 #[derive(Clone, Copy)]
 pub struct Budget(Instant);
@@ -86,6 +101,24 @@ fn drain_pipe(mut reader: PipeReader, limit_flag: &AtomicBool, tx: mpsc::Sender<
 }
 
 pub fn run(program: &Path, args: &[OsString], deadline: Budget) -> Result<String, ProcessError> {
+    run_with_mode(program, args, deadline, ExecutionMode::Standard)
+}
+
+pub fn run_worker(
+    program: &Path,
+    args: &[OsString],
+    deadline: Budget,
+    policy: WorkerPolicy,
+) -> Result<String, ProcessError> {
+    run_with_mode(program, args, deadline, ExecutionMode::Worker(policy))
+}
+
+fn run_with_mode(
+    program: &Path,
+    args: &[OsString],
+    deadline: Budget,
+    mode: ExecutionMode,
+) -> Result<String, ProcessError> {
     deadline.check()?;
     let (reader, writer) = io::pipe()?;
     let limit_flag = AtomicBool::new(false);
@@ -98,6 +131,7 @@ pub fn run(program: &Path, args: &[OsString], deadline: Budget) -> Result<String
             Some(writer),
             deadline,
             Some(&limit_flag),
+            mode,
         )
     });
     let summary = rx.recv().unwrap_or(PipeSummary {
@@ -121,17 +155,81 @@ pub fn run_inherited(
     deadline: Budget,
 ) -> Result<i32, ProcessError> {
     deadline.check()?;
-    platform::execute(program.as_os_str(), args, None, deadline, None)
+    platform::execute(
+        program.as_os_str(),
+        args,
+        None,
+        deadline,
+        None,
+        ExecutionMode::Standard,
+    )
+}
+
+pub fn run_worker_inherited(
+    program: &Path,
+    args: &[OsString],
+    deadline: Budget,
+    policy: WorkerPolicy,
+) -> Result<i32, ProcessError> {
+    deadline.check()?;
+    platform::execute(
+        program.as_os_str(),
+        args,
+        None,
+        deadline,
+        None,
+        ExecutionMode::Worker(policy),
+    )
+}
+
+pub fn validate_guard_target(target: &Path, args: &[OsString]) -> Result<PathBuf, String> {
+    if !target.is_absolute() {
+        return Err("guard target must be an absolute path".into());
+    }
+    let canonical =
+        fs::canonicalize(target).map_err(|e| format!("guard target could not be resolved: {e}"))?;
+    let meta =
+        fs::metadata(&canonical).map_err(|e| format!("guard target metadata unavailable: {e}"))?;
+    if !meta.is_file() {
+        return Err("guard target must be a regular executable file".into());
+    }
+    let name = canonical
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| "guard target filename is not valid UTF-8".to_owned())?;
+    let allowed_name = if cfg!(windows) {
+        name.eq_ignore_ascii_case("pandoc.exe")
+    } else {
+        name == "pandoc"
+    };
+    if !allowed_name {
+        return Err("guard mode only allows the pandoc executable".into());
+    }
+    for arg in args {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        let flag = text.split_once('=').map_or(text, |(k, _)| k);
+        if FORBIDDEN_GUARD_FLAGS.contains(&flag) || (flag.len() > 2 && flag.starts_with("-F")) {
+            return Err(format!("guard mode rejected forbidden argument: {flag}"));
+        }
+    }
+    Ok(canonical)
 }
 
 #[cfg(target_os = "macos")]
-pub use platform::{register_guard_exe, watch_parent_exit, watch_parent_exit_with};
+pub use platform::{
+    register_guard_exe, validate_guard_invocation, watch_parent_exit, watch_parent_exit_with,
+};
 
 #[cfg(unix)]
 mod platform {
     use super::*;
     #[cfg(target_os = "macos")]
-    use std::path::PathBuf;
+    use std::ffi::{CStr, c_int, c_void};
     #[cfg(target_os = "macos")]
     use std::sync::OnceLock;
     use std::{
@@ -141,11 +239,56 @@ mod platform {
     };
 
     #[cfg(target_os = "macos")]
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+    }
+
+    #[cfg(target_os = "macos")]
     static GUARD_EXE: OnceLock<PathBuf> = OnceLock::new();
 
     #[cfg(target_os = "macos")]
     pub fn register_guard_exe(path: PathBuf) {
         let _ = GUARD_EXE.set(path);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn validate_guard_invocation(
+        parent_pid: u32,
+        target: &Path,
+        args: &[OsString],
+    ) -> Result<PathBuf, String> {
+        let actual_ppid = unsafe { libc::getppid() };
+        if actual_ppid <= 1 || actual_ppid as u32 != parent_pid {
+            return Err("guard mode requires direct invocation by parent mdspdf".into());
+        }
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        let written = unsafe {
+            proc_pidpath(
+                actual_ppid,
+                buf.as_mut_ptr().cast::<c_void>(),
+                buf.len() as u32,
+            )
+        };
+        if written <= 0 {
+            return Err("unable to verify parent executable path".into());
+        }
+        let parent_cstr = CStr::from_bytes_until_nul(&buf[..written as usize + 1])
+            .map_err(|_| "parent executable path is not valid C string".to_owned())?;
+        let parent_str = parent_cstr
+            .to_str()
+            .map_err(|_| "parent executable path is not valid UTF-8".to_owned())?;
+        let parent_exe = fs::canonicalize(parent_str)
+            .map_err(|e| format!("unable to canonicalize parent executable: {e}"))?;
+        let self_exe = std::env::current_exe()
+            .and_then(fs::canonicalize)
+            .map_err(|e| format!("unable to canonicalize current executable: {e}"))?;
+        if parent_exe != self_exe {
+            return Err("guard mode may only be launched by mdspdf itself".into());
+        }
+        validate_guard_target(target, args)
     }
 
     #[cfg(target_os = "macos")]
@@ -353,10 +496,18 @@ mod platform {
         }
     }
 
+    fn apply_env_mode(command: &mut Command, mode: ExecutionMode) {
+        if let ExecutionMode::Worker(policy) = mode {
+            command.env_clear();
+            command.envs(crate::sandbox::collect_worker_env(policy));
+        }
+    }
+
     #[cfg(target_os = "linux")]
-    fn build_command(program: &OsStr, args: &[OsString]) -> Command {
+    fn build_command(program: &OsStr, args: &[OsString], mode: ExecutionMode) -> Command {
         let mut command = Command::new(program);
         command.args(args).process_group(0);
+        apply_env_mode(&mut command, mode);
         let parent = unsafe { libc::getpid() };
         unsafe {
             command.pre_exec(move || {
@@ -373,7 +524,7 @@ mod platform {
     }
 
     #[cfg(target_os = "macos")]
-    fn build_command(program: &OsStr, args: &[OsString]) -> Command {
+    fn build_command(program: &OsStr, args: &[OsString], mode: ExecutionMode) -> Command {
         let parent = std::process::id().to_string();
         let mut command = if args.first().is_some_and(|a| a == "__worker") {
             let mut cmd = Command::new(program);
@@ -399,6 +550,7 @@ mod platform {
             cmd.args(args);
             cmd
         };
+        apply_env_mode(&mut command, mode);
         command.process_group(0);
         command
     }
@@ -409,8 +561,9 @@ mod platform {
         pipe: Option<PipeWriter>,
         deadline: Budget,
         limit_flag: Option<&AtomicBool>,
+        mode: ExecutionMode,
     ) -> Result<i32, ProcessError> {
-        let mut command = build_command(program, args);
+        let mut command = build_command(program, args, mode);
         if let Some(writer) = pipe {
             let err_writer = writer.try_clone()?;
             command
@@ -455,20 +608,27 @@ mod platform {
         System::{
             Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
-                CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
-                EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
-                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
-                STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-                WaitForMultipleObjects, WaitForSingleObject,
+                CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+                DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+                GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+                LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+                TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
+                WaitForSingleObject,
             },
         },
     };
+
+    const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: usize = 0x0002_0007;
+    const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 0x1 << 52;
+    const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL: u64 = 0x1 << 56;
+    const WORKER_MITIGATION_POLICY: u64 =
+        MITIGATION_IMAGE_LOAD_NO_REMOTE | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL;
 
     struct OwnedHandle(HANDLE);
 
@@ -485,32 +645,72 @@ mod platform {
     struct AttributeList {
         buffer: Vec<u8>,
         initialized: bool,
+        _mitigation: Option<Box<u64>>,
     }
 
     impl AttributeList {
-        fn with_handles(handles: &mut [HANDLE]) -> io::Result<Self> {
+        fn new(count: u32) -> io::Result<Self> {
             let mut size = 0usize;
             unsafe {
-                InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
             }
             let mut buffer = vec![0u8; size.max(1)];
             let ptr = buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-            checked(unsafe { InitializeProcThreadAttributeList(ptr, 1, 0, &mut size) })?;
-            let mut list = Self {
+            checked(unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut size) })?;
+            Ok(Self {
                 buffer,
                 initialized: true,
-            };
+                _mitigation: None,
+            })
+        }
+
+        fn set_attr(&mut self, attr: usize, value: *const c_void, size: usize) -> io::Result<()> {
             checked(unsafe {
                 UpdateProcThreadAttribute(
-                    list.as_mut_ptr(),
+                    self.as_mut_ptr(),
                     0,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    handles.as_mut_ptr() as *const c_void,
-                    size_of_val(handles),
+                    attr,
+                    value,
+                    size,
                     null_mut(),
                     null_mut(),
                 )
-            })?;
+            })
+        }
+
+        fn build(handles: &mut [HANDLE], isolated: bool) -> io::Result<Option<Self>> {
+            if isolated && let Ok(list) = Self::build_isolated(handles) {
+                return Ok(Some(list));
+            }
+            if handles.is_empty() {
+                return Ok(None);
+            }
+            let mut list = Self::new(1)?;
+            list.set_attr(
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_mut_ptr() as *const c_void,
+                size_of_val(handles),
+            )?;
+            Ok(Some(list))
+        }
+
+        fn build_isolated(handles: &mut [HANDLE]) -> io::Result<Self> {
+            let count = if handles.is_empty() { 1 } else { 2 };
+            let mut list = Self::new(count)?;
+            if !handles.is_empty() {
+                list.set_attr(
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                    handles.as_mut_ptr() as *const c_void,
+                    size_of_val(handles),
+                )?;
+            }
+            let mitigation = Box::new(WORKER_MITIGATION_POLICY);
+            list.set_attr(
+                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                (&*mitigation as *const u64).cast::<c_void>(),
+                size_of::<u64>(),
+            )?;
+            list._mitigation = Some(mitigation);
             Ok(list)
         }
 
@@ -589,7 +789,7 @@ mod platform {
         Ok(Some(OwnedHandle(duplicated)))
     }
 
-    fn create_job() -> io::Result<OwnedHandle> {
+    fn create_job(mode: ExecutionMode) -> io::Result<OwnedHandle> {
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
@@ -597,6 +797,10 @@ mod platform {
         let job = OwnedHandle(raw);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if matches!(mode, ExecutionMode::Worker(_)) {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        }
         checked(unsafe {
             SetInformationJobObject(
                 job.0,
@@ -659,6 +863,7 @@ mod platform {
         program: &OsStr,
         args: &[OsString],
         handles: &mut StdHandles,
+        mode: ExecutionMode,
     ) -> io::Result<(OwnedHandle, OwnedHandle)> {
         let executable: Vec<u16> = program.encode_wide().chain(Some(0)).collect();
         let mut command = build_command_line(program, args);
@@ -668,16 +873,26 @@ mod platform {
         startup.StartupInfo.hStdInput = handles.stdin;
         startup.StartupInfo.hStdOutput = handles.stdout;
         startup.StartupInfo.hStdError = handles.stderr;
-        let mut attr_list = if handles.inherit_list.is_empty() {
-            None
-        } else {
-            let mut list = AttributeList::with_handles(&mut handles.inherit_list)?;
+        let isolated = matches!(mode, ExecutionMode::Worker(_));
+        let mut attr_list = AttributeList::build(&mut handles.inherit_list, isolated)?;
+        if let Some(list) = attr_list.as_mut() {
             startup.lpAttributeList = list.as_mut_ptr();
-            Some(list)
+        }
+        let inherit = i32::from(!handles.inherit_list.is_empty());
+        let env_block = match mode {
+            ExecutionMode::Standard => None,
+            ExecutionMode::Worker(policy) => Some(crate::sandbox::build_windows_env_block(
+                &crate::sandbox::collect_worker_env(policy),
+            )),
         };
-        let inherit = i32::from(attr_list.is_some());
+        let env_ptr = env_block
+            .as_ref()
+            .map_or(null(), |block| block.as_ptr().cast::<c_void>());
         let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
-        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+        let mut flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+        if env_block.is_some() {
+            flags |= CREATE_UNICODE_ENVIRONMENT;
+        }
         let created = unsafe {
             CreateProcessW(
                 executable.as_ptr(),
@@ -686,7 +901,7 @@ mod platform {
                 null(),
                 inherit,
                 flags,
-                null(),
+                env_ptr,
                 null(),
                 &startup.StartupInfo,
                 &mut info,
@@ -745,11 +960,12 @@ mod platform {
         pipe: Option<PipeWriter>,
         deadline: Budget,
         limit_flag: Option<&AtomicBool>,
+        mode: ExecutionMode,
     ) -> Result<i32, ProcessError> {
-        let job = create_job()?;
+        let job = create_job(mode)?;
         let (process, thread) = {
             let mut handles = prepare_handles(pipe)?;
-            spawn_suspended(program, args, &mut handles)?
+            spawn_suspended(program, args, &mut handles, mode)?
         };
         if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
             let err = io::Error::last_os_error();
@@ -799,5 +1015,40 @@ mod tests {
         })
         .unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn guard_target_rejects_arbitrary_executables_and_forbidden_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("sh");
+        fs::write(&shell, b"dummy").unwrap();
+        assert!(validate_guard_target(&shell, &[]).is_err());
+
+        let pandoc_name = if cfg!(windows) {
+            "pandoc.exe"
+        } else {
+            "pandoc"
+        };
+        let pandoc = dir.path().join(pandoc_name);
+        fs::write(&pandoc, b"dummy").unwrap();
+        assert!(validate_guard_target(Path::new(pandoc_name), &[]).is_err());
+        assert!(validate_guard_target(&pandoc, &["--version".into()]).is_ok());
+
+        for bad_arg in [
+            "--lua-filter=evil.lua",
+            "--filter",
+            "-Fevil",
+            "--pdf-engine=sh",
+        ] {
+            assert!(
+                validate_guard_target(&pandoc, &[bad_arg.into()]).is_err(),
+                "{bad_arg}"
+            );
+        }
     }
 }

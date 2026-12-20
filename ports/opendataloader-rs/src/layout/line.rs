@@ -9,7 +9,7 @@ use super::{
 use crate::model::{
     BBox, Bounded, FilledRect, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
     LineOrientation, LinkAnnot, PageIndex, Paragraph, Rgba, StyledSpan, TextLine, VectorLine,
-    is_pdf_whitespace,
+    is_pdf_whitespace, sanitize_uri,
 };
 
 const VERTICAL_CENTER_TOLERANCE: f32 = 0.2;
@@ -33,7 +33,6 @@ const MAX_CELL_BASELINE_DIFF: f32 = 0.5;
 const MAX_CELL_LINE_DISTANCE: f32 = 2.0;
 const LIST_LABEL_HEIGHT_EPSILON: f32 = 2.5;
 const LINK_EDGE_TOLERANCE: f32 = 0.5;
-const ALLOWED_LINK_SCHEMES: &[&str] = &["http://", "https://", "mailto:"];
 
 #[derive(Clone, Copy)]
 struct HorizontalRule {
@@ -1248,15 +1247,6 @@ pub fn bind_uri_links(lines: &mut [TextLine], links: &[LinkAnnot]) {
         }
         line.spans = updated;
     }
-}
-
-fn sanitize_uri(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    ALLOWED_LINK_SCHEMES
-        .iter()
-        .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
-        .then_some(trimmed)
 }
 
 fn split_span_with_links(span: StyledSpan, links: &[(&BBox, &str)], out: &mut Vec<StyledSpan>) {

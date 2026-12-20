@@ -96,6 +96,17 @@ pub fn discover(deadline: Budget, raw: &[OsString]) -> Result<engine_pandoc::Pan
     })
 }
 
+pub fn worker_policy() -> mdspdf_core::WorkerPolicy {
+    #[cfg(feature = "test-hooks")]
+    {
+        mdspdf_core::WorkerPolicy::with_test_env()
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        mdspdf_core::WorkerPolicy::strict()
+    }
+}
+
 pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, Failure> {
     let file = task.join("request.json");
     let response = task.join("response.json");
@@ -109,7 +120,7 @@ pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, F
     }
     let program = std::env::current_exe()
         .map_err(|e| Failure::from_code(ErrorCode::InternalError, e.to_string()))?;
-    let log = mdspdf_core::run(
+    let log = mdspdf_core::run_worker(
         &program,
         &[
             "__worker".into(),
@@ -117,6 +128,7 @@ pub fn work(request: &Request, task: &Path, deadline: Budget) -> Result<Value, F
             response.as_os_str().to_owned(),
         ],
         deadline,
+        worker_policy(),
     )
     .map_err(|e| process_error(e.into()))?;
     if !log.trim().is_empty() {
