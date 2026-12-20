@@ -317,7 +317,11 @@ fn render_result(
     report: &serde_json::Value,
     json: bool,
 ) -> Result<u8, Failure> {
-    let code = if report["status"] == "partial" { 7 } else { 0 };
+    let code = if report["status"] == "partial" && operation != Operation::ExtractText {
+        7
+    } else {
+        0
+    };
     if json {
         write_json(report)
             .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;

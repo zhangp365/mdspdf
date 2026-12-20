@@ -1,4 +1,5 @@
 mod content;
+mod content_index;
 mod images;
 mod pdf_ops;
 pub(crate) mod text;
@@ -7,8 +8,9 @@ use content::*;
 use engine_pdfium::PdfiumEngine;
 use engine_qpdf::QpdfEngine;
 use mdspdf_core::{
-    DecryptedPdf, ErrorCode, Failure, Operation, PageNumber, PageOrder, PageSelection, Password,
-    PdfEngine, PdfInspection, PdfSource, Rotation, SplitChunkSize, TextExtractor, versions,
+    DecryptedPdf, ErrorCode, Failure, ImageFormat, Operation, PageNumber, PageOrder, PageSelection,
+    Password, PdfEngine, PdfInspection, PdfSource, RenderDpi, Rotation, SplitChunkSize,
+    TextExtractor, display_clean_path, versions,
 };
 use pdf_ops::*;
 use serde::{Deserialize, Serialize};
@@ -64,15 +66,25 @@ pub enum TaskSpec {
     ExtractText {
         pages: Option<String>,
         allow_partial: bool,
+        page_markers: bool,
+        json_index: bool,
     },
     ExtractImages {
         pages: Option<String>,
+    },
+    Render {
+        pages: Option<String>,
+        format: ImageFormat,
+        dpi: RenderDpi,
+        directory: bool,
     },
     ConvertPdf {
         pages: Option<String>,
         allow_partial: bool,
         no_images: bool,
         target: PdfTarget,
+        page_markers: bool,
+        json_index: bool,
     },
     Baseline,
 }
@@ -91,6 +103,7 @@ impl TaskSpec {
             Self::Decrypt => Operation::Decrypt,
             Self::ExtractText { .. } => Operation::ExtractText,
             Self::ExtractImages { .. } => Operation::ExtractImages,
+            Self::Render { .. } => Operation::Render,
             Self::ConvertPdf { .. } => Operation::Convert,
             Self::Baseline => Operation::Baseline,
         }
@@ -101,6 +114,7 @@ impl TaskSpec {
             Self::Rotate { pages, .. }
             | Self::ExtractText { pages, .. }
             | Self::ExtractImages { pages }
+            | Self::Render { pages, .. }
             | Self::ConvertPdf { pages, .. } => pages.as_deref(),
             _ => None,
         }
@@ -158,11 +172,12 @@ impl Job {
         &self,
         extractor: &dyn TextExtractor,
         pages: &[PageNumber],
+        collect_index: bool,
     ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
         if let Some(bytes) = &self.decrypted {
-            extractor.extract_memory(bytes.as_ref(), pages)
+            extractor.extract_memory_configured(bytes.as_ref(), pages, collect_index)
         } else {
-            extractor.extract(&self.inputs[0], pages)
+            extractor.extract_configured(&self.inputs[0], pages, collect_index)
         }
     }
     fn extract_with_images(
@@ -315,6 +330,7 @@ fn perform(
             TaskSpec::Info
                 | TaskSpec::ConvertPdf { .. }
                 | TaskSpec::ExtractText { .. }
+                | TaskSpec::Render { .. }
                 | TaskSpec::Baseline
         )
     {
@@ -401,7 +417,7 @@ fn enforce_signature_policy(
         .iter()
         .enumerate()
         .filter(|(_, info)| info.has_signatures())
-        .map(|(i, _)| task.originals[i].clone())
+        .map(|(i, _)| display_clean_path(&task.originals[i]))
         .collect::<Vec<_>>();
     if affected.is_empty() {
         return Ok(());
@@ -437,7 +453,7 @@ fn dispatch(
             run_rewrite(task, &inspections[0], pdf, report, warnings)?
         }
         Operation::Convert | Operation::ExtractText => {
-            run_convert(task, &inspections[0], extractor, pdf, report, warnings)?
+            run_convert(task, &inspections[0], extractor, report, warnings)?
         }
         Operation::Validate => run_validate(task, &inspections[0], pdf, report, warnings)?,
         Operation::ExtractImages => {
@@ -457,7 +473,42 @@ fn dispatch(
             report["skipped_images"] = manifest["skipped_images"].clone();
         }
         Operation::Baseline => run_baseline(task, extractor)?,
+        Operation::Render => run_render(task, &inspections[0], report)?,
         _ => anyhow::bail!("unknown worker operation"),
     }
+    Ok(())
+}
+
+fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()> {
+    use engine_pdfium::RenderDestination;
+
+    let TaskSpec::Render {
+        pages,
+        format,
+        dpi,
+        directory,
+    } = &task.spec
+    else {
+        unreachable!("render dispatch requires a render task")
+    };
+    let pages = PageSelection::parse(pages.as_deref(), info.pages, PageOrder::Set)?;
+    let output = task.output.as_deref().context("missing render output")?;
+    let destination = if *directory {
+        RenderDestination::Directory(output)
+    } else {
+        RenderDestination::File(output)
+    };
+    let rendered = PdfiumEngine.render(
+        &task.inputs[0],
+        task.decrypted.as_ref().map(AsRef::as_ref),
+        pages.as_slice(),
+        destination,
+        *dpi,
+        *format,
+    )?;
+    report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
+    report["format"] = json!(format);
+    report["dpi"] = json!(dpi);
+    report["pages"] = json!(rendered);
     Ok(())
 }

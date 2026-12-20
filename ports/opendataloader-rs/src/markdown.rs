@@ -1,3 +1,4 @@
+pub(crate) mod metadata;
 use crate::{
     layout::{
         table::bordered::repeated_margin_header_rows,
@@ -12,6 +13,8 @@ use crate::{
         is_pdf_whitespace,
     },
 };
+use metadata::{Captions, preceding_table_title};
+pub use metadata::{HeadingLocation, ImageItem, ImageKind, PageMarkdownIndex, TableLocation};
 use std::{collections::HashSet, fmt::Write as _};
 
 const LIST_SEPARATOR_MD: &str = "<!-- -->";
@@ -33,6 +36,9 @@ pub struct MarkdownConfig {
     pub emit_inline_emphasis: bool,
     pub keep_line_breaks: bool,
     pub image_link_prefix: Option<String>,
+    pub collect_index: bool,
+    pub collect_images: bool,
+    pub label_images: bool,
 }
 
 impl Default for MarkdownConfig {
@@ -44,6 +50,9 @@ impl Default for MarkdownConfig {
             emit_inline_emphasis: true,
             keep_line_breaks: false,
             image_link_prefix: None,
+            collect_index: false,
+            collect_images: false,
+            label_images: false,
         }
     }
 }
@@ -59,6 +68,8 @@ pub struct PageOutput {
     pub has_filtered_empty_output: bool,
     pub is_visual_only: bool,
     pub has_inline_image: bool,
+    pub index: Option<PageMarkdownIndex>,
+    pub images: Vec<ImageItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +121,9 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
     let mut previous_margin_table = None;
     for page in &doc.pages {
         let mut renderer = MarkdownRenderer::new(config);
+        if config.collect_index {
+            renderer.index = Some(IndexWriter::new(&page.nodes));
+        }
         let margin_table = top_margin_table(page);
         if !config.include_header_footer
             && let Some(previous) = previous_margin_table
@@ -122,6 +136,7 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
         previous_margin_table = margin_table;
         renderer.write_block_slice(&page.nodes, false);
         let has_inline_image = renderer.has_inline_image;
+        let index = renderer.index.take().map(|index| index.locations);
         let markdown = renderer.finish();
         let needs_ocr = page.stats.needs_ocr;
         let has_filtered_empty_output =
@@ -136,6 +151,8 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             has_filtered_empty_output,
             is_visual_only: page.stats.is_visual_only,
             has_inline_image,
+            index,
+            images: Vec::new(),
         });
     }
     DocumentOutput {
@@ -246,7 +263,7 @@ fn render_blocks<'a>(nodes: &[LayoutNode], config: &'a MarkdownConfig) -> Markdo
 
 pub fn render_table(table: &Table, mode: TableRenderMode) -> String {
     if mode == TableRenderMode::Auto && table.col_count == 1 {
-        return render_single_column_table_blocks(table, &MarkdownConfig::default());
+        return render_single_column_table_blocks(table, &MarkdownConfig::default(), None);
     }
     let use_html = match mode {
         TableRenderMode::Auto => !table.is_simple_table(),
@@ -564,6 +581,60 @@ struct MarkdownRenderer<'a> {
     open_ordered_delimiter: Option<char>,
     has_inline_image: bool,
     repeated_table_header: Option<(NodeId, usize)>,
+    index: Option<IndexWriter>,
+}
+
+struct IndexWriter {
+    locations: PageMarkdownIndex,
+    captions: Captions,
+    scanned_bytes: usize,
+    line: usize,
+}
+
+impl IndexWriter {
+    fn new(nodes: &[LayoutNode]) -> Self {
+        Self {
+            locations: PageMarkdownIndex::default(),
+            captions: Captions::new(nodes),
+            scanned_bytes: 0,
+            line: 1,
+        }
+    }
+
+    fn line_at_end(&mut self, buffer: &str) -> usize {
+        self.line += newline_count(&buffer[self.scanned_bytes..]);
+        self.scanned_bytes = buffer.len();
+        self.line
+    }
+}
+
+fn newline_count(text: &str) -> usize {
+    text.bytes().filter(|&byte| byte == b'\n').count()
+}
+
+enum TableRowLines {
+    Gfm,
+    Html { skip: usize, header_end: usize },
+    Blocks(Vec<(usize, usize, usize)>),
+}
+
+impl TableRowLines {
+    fn range(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        match self {
+            Self::Gfm => Some((start + 1 + usize::from(start > 0), end + 1)),
+            Self::Html { skip, header_end } => {
+                let start = start.max(*skip);
+                let line =
+                    |row| row - skip + 3 + 2 * usize::from(header_end > skip && row >= *header_end);
+                (start < end).then(|| (line(start), line(end - 1)))
+            }
+            Self::Blocks(rows) => {
+                let from = rows.partition_point(|&(row, _, _)| row < start);
+                let to = rows.partition_point(|&(row, _, _)| row < end);
+                (from < to).then(|| (rows[from].1, rows[to - 1].2))
+            }
+        }
+    }
 }
 
 impl<'a> MarkdownRenderer<'a> {
@@ -575,6 +646,7 @@ impl<'a> MarkdownRenderer<'a> {
             open_ordered_delimiter: None,
             has_inline_image: false,
             repeated_table_header: None,
+            index: None,
         }
     }
 
@@ -777,8 +849,16 @@ impl<'a> MarkdownRenderer<'a> {
         }
         self.open_ordered_delimiter = None;
         if self.table_nesting == 0 {
-            let level = usize::from(heading.level.value().clamp(1, 6));
-            let hashes = &"######"[..level];
+            let level = heading.level.value().clamp(1, 6);
+            if let Some(index) = &mut self.index {
+                let line = index.line_at_end(&self.writer.buf);
+                index.locations.headings.push(HeadingLocation {
+                    level,
+                    text: heading.paragraph.text(),
+                    line,
+                });
+            }
+            let hashes = &"######"[..usize::from(level)];
             self.writer.write_str(hashes);
             self.writer.write_str(" ");
         }
@@ -843,34 +923,74 @@ impl<'a> MarkdownRenderer<'a> {
             self.writer.write_str(flat.trim());
             return true;
         }
-        if self.config.table_mode == TableRenderMode::Auto && table.col_count == 1 {
-            let rendered = render_single_column_table_blocks(table, self.config);
-            if rendered.is_empty() {
-                return false;
-            }
-            self.writer.write_str(&rendered);
-            return true;
-        }
         let skip_header_rows = self
             .repeated_table_header
             .filter(|&(id, _)| table.id == Some(id))
             .map_or(0, |(_, rows)| rows);
-        if skip_header_rows >= table.rows.len() {
-            return false;
-        }
-        let rendered = match self.config.table_mode {
-            TableRenderMode::Auto => {
-                if skip_header_rows == 0 && table.is_simple_table() {
-                    render_gfm_table_with_config(table, self.config)
-                } else {
-                    render_html_table_rows(table, skip_header_rows)
+        let (rendered, rows) =
+            if self.config.table_mode == TableRenderMode::Auto && table.col_count == 1 {
+                let mut rows = Vec::new();
+                let track_rows = self.index.is_some() && table.page_segments.len() > 1;
+                let rendered = render_single_column_table_blocks(
+                    table,
+                    self.config,
+                    track_rows.then_some(&mut rows),
+                );
+                (rendered, TableRowLines::Blocks(rows))
+            } else {
+                if skip_header_rows >= table.rows.len() {
+                    return false;
                 }
-            }
-            TableRenderMode::AlwaysGfm => render_gfm_table_with_config(table, self.config),
-            TableRenderMode::AlwaysHtml => render_html_table_rows(table, skip_header_rows),
-        };
+                let gfm = match self.config.table_mode {
+                    TableRenderMode::Auto => skip_header_rows == 0 && table.is_simple_table(),
+                    TableRenderMode::AlwaysGfm => true,
+                    TableRenderMode::AlwaysHtml => false,
+                };
+                if gfm {
+                    (
+                        render_gfm_table_with_config(table, self.config),
+                        TableRowLines::Gfm,
+                    )
+                } else {
+                    let header_end = if self.index.is_some() && table.page_segments.len() > 1 {
+                        leading_header_row_count(table)
+                    } else {
+                        0
+                    };
+                    (
+                        render_html_table_rows(table, skip_header_rows),
+                        TableRowLines::Html {
+                            skip: skip_header_rows,
+                            header_end,
+                        },
+                    )
+                }
+            };
         if rendered.is_empty() {
             return false;
+        }
+        if let Some(index) = &mut self.index
+            && (!table.is_text_block() || table.page_segments.len() > 1)
+        {
+            let start_line = index.line_at_end(&self.writer.buf);
+            let continuation = table
+                .page_segments
+                .iter()
+                .filter(|segment| segment.page != table.page)
+                .filter_map(|segment| {
+                    let (start, end) = rows.range(segment.start_row, segment.end_row())?;
+                    Some((segment.page, start_line + start - 1, start_line + end - 1))
+                })
+                .collect();
+            let caption = preceding_table_title(&self.writer.buf)
+                .or_else(|| index.captions.find(table.id, table.bbox, true))
+                .map(str::to_owned);
+            index.locations.tables.push(TableLocation {
+                start_line,
+                end_line: start_line + newline_count(&rendered),
+                caption,
+                continuation,
+            });
         }
         self.writer.write_str(&rendered);
         true
@@ -1573,9 +1693,14 @@ fn is_markdown_punct(ch: char) -> bool {
         )
 }
 
-fn render_single_column_table_blocks(table: &Table, config: &MarkdownConfig) -> String {
+fn render_single_column_table_blocks(
+    table: &Table,
+    config: &MarkdownConfig,
+    mut rows: Option<&mut Vec<(usize, usize, usize)>>,
+) -> String {
     let mut renderer = MarkdownRenderer::new(config);
     let mut wrote_any = false;
+    let mut line = 1;
     for (r, row) in table.rows.iter().enumerate() {
         let Some(cell) = row
             .cell_ids
@@ -1593,6 +1718,12 @@ fn render_single_column_table_blocks(table: &Table, config: &MarkdownConfig) -> 
         }
         if wrote_any {
             renderer.writer.write_str("\n\n");
+            line += 2;
+        }
+        if let Some(rows) = &mut rows {
+            let end = line + newline_count(block.trim());
+            rows.push((r, line, end));
+            line = end;
         }
         renderer.writer.write_str(block.trim());
         wrote_any = true;

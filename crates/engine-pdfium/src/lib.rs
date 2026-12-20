@@ -1,9 +1,11 @@
 use anyhow::Result;
 mod encoding;
+mod render;
 use encoding::{Completion, EncodeTask, EncodingQueue};
 use mdspdf_core::{
     BaselineReport, ErrorCode, ExportedImageSummary, ExtractedDocument, ExtractedPage, Failure,
-    ImageExportOptions, PageNumber, TextExtractor, versions,
+    HeadingLocation, ImageExportOptions, ImageItem, ImageKind, LineRange, MarkdownIndexEntries,
+    PageNumber, TableContinuation, TableLocation, TextExtractor, versions,
 };
 use opendataloader_rs::{
     DocumentOutput, MarkdownConfig,
@@ -12,6 +14,7 @@ use opendataloader_rs::{
         ImageAssetSink, ImageFingerprint, LayoutConfig, OwnedExportImagePayload, PageIndex,
     },
 };
+pub use render::RenderDestination;
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -26,15 +29,41 @@ const ENGINE_LABEL: &str = "pdfium 149.0.7809.0 + opendataloader-rs 0.1.0";
 pub struct PdfiumEngine;
 
 impl TextExtractor for PdfiumEngine {
-    fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+    fn extract_configured(
+        &self,
+        input: &Path,
+        pages: &[PageNumber],
+        collect_index: bool,
+    ) -> Result<Vec<ExtractedPage>> {
         let indices = to_page_indices(pages);
-        let output = opendataloader_rs::extract_file(input, Some(&indices))?;
+        let output = opendataloader_rs::extract_file_with_config(
+            input,
+            Some(&indices),
+            &LayoutConfig::default(),
+            &MarkdownConfig {
+                collect_index,
+                ..MarkdownConfig::default()
+            },
+        )?;
         Ok(to_extracted_pages(output))
     }
 
-    fn extract_memory(&self, input: &[u8], pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+    fn extract_memory_configured(
+        &self,
+        input: &[u8],
+        pages: &[PageNumber],
+        collect_index: bool,
+    ) -> Result<Vec<ExtractedPage>> {
         let indices = to_page_indices(pages);
-        let output = opendataloader_rs::extract_bytes(input, Some(&indices))?;
+        let output = opendataloader_rs::extract_bytes_with_config(
+            input,
+            Some(&indices),
+            &LayoutConfig::default(),
+            &MarkdownConfig {
+                collect_index,
+                ..MarkdownConfig::default()
+            },
+        )?;
         Ok(to_extracted_pages(output))
     }
 
@@ -45,7 +74,7 @@ impl TextExtractor for PdfiumEngine {
         options: &ImageExportOptions<'_>,
     ) -> Result<ExtractedDocument> {
         let indices = to_page_indices(pages);
-        let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options.link_prefix);
+        let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options);
         let mut sink = FileAssetSink::new(options, pages.len() > 1);
         let output = opendataloader_rs::extract_file_with_assets(
             input,
@@ -70,7 +99,7 @@ impl TextExtractor for PdfiumEngine {
         options: &ImageExportOptions<'_>,
     ) -> Result<ExtractedDocument> {
         let indices = to_page_indices(pages);
-        let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options.link_prefix);
+        let (layout_cfg, md_cfg, asset_cfg) = image_export_configs(options);
         let mut sink = FileAssetSink::new(options, pages.len() > 1);
         let output = opendataloader_rs::extract_bytes_with_assets(
             input,
@@ -101,14 +130,19 @@ impl TextExtractor for PdfiumEngine {
     }
 }
 
-fn image_export_configs(link_prefix: &str) -> (LayoutConfig, MarkdownConfig, AssetExportConfig) {
+fn image_export_configs(
+    options: &ImageExportOptions<'_>,
+) -> (LayoutConfig, MarkdownConfig, AssetExportConfig) {
     let layout_cfg = LayoutConfig {
         detect_vector_figures: true,
         filter_repeated_logos: true,
         ..LayoutConfig::default()
     };
     let md_cfg = MarkdownConfig {
-        image_link_prefix: Some(link_prefix.to_owned()),
+        image_link_prefix: Some(options.link_prefix.to_owned()),
+        collect_index: options.collect_index,
+        collect_images: options.collect_images,
+        label_images: options.label_images,
         ..MarkdownConfig::default()
     };
     (layout_cfg, md_cfg, AssetExportConfig::default())
@@ -326,8 +360,68 @@ fn to_extracted_pages(output: DocumentOutput) -> Vec<ExtractedPage> {
             has_filtered_empty_output: page.has_filtered_empty_output,
             is_visual_only: page.is_visual_only,
             has_inline_image: page.has_inline_image,
+            index: page
+                .index
+                .map(|index| to_index(page.page.one_based(), index)),
+            images: page
+                .images
+                .into_iter()
+                .map(|image| ImageItem {
+                    page: image.page.one_based(),
+                    path: image.file,
+                    kind: match image.kind {
+                        opendataloader_rs::markdown::ImageKind::Embedded => ImageKind::Embedded,
+                        opendataloader_rs::markdown::ImageKind::VectorFigure => {
+                            ImageKind::VectorFigure
+                        }
+                        opendataloader_rs::markdown::ImageKind::OcrPage => ImageKind::OcrPage,
+                    },
+                    caption: image.caption,
+                })
+                .collect(),
         })
         .collect()
+}
+
+fn to_index(
+    page: u32,
+    index: opendataloader_rs::markdown::PageMarkdownIndex,
+) -> MarkdownIndexEntries {
+    MarkdownIndexEntries {
+        headings: index
+            .headings
+            .into_iter()
+            .map(|heading| HeadingLocation {
+                level: heading.level,
+                text: heading.text,
+                line: heading.line,
+                page,
+            })
+            .collect(),
+        tables: index
+            .tables
+            .into_iter()
+            .map(|table| TableLocation {
+                page,
+                lines: LineRange {
+                    start_line: table.start_line,
+                    end_line: table.end_line,
+                },
+                caption: table.caption,
+                continuation: table
+                    .continuation
+                    .into_iter()
+                    .map(|(page, start_line, end_line)| TableContinuation {
+                        page: page.one_based(),
+                        lines: LineRange {
+                            start_line,
+                            end_line,
+                        },
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
 fn to_baseline_report(output: DocumentOutput, elapsed_ms: u128) -> BaselineReport {
@@ -379,12 +473,7 @@ mod asset_tests {
     #[test]
     fn queued_assets_keep_names_dedup_and_lossless_pixels() {
         let dir = tempfile::tempdir().unwrap();
-        let options = ImageExportOptions {
-            output_dir: dir.path(),
-            link_prefix: "assets",
-            max_bytes: u64::MAX,
-            max_files: 10,
-        };
+        let options = ImageExportOptions::new(dir.path(), "assets", u64::MAX, 10);
         let mut sink = FileAssetSink::new(&options, true);
         let a = sink.write_owned_image(image(0, 1, false)).unwrap();
         let duplicate = sink.write_owned_image(image(2, 1, false)).unwrap();
@@ -417,12 +506,7 @@ mod asset_tests {
     #[test]
     fn an_oversized_task_drains_the_queue_and_uses_synchronous_fallback() {
         let dir = tempfile::tempdir().unwrap();
-        let options = ImageExportOptions {
-            output_dir: dir.path(),
-            link_prefix: "assets",
-            max_bytes: u64::MAX,
-            max_files: 10,
-        };
+        let options = ImageExportOptions::new(dir.path(), "assets", u64::MAX, 10);
         let mut sink = FileAssetSink::new(&options, true);
         sink.write_owned_image(image(0, 1, false)).unwrap();
         let mut large = image(1, 2, false);
@@ -438,12 +522,7 @@ mod asset_tests {
     #[test]
     fn deferred_byte_quota_failure_is_reported_before_success() {
         let dir = tempfile::tempdir().unwrap();
-        let options = ImageExportOptions {
-            output_dir: dir.path(),
-            link_prefix: "assets",
-            max_bytes: 1,
-            max_files: 10,
-        };
+        let options = ImageExportOptions::new(dir.path(), "assets", 1, 10);
         let mut sink = FileAssetSink::new(&options, true);
         sink.write_owned_image(image(0, 1, false)).unwrap();
         assert!(sink.finish().is_err());
@@ -455,12 +534,7 @@ mod asset_tests {
     fn encoder_io_failure_is_joined_and_returned() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
-        let options = ImageExportOptions {
-            output_dir: &missing,
-            link_prefix: "assets",
-            max_bytes: u64::MAX,
-            max_files: 10,
-        };
+        let options = ImageExportOptions::new(&missing, "assets", u64::MAX, 10);
         let mut sink = FileAssetSink::new(&options, true);
         sink.write_owned_image(image(0, 1, false)).unwrap();
         assert!(sink.finish().is_err());
@@ -470,12 +544,7 @@ mod asset_tests {
     #[test]
     fn reserved_assets_already_count_toward_file_quota() {
         let dir = tempfile::tempdir().unwrap();
-        let options = ImageExportOptions {
-            output_dir: dir.path(),
-            link_prefix: "assets",
-            max_bytes: u64::MAX,
-            max_files: 1,
-        };
+        let options = ImageExportOptions::new(dir.path(), "assets", u64::MAX, 1);
         let mut sink = FileAssetSink::new(&options, true);
         sink.write_owned_image(image(0, 1, false)).unwrap();
         assert!(sink.write_owned_image(image(1, 2, false)).is_err());

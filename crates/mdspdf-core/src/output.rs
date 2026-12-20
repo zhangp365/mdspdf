@@ -24,6 +24,21 @@ fn staging_prefix(kind: char) -> String {
     format!(".mdspdf-{kind}-{}-", std::process::id())
 }
 
+/// Format paths for users and reports while retaining the original path for I/O.
+pub fn display_clean_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = path.strip_prefix(r"\\?\") {
+            return rest.to_owned();
+        }
+    }
+    path.into_owned()
+}
+
 pub fn create_task_dir() -> io::Result<TempDir> {
     tempfile::Builder::new()
         .prefix(&staging_prefix('t'))
@@ -84,7 +99,7 @@ fn persist_staged_path(
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutputError {
-    #[error("output path already exists: {0}")]
+    #[error("output path already exists: {}", display_clean_path(.0))]
     OutputExists(PathBuf),
     #[error("output path cannot be the same as an input file")]
     SameAsInput,
@@ -300,6 +315,14 @@ impl DirectoryOutput {
     }
 
     pub fn commit(self) -> Result<PathBuf, OutputError> {
+        self.commit_validated(|_| Ok(()))
+    }
+
+    /// Validate the previous output after moving it aside and before publishing the replacement.
+    pub fn commit_validated(
+        self,
+        validate_previous: impl FnOnce(&Path) -> Result<(), OutputError>,
+    ) -> Result<PathBuf, OutputError> {
         Self::verify_quota(self.staged.path())?;
         if self.force && self.destination.try_exists()? {
             let meta = fs::symlink_metadata(&self.destination)?;
@@ -308,20 +331,29 @@ impl DirectoryOutput {
                     "output directory path already exists and is not a regular directory",
                 ));
             }
-            let backup = self
+            let parent = self
                 .destination
                 .parent()
                 .ok_or(OutputError::InvalidDestination(
                     "missing output parent directory",
-                ))?
-                .join(format!("{}bak-{}", staging_prefix('d'), std::process::id()));
-            let _ = fs::remove_dir_all(&backup);
+                ))?;
+            let backup_dir = tempfile::Builder::new()
+                .prefix(&staging_prefix('d'))
+                .tempdir_in(parent)?;
+            let backup = backup_dir.path().join("previous");
             rename_directory_noreplace(&self.destination, &backup)?;
-            if let Err(err) = rename_directory_noreplace(self.staged.path(), &self.destination) {
-                let _ = rename_directory_noreplace(&backup, &self.destination);
+            let publish = validate_previous(&backup)
+                .and_then(|()| rename_directory_noreplace(self.staged.path(), &self.destination));
+            if let Err(err) = publish {
+                if let Err(restore) = rename_directory_noreplace(&backup, &self.destination) {
+                    let _ = backup_dir.keep();
+                    return Err(io::Error::other(format!(
+                        "{err}; could not restore the previous output ({restore}); it is preserved at {}",
+                        display_clean_path(&backup)
+                    )).into());
+                }
                 return Err(err);
             }
-            let _ = fs::remove_dir_all(&backup);
             let _ = self.staged.keep();
             return Ok(self.destination);
         }
@@ -387,6 +419,23 @@ compile_error!("DirectoryOutput::commit is only supported on Windows, Linux, and
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn display_paths_remove_windows_extended_prefixes() {
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\D:\foo\bar.md")),
+            r"D:\foo\bar.md"
+        );
+        assert_eq!(
+            display_clean_path(Path::new(r"\\?\UNC\server\share\a.pdf")),
+            r"\\server\share\a.pdf"
+        );
+        assert_eq!(
+            display_clean_path(Path::new(r"\\server\share\a.pdf")),
+            r"\\server\share\a.pdf"
+        );
+    }
 
     #[test]
     fn staging_prefixes_include_pid_and_separate_file_and_dir_namespaces() {

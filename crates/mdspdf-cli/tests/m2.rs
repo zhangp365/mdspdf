@@ -300,7 +300,19 @@ fn text_selection_stdout_partial_and_pdf_txt_match() {
     assert!(!partial.exists());
     let mut args = args.to_vec();
     args.push("--allow-partial".as_ref());
-    assert_eq!(report(&args, 7)["skipped_pages"], serde_json::json!([2]));
+    let result = report(&args, 0);
+    assert_eq!(result["status"], "partial");
+    assert_eq!(result["skipped_pages"], serde_json::json!([2]));
+    assert!(
+        result["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning["code"] == "partial_extraction"
+                    && warning["skipped_pages"] == serde_json::json!([2])
+            })
+    );
 }
 
 #[test]
@@ -1333,7 +1345,7 @@ fn merged_table_pdf_preserves_spans_and_breaks_across_md_txt_docx() {
     ];
 
     let md_out = dir.path().join("merged.md");
-    report(&[input.as_os_str(), "-o".as_ref(), md_out.as_os_str()], 0);
+    let result = report(&[input.as_os_str(), "-o".as_ref(), md_out.as_os_str()], 0);
     let md = fs::read_to_string(&md_out).unwrap();
     assert_contains_all(
         &md,
@@ -1341,6 +1353,32 @@ fn merged_table_pdf_preserves_spans_and_breaks_across_md_txt_docx() {
         "md",
     );
     assert_contains_all(&md, &cells, "md");
+    let table = &result["index"]["tables"][0];
+    let lines = md.lines().collect::<Vec<_>>();
+    assert_eq!(
+        lines[table["start_line"].as_u64().unwrap() as usize - 1],
+        "<table>"
+    );
+    assert_eq!(
+        lines[table["end_line"].as_u64().unwrap() as usize - 1],
+        "</table>"
+    );
+    let marked_out = dir.path().join("marked.md");
+    let result = report(
+        &[
+            input.as_os_str(),
+            "--page-markers".as_ref(),
+            "-o".as_ref(),
+            marked_out.as_os_str(),
+        ],
+        0,
+    );
+    let marked = fs::read_to_string(marked_out).unwrap();
+    assert_eq!(marked, format!("<!-- page: 1 -->\n\n{md}"));
+    assert_eq!(
+        result["index"]["tables"][0]["start_line"],
+        table["start_line"].as_u64().unwrap() + 2
+    );
 
     let txt_out = dir.path().join("merged.txt");
     report(&[input.as_os_str(), "-o".as_ref(), txt_out.as_os_str()], 0);

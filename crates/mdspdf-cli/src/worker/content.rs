@@ -1,4 +1,6 @@
 use super::*;
+use mdspdf_core::{ExtractedPage, LineRange, TextPageLocation, TextPageStatus};
+use std::{borrow::Cow, fmt::Write as _};
 
 /// 视觉页（纯图/图表页）在当前交付模式下的告知方式。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,7 @@ pub(super) fn run_info(
     let selected = (1..=info.pages)
         .map(|page| PageNumber::try_from(page).expect("1-based page number"))
         .collect::<Vec<_>>();
-    match task.extract(extractor, &selected) {
+    match task.extract(extractor, &selected, false) {
         Ok(pages) => {
             report["pages_needing_ocr"] = json!(
                 pages
@@ -168,64 +170,191 @@ pub(super) fn run_convert(
     task: &Job,
     info: &PdfInspection,
     extractor: &dyn TextExtractor,
-    _pdf: &dyn PdfEngine,
     report: &mut Value,
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
+    let style = OutputStyle::from_spec(&task.spec);
+    let selection = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?;
+    let pages = selection.as_slice();
     let media_plan = media_extraction_plan(&task.spec);
     let (extracted, image_summary) = match &media_plan {
         Some((subdir, link_prefix)) => {
             let output_dir = task.workspace.join(subdir);
             fs::create_dir(&output_dir)?;
-            let doc = extract_pages_with_images(
-                task,
-                info,
-                extractor,
-                &output_dir,
+            let options = mdspdf_core::ImageExportOptions {
+                output_dir: &output_dir,
                 link_prefix,
-                report,
-                warnings,
-            )?;
+                max_bytes: mdspdf_core::MAX_OUTPUT_BYTES,
+                max_files: mdspdf_core::MAX_OUTPUT_FILES,
+                collect_index: style.markdown_index,
+                collect_images: style.markdown_index,
+                label_images: style.markers,
+            };
+            let doc = task
+                .extract_with_images(extractor, pages, &options)
+                .map_err(map_extract_error)?;
             if doc.images.embedded == 0 {
                 let _ = fs::remove_dir_all(&output_dir);
             }
             (doc.pages, Some(doc.images))
         }
         None => (
-            readable_pages(task, info, extractor, report, warnings)?,
+            task.extract(extractor, pages, style.markdown_index)
+                .map_err(map_extract_error)?,
             None,
         ),
     };
+    let notice = if image_summary.is_some() {
+        VisualPageNotice::WithImages
+    } else {
+        VisualPageNotice::Omitted
+    };
+    report_readable_pages(task, &extracted, report, warnings, notice)?;
     if let Some(summary) = image_summary {
         record_image_summary(&task.spec, &summary, report);
-    }
-    let plain = matches!(
-        task.spec,
-        TaskSpec::ExtractText { .. }
-            | TaskSpec::ConvertPdf {
-                target: PdfTarget::Text,
-                ..
-            }
-    );
-    let mut markdown = String::new();
-    for page in extracted {
-        let page_body = if plain {
-            text::plain_text(&page.markdown)
-        } else {
-            page.markdown.trim().to_owned()
-        };
-        if page_body.is_empty() {
-            continue;
+        if style.markdown_index && report.get("images").is_some() {
+            report["images"]["items"] = json!(
+                extracted
+                    .iter()
+                    .flat_map(|page| &page.images)
+                    .collect::<Vec<_>>()
+            );
         }
-        if !markdown.is_empty() {
-            markdown.push_str(if plain { "\x0c" } else { "\n\n" });
-        }
-        markdown.push_str(&page_body);
     }
-    markdown.push('\n');
+    let content = assemble_pages(extracted, style, notice, report);
     let output = task.output.as_deref().context("missing output path")?;
-    fs::write(output, markdown)?;
+    fs::write(output, content)?;
     Ok(())
+}
+
+struct OutputStyle {
+    plain: bool,
+    markers: bool,
+    markdown_index: bool,
+    text_index: bool,
+}
+
+impl OutputStyle {
+    fn from_spec(spec: &TaskSpec) -> Self {
+        match spec {
+            TaskSpec::ExtractText {
+                page_markers,
+                json_index,
+                ..
+            } => Self {
+                plain: true,
+                markers: *page_markers,
+                markdown_index: false,
+                text_index: *json_index,
+            },
+            TaskSpec::ConvertPdf {
+                target,
+                page_markers,
+                json_index,
+                ..
+            } => Self {
+                plain: matches!(target, PdfTarget::Text),
+                markers: *page_markers,
+                markdown_index: *json_index,
+                text_index: false,
+            },
+            _ => unreachable!("only content delivery tasks have an output style"),
+        }
+    }
+}
+
+fn assemble_pages(
+    pages: Vec<ExtractedPage>,
+    style: OutputStyle,
+    notice: VisualPageNotice,
+    report: &mut Value,
+) -> String {
+    let mut output = String::new();
+    let mut text_pages = style.text_index.then(Vec::new);
+    let mut markdown_index = style
+        .markdown_index
+        .then(content_index::MarkdownIndex::default);
+    let mut position = text::Position::default();
+    let track = style.text_index || style.markdown_index;
+    let separator = match (style.plain, style.markers) {
+        (true, false) => "\x0c",
+        (true, true) => "\x0c\n",
+        (false, _) => "\n\n",
+    };
+    for page in pages {
+        let delivered = can_deliver(&page, notice);
+        let body = if !delivered {
+            Cow::Borrowed("")
+        } else if style.plain {
+            Cow::Owned(text::plain_text(&page.markdown))
+        } else {
+            Cow::Borrowed(page.markdown.trim())
+        };
+        let marked = style.markers && delivered && (!style.plain || !body.is_empty());
+        if marked || !body.is_empty() {
+            if !output.is_empty() {
+                output.push_str(separator);
+                if track {
+                    position.advance(separator);
+                }
+            }
+            if marked {
+                let marker_start = output.len();
+                if style.plain {
+                    let _ = writeln!(output, "=== Page {} ===", page.page);
+                } else {
+                    let _ = write!(output, "<!-- page: {} -->", page.page);
+                    if !body.is_empty() {
+                        output.push_str("\n\n");
+                    }
+                }
+                if track {
+                    position.advance(&output[marker_start..]);
+                }
+            }
+        }
+        let start = position;
+        output.push_str(&body);
+        if track {
+            position.advance(&body);
+        }
+        let nonempty = !body.is_empty();
+        let lines = nonempty.then_some(LineRange {
+            start_line: start.line,
+            end_line: position.line,
+        });
+        if let Some(index) = &mut markdown_index {
+            let leading = page.markdown[..page.markdown.len() - page.markdown.trim_start().len()]
+                .bytes()
+                .filter(|b| *b == b'\n')
+                .count();
+            index.record(page.page, lines, leading, page.index);
+        }
+        if let Some(text_pages) = &mut text_pages {
+            text_pages.push(TextPageLocation {
+                page: page.page,
+                start_line: lines.map(|lines| lines.start_line),
+                end_line: lines.map(|lines| lines.end_line),
+                start_column: nonempty.then_some(start.column),
+                end_column: nonempty.then_some(position.column - 1),
+                status: if page.needs_ocr {
+                    TextPageStatus::NeedsOcr
+                } else if nonempty {
+                    TextPageStatus::Ok
+                } else {
+                    TextPageStatus::Empty
+                },
+            });
+        }
+    }
+    if let Some(index) = markdown_index {
+        report["index"] = json!(index.finish());
+    }
+    if let Some(text_pages) = text_pages {
+        report["pages"] = json!(text_pages);
+    }
+    output.push('\n');
+    output
 }
 
 fn media_extraction_plan(spec: &TaskSpec) -> Option<(&'static str, String)> {
@@ -280,50 +409,6 @@ pub(super) fn run_baseline(task: &Job, extractor: &dyn TextExtractor) -> Result<
     Ok(())
 }
 
-fn extract_pages_with_images(
-    task: &Job,
-    info: &PdfInspection,
-    extractor: &dyn TextExtractor,
-    output_dir: &Path,
-    link_prefix: &str,
-    report: &mut Value,
-    warnings: &mut Vec<Value>,
-) -> Result<mdspdf_core::ExtractedDocument> {
-    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
-    let options = mdspdf_core::ImageExportOptions {
-        output_dir,
-        link_prefix,
-        max_bytes: mdspdf_core::MAX_OUTPUT_BYTES,
-        max_files: mdspdf_core::MAX_OUTPUT_FILES,
-    };
-    let doc = task
-        .extract_with_images(extractor, &pages, &options)
-        .map_err(map_extract_error)?;
-    let pages = finalize_readable_pages(
-        task,
-        doc.pages,
-        report,
-        warnings,
-        VisualPageNotice::WithImages,
-    )?;
-    Ok(mdspdf_core::ExtractedDocument {
-        pages,
-        images: doc.images,
-    })
-}
-
-fn readable_pages(
-    task: &Job,
-    info: &PdfInspection,
-    extractor: &dyn TextExtractor,
-    report: &mut Value,
-    warnings: &mut Vec<Value>,
-) -> Result<Vec<mdspdf_core::ExtractedPage>> {
-    let pages = PageSelection::parse(task.spec.pages(), info.pages, PageOrder::Set)?.into_vec();
-    let extracted = task.extract(extractor, &pages).map_err(map_extract_error)?;
-    finalize_readable_pages(task, extracted, report, warnings, VisualPageNotice::Omitted)
-}
-
 fn map_extract_error(err: anyhow::Error) -> anyhow::Error {
     if err.downcast_ref::<Failure>().is_some() {
         err
@@ -332,25 +417,26 @@ fn map_extract_error(err: anyhow::Error) -> anyhow::Error {
     }
 }
 
-fn finalize_readable_pages(
+fn can_deliver(page: &ExtractedPage, notice: VisualPageNotice) -> bool {
+    !page.needs_ocr || (notice == VisualPageNotice::WithImages && page.has_inline_image)
+}
+
+fn report_readable_pages(
     task: &Job,
-    extracted: Vec<mdspdf_core::ExtractedPage>,
+    extracted: &[ExtractedPage],
     report: &mut Value,
     warnings: &mut Vec<Value>,
     visual_notice: VisualPageNotice,
-) -> Result<Vec<mdspdf_core::ExtractedPage>> {
-    let can_deliver = |page: &mdspdf_core::ExtractedPage| {
-        !page.needs_ocr || (visual_notice == VisualPageNotice::WithImages && page.has_inline_image)
-    };
+) -> Result<()> {
     let mut needs_ocr = Vec::new();
     let mut ocr_as_image = Vec::new();
     let mut processed = Vec::new();
     let mut skipped = Vec::new();
-    for page in &extracted {
+    for page in extracted {
         if page.needs_ocr {
             needs_ocr.push(page.page);
         }
-        if can_deliver(page) {
+        if can_deliver(page, visual_notice) {
             processed.push(page.page);
             if page.needs_ocr {
                 ocr_as_image.push(page.page);
@@ -359,22 +445,28 @@ fn finalize_readable_pages(
             skipped.push(page.page);
         }
     }
-    let has_readable_content = extracted
-        .iter()
-        .any(|page| !page.needs_ocr && !page.is_visual_only && !page.markdown.trim().is_empty());
-    if !skipped.is_empty() && (!task.spec.allow_partial() || !has_readable_content) {
-        let message = if has_readable_content {
-            "some pages require OCR and no output was committed; select readable pages or pass --allow-partial with an output file"
-        } else {
-            "selected pages contain no deliverable text and require OCR; no output was committed"
-        };
-        return Err(Failure::from_code(ErrorCode::NeedsOcr, message)
-            .with_details(json!({
-                "skipped_pages": skipped,
-                "processed_pages": [],
-                "pages_needing_ocr": needs_ocr,
-            }))
-            .into());
+    let extract_text = task.spec.operation() == Operation::ExtractText;
+    if !skipped.is_empty() {
+        let has_readable_content = extracted.iter().any(|page| {
+            !page.needs_ocr
+                && !page.is_visual_only
+                && !page.markdown.trim().is_empty()
+                && (!extract_text || !text::plain_text(&page.markdown).is_empty())
+        });
+        if !task.spec.allow_partial() || !has_readable_content {
+            let message = if has_readable_content {
+                "some pages require OCR and no output was committed; select readable pages or pass --allow-partial with an output file"
+            } else {
+                "selected pages contain no deliverable text and require OCR; no output was committed"
+            };
+            return Err(Failure::from_code(ErrorCode::NeedsOcr, message)
+                .with_details(json!({
+                    "skipped_pages": skipped,
+                    "processed_pages": [],
+                    "pages_needing_ocr": needs_ocr,
+                }))
+                .into());
+        }
     }
     report["processed_pages"] = json!(processed);
     report["skipped_pages"] = json!(skipped);
@@ -384,9 +476,16 @@ fn finalize_readable_pages(
     record_extractor_engines(report);
     if !skipped.is_empty() {
         report["status"] = json!("partial");
-        warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
+        if extract_text {
+            warnings.push(
+                json!({"code": "partial_extraction", "skipped_pages": skipped,
+                "message": "readable text was written; skipped pages require OCR"}),
+            );
+        } else {
+            warnings.push(json!({"code": "needs_ocr", "pages": skipped}));
+        }
     }
-    let visual_pages = visual_only_page_numbers(&extracted);
+    let visual_pages = visual_only_page_numbers(extracted);
     if !visual_pages.is_empty() {
         report["visual_only_pages"] = json!(visual_pages);
     }
@@ -396,6 +495,6 @@ fn finalize_readable_pages(
         ocr_as_image,
         "these pages were preserved in page order as full-page images; run OCR on the original pages to extract text",
     );
-    emit_page_quality_warnings(&extracted, warnings, visual_notice);
-    Ok(extracted.into_iter().filter(can_deliver).collect())
+    emit_page_quality_warnings(extracted, warnings, visual_notice);
+    Ok(())
 }

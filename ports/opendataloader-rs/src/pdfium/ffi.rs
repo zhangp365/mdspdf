@@ -162,6 +162,19 @@ unsafe extern "C" {
         form_info: *mut FpdfFormFillInfo,
     ) -> *mut c_void;
     pub fn FPDFDOC_ExitFormFillEnvironment(h_handle: *mut c_void);
+    pub fn FORM_OnAfterLoadPage(page: *mut c_void, form: *mut c_void);
+    pub fn FORM_OnBeforeClosePage(page: *mut c_void, form: *mut c_void);
+    pub fn FPDF_FFLDraw(
+        form: *mut c_void,
+        bitmap: *mut c_void,
+        page: *mut c_void,
+        start_x: c_int,
+        start_y: c_int,
+        size_x: c_int,
+        size_y: c_int,
+        rotate: c_int,
+        flags: c_int,
+    );
 
     pub fn FPDFPage_GetAnnotCount(page: *mut c_void) -> c_int;
     pub fn FPDFPage_GetAnnot(page: *mut c_void, index: c_int) -> *mut c_void;

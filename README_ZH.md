@@ -82,6 +82,7 @@
 | --- | --- | --- |
 | **检查与校验** | 页数、元数据、加密状态、签名信息、扫描页 OCR 提示、PDF 结构校验 | `info`、`validate`（别名 `check`） |
 | **内容提取** | 版面还原 PDF → Markdown（GFM）、纯文本、内嵌图片导出、混合扫描件部分交付 | `convert`、`extract-text`、`extract-images`、`--allow-partial` |
+| **整页渲染** | 以 72–600 DPI 将所选页面导出为 PNG、JPEG 或 WebP | `render`、`extract -t png` |
 | **页面编辑** | 按序合并、逐页/按 N 页拆分、选页与重排（可含重复页）、顺时针旋转 | `merge`、`split`、`extract-pages`（别名 `select`）、`rotate` |
 | **优化与安全** | 结构优化与体积对比报告、基于密码文件的 AES-256（R6）加解密 | `optimize`、`encrypt`、`decrypt` |
 | **格式转换** | PDF → DOCX/HTML（保留合并表与自动中文模板）；MD ↔ DOCX ↔ HTML 与参考样式 | `convert`（按需调用系统 Pandoc 3.10+） |
@@ -98,7 +99,7 @@
 
 > **核心 PDF 功能完全离线、零外部依赖**：PDF 信息查看、校验、Markdown / 纯文本提取、合并、拆分、选页、旋转、优化、加解密与内嵌图片提取全部内置，无需安装 Pandoc、qpdf 或 PDFium。
 >
-> **能力边界说明**：遇到纯扫描页时，`mdspdf` 会准确识别并报告 `needs_ocr`（配合 `--allow-partial` 可交付可读页），不会静默输出乱码；云端/本地 OCR 识别、整页导图、文字水印、表单填写及 DOCX → PDF 不在当前 `0.9.0` 范围内。
+> 对混合扫描件，`--allow-partial` 可交付可读页并报告需 OCR 的页码。
 
 ---
 
@@ -213,12 +214,12 @@ mdspdf info report.pdf --json
 
 | 退出码 | 含义 | Agent 推荐动作 |
 | :---: | --- | --- |
-| `0` | 完整成功（`status=ok`） | 读取 `outputs` 及 `warnings` |
+| `0` | 成功，包括 `extract-text --allow-partial` 已交付可读文字 | 读取 `outputs` 和 `warnings` |
 | `2` | 参数错误、覆盖保护或签名 PDF 保护 | 按 `error.code` / `suggestions` 修正，或向用户确认后启用 `--force` / `--ignore-signatures` |
 | `3` | 文件损坏或需要/错误密码 | 更换文件或通过 `--password-file` 提供有效密码 |
 | `4` | `needs_ocr`（未写入产物） | 筛选可读页、使用 `--allow-partial -o FILE` 部分交付，或告知用户需 OCR |
 | `6` | `resource_limit`（超时或体积超限） | 缩小 `--pages` 范围或调整 `--timeout-seconds` |
-| `7` | 部分交付成功（`status=partial`） | 读取 `processed_pages` 与 `skipped_pages` 并反馈给用户 |
+| `7` | PDF 转换部分交付（`status=partial`） | 读取 `processed_pages` 和 `skipped_pages` |
 | `8` | 缺少 Pandoc 或版本低于 3.10 | 向用户展示 `install_url` 指引，安装后直接重试原命令 |
 | `130` | 任务被中断（`SIGINT` / `Ctrl+C`） | 暂存文件已自动清理，现有目标文件保持完好 |
 

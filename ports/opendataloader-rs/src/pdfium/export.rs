@@ -618,14 +618,8 @@ pub(super) fn render_page_crop(
     if px_w == 0 || px_h == 0 {
         return Ok(None);
     }
-    // 在白底上直接合成，保留 PDFium 在透明目标上会漏绘的渐变等效果。
-    let bitmap = Bitmap::opaque(px_w as c_int, px_h as c_int)?;
+    let bitmap = white_bitmap(px_w as c_int, px_h as c_int)?;
     let raw = bitmap.handle.as_ptr();
-    if unsafe { ffi::FPDFBitmap_FillRect(raw, 0, 0, px_w as c_int, px_h as c_int, 0xffff_ffff) }
-        == 0
-    {
-        return Err(ExtractError::Operation("FPDFBitmap_FillRect"));
-    }
     let page_box = geometry.effective_box();
     let fs_matrix = ffi::FsMatrix {
         a: scale,
@@ -894,7 +888,22 @@ fn acquire_native_bitmap(obj: *mut c_void) -> Option<Bitmap> {
     NonNull::new(native).map(|handle| Bitmap { handle })
 }
 
-fn decode_bitmap_pixels(bitmap: &Bitmap, max_pixels: u64, force_rgb: bool) -> Option<ImageData> {
+pub(super) fn white_bitmap(width: c_int, height: c_int) -> Result<Bitmap, ExtractError> {
+    // 在白底上直接合成，保留 PDFium 在透明目标上会漏绘的渐变等效果。
+    let bitmap = Bitmap::opaque(width, height)?;
+    if unsafe { ffi::FPDFBitmap_FillRect(bitmap.handle.as_ptr(), 0, 0, width, height, 0xffff_ffff) }
+        == 0
+    {
+        return Err(ExtractError::Operation("FPDFBitmap_FillRect"));
+    }
+    Ok(bitmap)
+}
+
+pub(super) fn decode_bitmap_pixels(
+    bitmap: &Bitmap,
+    max_pixels: u64,
+    force_rgb: bool,
+) -> Option<ImageData> {
     let raw = bitmap.handle.as_ptr();
     let (w, h, stride, format, buffer) = unsafe {
         (

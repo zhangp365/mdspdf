@@ -34,20 +34,24 @@ pub(super) fn prepare_staged_output(
             "binary stdout must be piped or redirected to a file, or use -o FILE",
         ));
     }
-    let file =
-        if !to_stdout && !matches!(route.operation, Operation::Split | Operation::ExtractImages) {
-            args.output
-                .as_deref()
-                .map(|path| prepare_file(path, protected, args.force))
-                .transpose()?
-        } else {
-            None
-        };
-    let dir = if matches!(route.operation, Operation::Split | Operation::ExtractImages) {
+    let directory = matches!(route.operation, Operation::Split | Operation::ExtractImages)
+        || route.render.is_some_and(|output| output.directory);
+    let file = if !to_stdout && !directory {
+        args.output
+            .as_deref()
+            .map(|path| prepare_file(path, protected, args.force))
+            .transpose()?
+    } else {
+        None
+    };
+    let dir = if directory {
         let path = args.output.as_deref().ok_or_else(|| {
             Failure::from_code(ErrorCode::InvalidArguments, "missing output directory")
         })?;
-        Some(DirectoryOutput::prepare(path).map_err(map_prepare_error)?)
+        if route.operation == Operation::Render && args.force {
+            check_render_overwrite(path, protected)?;
+        }
+        Some(DirectoryOutput::prepare_with_force(path, args.force).map_err(map_prepare_error)?)
     } else {
         None
     };
@@ -68,6 +72,48 @@ pub(super) fn prepare_staged_output(
         to_stdout,
         assets_dir_name,
     })
+}
+
+fn check_render_overwrite(path: &Path, protected: &[PathBuf]) -> Result<(), Failure> {
+    let path_error =
+        |error: io::Error| Failure::from_code(ErrorCode::PathUnreachable, error.to_string());
+    if !path.try_exists().map_err(path_error)? || !path.is_dir() {
+        return Ok(());
+    }
+    let canonical = path.canonicalize().map_err(path_error)?;
+    if protected.iter().any(|input| input.starts_with(&canonical)) {
+        return Err(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "render directory contains an input file",
+        ));
+    }
+    verify_render_directory(path).map_err(map_prepare_error)
+}
+
+fn verify_render_directory(path: &Path) -> Result<(), OutputError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(OutputError::InvalidDestination(
+            "render output must be a regular directory",
+        ));
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let rendered_image = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("page-"))
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(page, ext)| {
+                page.len() >= 4
+                    && page.bytes().all(|b| b.is_ascii_digit())
+                    && mdspdf_core::ImageFormat::parse(ext).is_some()
+            });
+        if !entry.file_type()?.is_file() || !rendered_image {
+            return Err(OutputError::OutputExists(path.to_path_buf()));
+        }
+    }
+    Ok(())
 }
 
 fn markdown_assets_dir_name(destination: &Path) -> String {
@@ -133,16 +179,26 @@ pub(super) fn commit_output(
             }
         };
         if let Some((assets_path, _)) = committed_assets {
-            report["images"]["directory"] = json!(assets_path);
+            report["images"]["directory"] = json!(display_clean_path(&assets_path));
+            if let Some(items) = report["images"]["items"].as_array_mut() {
+                for item in items {
+                    if let Some(file) = item["path"].as_str() {
+                        item["path"] = json!(display_clean_path(&assets_path.join(file)));
+                    }
+                }
+            }
+        }
+        let path = display_clean_path(&path);
+        if report["operation"] == Operation::Render.as_str() {
+            report["pages"][0]["path"] = json!(path);
         }
         report["outputs"] = json!([path]);
         report["output_bytes"] = json!(bytes);
     } else if let Some(dir_output) = staged.dir {
-        let path = dir_output.commit().map_err(map_commit_error)?;
-        report["output_directory"] = json!(path);
+        let render = report["operation"] == Operation::Render.as_str();
         let parts = report
             .get("parts")
-            .or_else(|| report.get("images"))
+            .or_else(|| report.get(if render { "pages" } else { "images" }))
             .and_then(Value::as_array)
             .ok_or_else(|| {
                 Failure::from_code(
@@ -150,15 +206,40 @@ pub(super) fn commit_output(
                     "missing directory output manifest",
                 )
             })?;
-        let mut outputs = Vec::with_capacity(parts.len());
-        for part in parts {
-            let name = part["file"].as_str().ok_or_else(|| {
-                Failure::from_code(
-                    ErrorCode::InternalError,
-                    "invalid directory output file name",
-                )
-            })?;
-            outputs.push(path.join(name));
+        let names = parts
+            .iter()
+            .map(|part| {
+                part["file"].as_str().ok_or_else(|| {
+                    Failure::from_code(
+                        ErrorCode::InternalError,
+                        "invalid directory output file name",
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let path = if render {
+            dir_output.commit_validated(verify_render_directory)
+        } else {
+            dir_output.commit()
+        }
+        .map_err(map_commit_error)?;
+        let outputs = names
+            .iter()
+            .map(|name| display_clean_path(&path.join(name)))
+            .collect::<Vec<_>>();
+        report["output_directory"] = json!(display_clean_path(&path));
+        if render {
+            for (page, path) in report["pages"]
+                .as_array_mut()
+                .expect("render manifest validated")
+                .iter_mut()
+                .zip(&outputs)
+            {
+                page.as_object_mut()
+                    .expect("render page validated")
+                    .remove("file");
+                page["path"] = json!(path);
+            }
         }
         report["outputs"] = json!(outputs);
     } else if staged.to_stdout {

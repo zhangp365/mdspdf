@@ -14,9 +14,9 @@ use opendataloader_rs::{
         },
     },
     model::{
-        BBox, HeaderScope, ImageBox, ImageNode, LayoutConfig, LayoutNode, NodeId, PageIndex,
-        PaintOrder, Paragraph, Rgba, RotationDeg, SemanticLevel, StyledSpan, Table, TableCell,
-        TableCellKind, TableMethod, TextLine, VectorLine,
+        BBox, HeaderScope, Heading, HeadingLevel, ImageBox, ImageNode, LayoutConfig, LayoutNode,
+        NodeId, PageIndex, PaintOrder, Paragraph, Rgba, RotationDeg, SemanticLevel, StyledSpan,
+        Table, TableCell, TableCellKind, TableMethod, TextLine, VectorLine,
     },
 };
 use support::mock_page::{
@@ -832,6 +832,74 @@ fn cross_page_continuation_merge_deduplicates_header_across_three_pages() {
     assert_eq!(merged.cell_at(3, 0).unwrap().text(), "C");
     assert_eq!(merged.cell_at(5, 0).unwrap().text(), "E");
     assert_eq!(merged.text().matches("Item").count(), 1);
+
+    let mut layout = opendataloader_rs::model::LayoutDocument {
+        page_count: 3,
+        has_encoding_issues: false,
+        pages: pages
+            .into_iter()
+            .enumerate()
+            .map(|(i, nodes)| opendataloader_rs::model::LayoutPage {
+                index: PageIndex::from_zero_based(i as u32),
+                nodes,
+                media_box: BBox::new(0.0, 0.0, 595.0, 842.0),
+                headers_footers: Vec::new(),
+                stats: Default::default(),
+            })
+            .collect(),
+    };
+    let LayoutNode::Paragraph(title) = cell_para(0, "Table III-A. Region summary") else {
+        unreachable!("expected a title paragraph")
+    };
+    layout.pages[0].nodes.insert(
+        0,
+        LayoutNode::Heading(Heading::from_paragraph(
+            title,
+            HeadingLevel::new(2).unwrap(),
+        )),
+    );
+    for table_mode in [
+        opendataloader_rs::TableRenderMode::AlwaysGfm,
+        opendataloader_rs::TableRenderMode::AlwaysHtml,
+    ] {
+        let config = opendataloader_rs::MarkdownConfig {
+            table_mode,
+            collect_index: true,
+            ..Default::default()
+        };
+        let indexed = opendataloader_rs::render_document(&layout, &config);
+        let original = opendataloader_rs::render_document(
+            &layout,
+            &opendataloader_rs::MarkdownConfig {
+                collect_index: false,
+                ..config
+            },
+        );
+        assert_eq!(indexed.combined_markdown(), original.combined_markdown());
+        let lines = indexed.pages[0].markdown.lines().collect::<Vec<_>>();
+        let page_index = indexed.pages[0].index.as_ref().unwrap();
+        let heading = &page_index.headings[0];
+        assert_eq!(heading.level, 2);
+        assert_eq!(heading.line, 1);
+        assert_eq!(heading.text, "Table III-A. Region summary");
+        let table = &page_index.tables[0];
+        assert_eq!(
+            table.caption.as_deref(),
+            Some("Table III-A. Region summary")
+        );
+        assert_eq!(table.start_line, 3);
+        assert_eq!(table.end_line, lines.len());
+        assert_eq!(table.continuation.len(), 2);
+        for (&(page, start, end), (page_num, first, last)) in table
+            .continuation
+            .iter()
+            .zip([(2, "C", "D"), (3, "E", "E")])
+        {
+            assert_eq!(page.one_based(), page_num);
+            assert!(lines[start - 1].contains(first));
+            assert!(lines[end - 1].contains(last));
+        }
+    }
 
     let cluster_cfg = LayoutConfig {
         table_method: TableMethod::Cluster,

@@ -11,10 +11,9 @@ pub use markdown::{
     render_page, render_table,
 };
 
-use model::{
-    AssetExportConfig, ExtractError, ImageAssetSink, LayoutConfig, PageIndex, PdfPrimitiveSource,
-    RawDocument,
-};
+#[cfg(feature = "pdfium")]
+use model::{AssetExportConfig, ImageAssetSink};
+use model::{ExtractError, LayoutConfig, PageIndex, PdfPrimitiveSource, RawDocument};
 use std::path::Path;
 
 pub fn analyze_and_render(

@@ -20,6 +20,7 @@ pub enum Operation {
     Decrypt,
     Optimize,
     ExtractImages,
+    Render,
 }
 
 impl Operation {
@@ -40,6 +41,7 @@ impl Operation {
             "decrypt" => Some(Self::Decrypt),
             "optimize" => Some(Self::Optimize),
             "extract-images" | "extract_images" => Some(Self::ExtractImages),
+            "render" | "rasterize" => Some(Self::Render),
             _ => None,
         }
     }
@@ -61,6 +63,7 @@ impl Operation {
             Self::Decrypt => "decrypt",
             Self::Optimize => "optimize",
             Self::ExtractImages => "extract-images",
+            Self::Render => "render",
         }
     }
 
@@ -89,6 +92,7 @@ impl Operation {
                 | Self::Encrypt
                 | Self::Decrypt
                 | Self::ExtractText
+                | Self::Render
         )
     }
 
@@ -100,6 +104,7 @@ impl Operation {
                 | Self::Rotate
                 | Self::ExtractText
                 | Self::ExtractImages
+                | Self::Render
         )
     }
 
@@ -115,6 +120,7 @@ impl Operation {
                 | Self::Encrypt
                 | Self::Decrypt
                 | Self::ExtractImages
+                | Self::Render
         )
     }
 
@@ -127,6 +133,7 @@ impl Operation {
                 | Self::Baseline
                 | Self::ExtractText
                 | Self::ExtractImages
+                | Self::Render
                 | Self::Optimize
                 | Self::Encrypt
                 | Self::Decrypt
@@ -161,7 +168,11 @@ impl Operation {
             "--json" | "--timeout-seconds" | "-h" | "--help" | "-V" | "--version" => true,
             "-i" | "--input" | "--in" => !self.expects_no_inputs(),
             "-o" | "--output" | "--out" => !self.rejects_output(),
-            "--output-dir" | "--outdir" => matches!(self, Self::Split | Self::ExtractImages),
+            "--output-dir" | "--outdir" => {
+                matches!(self, Self::Split | Self::ExtractImages | Self::Render)
+            }
+            "--format" | "--dpi" => self == Self::Render,
+            "--page-markers" => matches!(self, Self::Convert | Self::ExtractText),
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
             | "--docx-template" | "--no-images" => self == Self::Convert,
             "-p" | "--pages" => self.allows_pages(),
@@ -176,6 +187,65 @@ impl Operation {
             "--summary" => self == Self::Licenses,
             _ => false,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    #[default]
+    Png,
+    Jpg,
+    Webp,
+}
+
+impl ImageFormat {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("png") {
+            Some(Self::Png)
+        } else if value.eq_ignore_ascii_case("jpg") || value.eq_ignore_ascii_case("jpeg") {
+            Some(Self::Jpg)
+        } else if value.eq_ignore_ascii_case("webp") {
+            Some(Self::Webp)
+        } else {
+            None
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpg => "jpg",
+            Self::Webp => "webp",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub struct RenderDpi(u16);
+
+impl Default for RenderDpi {
+    fn default() -> Self {
+        Self(200)
+    }
+}
+
+impl TryFrom<u16> for RenderDpi {
+    type Error = &'static str;
+
+    fn try_from(value: u16) -> Result<Self, Self::Error> {
+        if (72..=600).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("--dpi must be between 72 and 600")
+        }
+    }
+}
+
+impl From<RenderDpi> for u16 {
+    fn from(dpi: RenderDpi) -> Self {
+        dpi.0
     }
 }
 

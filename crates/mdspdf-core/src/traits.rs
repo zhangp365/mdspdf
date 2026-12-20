@@ -1,4 +1,7 @@
-use crate::{Budget, DecryptedPdf, PageNumber, Password, PdfInspection, PdfSource, Rotation};
+use crate::{
+    Budget, DecryptedPdf, ImageItem, MarkdownIndexEntries, PageNumber, Password, PdfInspection,
+    PdfSource, Rotation,
+};
 use anyhow::Result;
 use serde::Serialize;
 use std::{ffi::OsString, path::Path};
@@ -20,6 +23,10 @@ pub struct ExtractedPage {
     pub is_visual_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_inline_image: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<MarkdownIndexEntries>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageItem>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -41,6 +48,28 @@ pub struct ImageExportOptions<'a> {
     pub link_prefix: &'a str,
     pub max_bytes: u64,
     pub max_files: usize,
+    pub collect_index: bool,
+    pub collect_images: bool,
+    pub label_images: bool,
+}
+
+impl<'a> ImageExportOptions<'a> {
+    pub fn new(
+        output_dir: &'a Path,
+        link_prefix: &'a str,
+        max_bytes: u64,
+        max_files: usize,
+    ) -> Self {
+        Self {
+            output_dir,
+            link_prefix,
+            max_bytes,
+            max_files,
+            collect_index: false,
+            collect_images: false,
+            label_images: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -101,8 +130,24 @@ pub trait PdfEngine {
 }
 
 pub trait TextExtractor {
-    fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
-    fn extract_memory(&self, input: &[u8], pages: &[PageNumber]) -> Result<Vec<ExtractedPage>>;
+    fn extract(&self, input: &Path, pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+        self.extract_configured(input, pages, false)
+    }
+    fn extract_memory(&self, input: &[u8], pages: &[PageNumber]) -> Result<Vec<ExtractedPage>> {
+        self.extract_memory_configured(input, pages, false)
+    }
+    fn extract_configured(
+        &self,
+        input: &Path,
+        pages: &[PageNumber],
+        collect_index: bool,
+    ) -> Result<Vec<ExtractedPage>>;
+    fn extract_memory_configured(
+        &self,
+        input: &[u8],
+        pages: &[PageNumber],
+        collect_index: bool,
+    ) -> Result<Vec<ExtractedPage>>;
     fn extract_with_images(
         &self,
         input: &Path,

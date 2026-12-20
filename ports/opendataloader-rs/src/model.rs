@@ -839,6 +839,7 @@ pub enum ExtractError {
     Io(io::Error),
     InvalidPageSelection { page: PageIndex, page_count: u32 },
     LoadFailed { code: u64, message: &'static str },
+    RenderSize { page: PageIndex },
     Operation(&'static str),
     Asset(String),
 }
@@ -855,6 +856,11 @@ impl fmt::Display for ExtractError {
             Self::LoadFailed { code, message } => {
                 write!(f, "failed to load PDF ({code}): {message}")
             }
+            Self::RenderSize { page } => write!(
+                f,
+                "render size for page {} exceeds 8192 pixels per side or 40 megapixels; lower --dpi",
+                page.one_based()
+            ),
             Self::Operation(operation) => write!(f, "PDF primitive extraction failed: {operation}"),
             Self::Asset(message) => write!(f, "image asset export failed: {message}"),
         }

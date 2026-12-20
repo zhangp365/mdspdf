@@ -82,6 +82,7 @@ Measured on the 45-document (61-page) public PDF benchmark suite (`tests/pdf-bas
 | --- | --- | --- |
 | **Inspect & Validate** | Page count, metadata, encryption, signatures, scanned-page OCR warnings, PDF structure check | `info`, `validate` (`check`) |
 | **Extract Content** | Layout-aware PDF → Markdown (GFM), plain text, embedded images (JPEG / PNG + alpha), partial delivery on mixed scan docs | `convert`, `extract-text`, `extract-images`, `--allow-partial` |
+| **Render Pages** | Selected PDF pages as PNG, JPEG, or WebP at 72–600 DPI | `render`, `extract -t png` |
 | **Page Manipulation** | Merge PDFs in order, split per page or every N pages, select/reorder/duplicate pages, rotate 90°/180°/270° | `merge`, `split`, `extract-pages` (`select`), `rotate` |
 | **Optimize & Secure** | Structural optimization with size report, AES-256 (R6) encryption & decryption via UTF-8 password files | `optimize`, `encrypt`, `decrypt` |
 | **Document Conversion** | PDF → DOCX/HTML with merged-cell preservation & auto CJK templates; MD ↔ DOCX ↔ HTML with custom `--reference-doc` | `convert` (uses system Pandoc 3.10+ on demand) |
@@ -98,7 +99,7 @@ Measured on the 45-document (61-page) public PDF benchmark suite (`tests/pdf-bas
 
 > **Zero external dependencies for core PDF work**: All PDF inspection, validation, Markdown/text extraction, merging, splitting, page selection, rotation, optimization, encryption/decryption, and image extraction work completely offline without installing Pandoc, qpdf, or PDFium.
 >
-> **Scope note**: `mdspdf` accurately detects scanned pages requiring OCR and reports `needs_ocr` (with optional `--allow-partial` for readable pages), rather than running cloud/ML OCR. Full-page rasterization, watermarking, PDF forms, and DOCX → PDF are not included in v0.9.
+> For mixed scanned PDFs, `--allow-partial` delivers readable pages and reports the pages that require OCR.
 
 ---
 
@@ -213,12 +214,12 @@ Even if an Agent guesses an unfamiliar verb like `inspect`, `mdspdf` returns a v
 
 | Exit Code | Meaning | Agent Action |
 | :---: | --- | --- |
-| `0` | Success (`status=ok`) | Read `outputs` & any `warnings` |
+| `0` | Success, including `extract-text --allow-partial` with readable output | Read `outputs` and `warnings` |
 | `2` | Invalid arguments, overwrite guard, or signed PDF guard | Follow `error.code` / `suggestions`, or confirm with user (`--force` / `--ignore-signatures`) |
 | `3` | Corrupted input or password required / invalid | Request password file (`--password-file`) or valid input |
 | `4` | `needs_ocr` (no output written) | Select readable pages, retry with `--allow-partial -o FILE`, or inform user |
 | `6` | `resource_limit` (timeout or size cap) | Narrow `--pages` or raise `--timeout-seconds` |
-| `7` | Partial delivery (`status=partial`) | Report `processed_pages` and `skipped_pages` to user |
+| `7` | Partial PDF conversion (`status=partial`) | Read `processed_pages` and `skipped_pages` |
 | `8` | Pandoc missing or version < 3.10 | Show returned `install_url` & retry original command once installed |
 | `130` | Interrupted (`SIGINT` / `Ctrl+C`) | Temporary files already cleaned up automatically |
 

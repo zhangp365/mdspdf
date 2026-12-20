@@ -2,7 +2,9 @@ use clap::{
     CommandFactory, FromArgMatches, Parser,
     error::{ContextKind, ContextValue},
 };
-use mdspdf_core::{ErrorCode, Failure, Format, Operation, console, versions};
+use mdspdf_core::{
+    ErrorCode, Failure, Format, ImageFormat, Operation, RenderDpi, console, versions,
+};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -13,25 +15,28 @@ pub const HELP: &str = r#"mdspdf: Agent-oriented PDF CLI
 Examples:
   mdspdf info report.pdf
   mdspdf report.pdf -o report.docx
-  mdspdf report.pdf -o report.md
+  mdspdf report.pdf -o report.md --json
   mdspdf merge a.pdf b.pdf -o merged.pdf
   mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf
   mdspdf split report.pdf -o parts/
   mdspdf split report.pdf --every 5 -o parts/
   mdspdf rotate report.pdf --degrees 90 -o rotated.pdf
   mdspdf encrypt report.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf
-  mdspdf extract-text report.pdf --pages 2-4 -o out.txt
+  mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
   mdspdf extract-images report.pdf -o images/
+  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300
+  mdspdf extract report.pdf --pages 16,19-20 -t webp -o pages/
+  mdspdf extract report.pdf -t images -o images/
   mdspdf baseline report.pdf -o baseline.json
   mdspdf report.pdf baseline.json
   mdspdf extract report.pdf --pages 2-4 -o out.txt
 
-Commands: info, validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
+Commands: info, validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (alias: rasterize), baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
 Help: mdspdf help [COMMAND] or mdspdf COMMAND --help
 Advanced entrypoints: qpdf --help, pandoc --help; Version: --version
 
-Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (split and extract-images also accept --output-dir DIR)
-Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
+Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (split, extract-images, and render also accept --output-dir DIR)
+Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
 Trailing positional output for merge is only recognized when the path does not yet exist.
 Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
 PDF: -p/--pages N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
@@ -40,17 +45,20 @@ Before rewriting signed PDFs, inform the user of the impact and pass --ignore-si
 Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images
 When converting a PDF file to Markdown, HTML, or DOCX, pages needing OCR are embedded in page order as full-page images when readable text exists in the selection; --no-images skips image extraction and creates no image asset directory.
 --allow-partial: skip undeliverable OCR pages during PDF conversion or extract-text (requires -o FILE).
+--page-markers: insert page labels in extracted text or Markdown converted from PDF. For Markdown, this also labels image links.
+With --json, extract-text reports page and line coordinates, and PDF to Markdown reports a page, heading, table, and image index.
+Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp (default: png for directories).
 --json exclusively owns stdout; use -o FILE for documents; binary stdout requires explicit `-o -` with redirection.
 
 Exit codes:
-    0  Success (including OCR pages delivered as full-page images)
+    0  Success (including extract-text --allow-partial with readable output)
     1  Internal error
     2  Invalid arguments, format, or output path
     3  Input, PDF structure, or password error
     4  OCR required; no output written
     5  Engine failure or output write failure
     6  Timeout or resource limit exceeded
-    7  Partial success; readable content written, see skipped_pages
+    7  Partial PDF conversion; readable content written, see skipped_pages
     8  Missing or incompatible dependency
   130  Interrupted by user
 
@@ -58,7 +66,7 @@ Conversion: PDF -> GFM / Markdown / HTML / TXT / DOCX; conversions among MD, DOC
 Paths requiring Pandoc need Pandoc 3.10+ on PATH.
 "#;
 
-const AVAILABLE_COMMANDS: &str = "info, validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, baseline, doctor, licenses (license), qpdf, pandoc";
+const AVAILABLE_COMMANDS: &str = "info, validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (rasterize), baseline, doctor, licenses (license), qpdf, pandoc";
 
 const PASSWORD_FILE_WARNING: &str = "Never read password file contents or pass raw passwords as CLI arguments; always pass file paths.";
 const RAW_PASSWORD_OPTIONS: &[&str] = &["--password", "--user-password", "--owner-password"];
@@ -70,7 +78,7 @@ pub fn missing_arguments() -> Failure {
     )
 }
 
-const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target from the output extension or -t option; add an output extension or use an explicit subcommand:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Extract images: mdspdf extract-images in.pdf -o images/\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
+const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target from the output extension or -t option; add an output extension or use an explicit subcommand:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Render pages:   mdspdf render in.pdf --pages 1-3 -o pages/ (or `mdspdf extract in.pdf -t png -o pages/`)\n  Extract images: mdspdf extract-images in.pdf -o images/ (or `mdspdf extract in.pdf -t images -o images/`)\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
 
 const KNOWN_COMMANDS: &[&str] = &[
     "info",
@@ -88,6 +96,8 @@ const KNOWN_COMMANDS: &[&str] = &[
     "decrypt",
     "extract-text",
     "extract-images",
+    "render",
+    "rasterize",
     "baseline",
     "doctor",
     "licenses",
@@ -119,6 +129,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "--chunk-size",
     "--parts-size",
     "--degrees",
+    "--dpi",
+    "--format",
     "--angle",
     "--password-file",
     "--user-password-file",
@@ -169,13 +181,16 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
     }
     let usage = match command {
         Some(ExplicitCommand::Extract) => {
-            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nAuto-routes by output extension or -t: .pdf -> extract-pages (requires --pages); .txt or -t txt/plain -> extract-text; .json -> baseline; .md/.gfm/.markdown/.html/.htm/.docx -> convert. Use `extract-images` explicitly to extract embedded images."
+            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --pages 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 -t png -o pages/\nmdspdf extract in.pdf -t images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp render whole pages. The images/image target extracts embedded images."
+        }
+        Some(ExplicitCommand::Operation(Operation::Render)) => {
+            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use a directory for multiple pages. Each page is limited to 8192 pixels per side and 40 megapixels."
         }
         Some(ExplicitCommand::Operation(Operation::Info)) => {
             "mdspdf info in.pdf [--json]\nShows page count, PDF version, title, author, encryption, OCR pages, and signatures by default; pass --json for full metadata."
         }
         Some(ExplicitCommand::Operation(Operation::Convert)) => {
-            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nUse -f/--from and -t/--to to specify formats; PDF inputs support --pages (including `all`) and --no-images to skip image extraction."
+            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial] [--json] [--page-markers]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nFor PDF to Markdown, --json reports page, heading, table, and image locations. --page-markers labels Markdown pages and images."
         }
         Some(ExplicitCommand::Operation(Operation::Merge)) => {
             "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\nPreserves input order; trailing positional output must be a non-existent PDF path (use -o explicitly for existing targets)."
@@ -202,7 +217,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf licenses [--summary] [--json]\nAlias: license. Lists project and bundled third-party copyrights, licenses, and NOTICE texts; pass --summary for a compact overview."
         }
         Some(ExplicitCommand::Operation(Operation::ExtractText)) => {
-            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\nWrites to stdout if output is omitted; --json requires an output file; visual-only pages follow document-level handling, and --allow-partial only skips unreadable OCR pages."
+            "mdspdf extract-text in.pdf [--pages 1-3] [-o out.txt] [--json] [--page-markers]\nmdspdf extract-text in.pdf out.txt [--pages 1-3]\nWrites to stdout if output is omitted. With an output file, --json reports page locations; --page-markers adds readable labels. With --allow-partial, skipped OCR pages produce a warning and exit 0 if readable output was written. OCR required with no output returns exit 4."
         }
         Some(ExplicitCommand::Operation(Operation::ExtractImages)) => {
             "mdspdf extract-images in.pdf [--pages 1-3] -o images/\nmdspdf extract-images in.pdf --output-dir images/ [--pages 1-3]\nmdspdf extract-images in.pdf images/ [--pages 1-3]\nExports embedded images to a new directory; unsupported images are reported in skipped_images."
@@ -246,6 +261,12 @@ pub struct Args {
     pub to: Option<String>,
     #[arg(short = 'p', long)]
     pub pages: Option<String>,
+    #[arg(long, value_parser = clap::value_parser!(u16).range(72..=600))]
+    pub dpi: Option<u16>,
+    #[arg(long)]
+    pub format: Option<String>,
+    #[arg(long)]
+    pub page_markers: bool,
     #[arg(long, visible_aliases = ["size", "pages-per-part", "pages-per-file", "chunk-size", "parts-size"])]
     pub every: Option<u32>,
     #[arg(long, visible_alias = "single-page")]
@@ -437,6 +458,7 @@ fn operation_example(operation: Operation) -> &'static str {
         Operation::Baseline => "Example: mdspdf baseline in.pdf -o baseline.json",
         Operation::Doctor => "Example: mdspdf doctor --json",
         Operation::Licenses => "Example: mdspdf licenses [--summary] [--json]",
+        Operation::Render => "Example: mdspdf render report.pdf --pages 1-3 -o pages/ --dpi 200",
     }
 }
 
@@ -562,7 +584,7 @@ fn with_retry(mut failure: Failure, retry: Option<Vec<OsString>>) -> Failure {
     failure
 }
 
-fn diagnose_targeted_parse_error(
+fn diagnose_option(
     invalid: &str,
     raw: &[OsString],
     explicit_cmd: Option<ExplicitCommand>,
@@ -773,7 +795,7 @@ pub fn parse_error(
         _ => None,
     };
     if let Some(inv) = invalid
-        && let Some(targeted) = diagnose_targeted_parse_error(inv, raw, explicit_cmd)
+        && let Some(targeted) = diagnose_option(inv, raw, explicit_cmd)
     {
         return targeted;
     }
@@ -814,6 +836,14 @@ pub struct Route {
     pub operation: Operation,
     pub source: Option<Format>,
     pub target: Option<Format>,
+    pub render: Option<RenderOutput>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOutput {
+    pub format: ImageFormat,
+    pub dpi: RenderDpi,
+    pub directory: bool,
 }
 
 pub fn route(
@@ -832,19 +862,134 @@ pub fn route(
     } else {
         None
     };
-    let target = Format::resolve(args.output.as_deref(), args.to.as_deref())?;
     let from_extract = explicit == Some(ExplicitCommand::Extract);
-    let operation = select_operation(args, explicit, source, target, raw)?;
+    let image_operation = image_operation(args, explicit)?;
+    if args.format.is_some()
+        && image_operation != Some(Operation::Render)
+        && let Some(failure) = diagnose_option("--format", raw, explicit)
+    {
+        return Err(failure);
+    }
+    let (operation, target) = if let Some(operation) = image_operation {
+        (operation, None)
+    } else {
+        let target = Format::resolve(args.output.as_deref(), args.to.as_deref())?;
+        (
+            select_operation(args, explicit, source, target, raw)?,
+            target,
+        )
+    };
     validate_inputs(args, operation)?;
     validate_flags(args, operation, from_extract, raw)?;
     if operation == Operation::Convert {
         validate_convert(args, source, target)?;
     }
     validate_output_rules(args, operation, target)?;
+    let render = if operation == Operation::Render {
+        if source.is_some_and(|format| format != Format::Pdf) {
+            return Err(op_fail(operation, "render requires a PDF input"));
+        }
+        Some(resolve_render_output(args)?)
+    } else {
+        None
+    };
     Ok(Route {
         operation,
         source,
         target,
+        render,
+    })
+}
+
+fn directory_requested(args: &Args, path: &Path) -> bool {
+    args.output_dir_used
+        || path.is_dir()
+        || path
+            .as_os_str()
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|b| *b == b'/' || (cfg!(windows) && *b == b'\\'))
+}
+
+fn output_extension(args: &Args) -> Option<&OsStr> {
+    let path = args.output.as_deref()?;
+    (!directory_requested(args, path))
+        .then(|| path.extension())
+        .flatten()
+}
+
+fn embedded_images_target(target: &str) -> bool {
+    target.eq_ignore_ascii_case("images") || target.eq_ignore_ascii_case("image")
+}
+
+fn image_operation(
+    args: &Args,
+    explicit: Option<ExplicitCommand>,
+) -> Result<Option<Operation>, Failure> {
+    if explicit == Some(ExplicitCommand::Operation(Operation::Render)) {
+        return Ok(Some(Operation::Render));
+    }
+    if explicit != Some(ExplicitCommand::Extract) {
+        return Ok(None);
+    }
+    let extension = output_extension(args).and_then(OsStr::to_str);
+    if args.to.as_deref().is_some_and(embedded_images_target) {
+        if extension.is_some() {
+            return Err(op_fail(
+                Operation::ExtractImages,
+                "-t images requires an output directory; use -o images/",
+            ));
+        }
+        return Ok(Some(Operation::ExtractImages));
+    }
+    if extension.and_then(ImageFormat::parse).is_some()
+        || args.to.as_deref().and_then(ImageFormat::parse).is_some()
+    {
+        return Ok(Some(Operation::Render));
+    }
+    Ok(None)
+}
+
+fn resolve_render_output(args: &Args) -> Result<RenderOutput, Failure> {
+    let invalid = |message| op_fail(Operation::Render, message);
+    let path = args.output.as_deref().expect("output is required");
+    if path == Path::new("-") {
+        return Err(invalid("render requires an output directory or image file"));
+    }
+    let parse = |value| {
+        ImageFormat::parse(value)
+            .ok_or_else(|| invalid("render format must be png, jpg, jpeg, or webp"))
+    };
+    let extension = output_extension(args);
+    let suffix = extension
+        .map(|ext| {
+            ext.to_str()
+                .ok_or_else(|| invalid("invalid output extension"))
+                .and_then(parse)
+        })
+        .transpose()?;
+    let mut format = suffix;
+    for value in [args.to.as_deref(), args.format.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let chosen = parse(value)?;
+        if format.is_some_and(|previous| previous != chosen) {
+            return Err(invalid(
+                "output file extension and requested image formats must agree",
+            ));
+        }
+        format = Some(chosen);
+    }
+    Ok(RenderOutput {
+        format: format.unwrap_or_default(),
+        dpi: args
+            .dpi
+            .map(RenderDpi::try_from)
+            .transpose()
+            .map_err(invalid)?
+            .unwrap_or_default(),
+        directory: suffix.is_none(),
     })
 }
 
@@ -1186,16 +1331,28 @@ fn validate_flags(
     raw: &[OsString],
 ) -> Result<(), Failure> {
     validate_password_flags(args, operation)?;
-    if args.output_dir_used && !matches!(operation, Operation::Split | Operation::ExtractImages) {
+    if args.output_dir_used && !operation.allows_option("--output-dir") {
         return Err(op_fail(
             operation,
-            "--output-dir is only for directory-output commands (split, extract-images); use -o/--output for single files",
+            "--output-dir is only for directory-output commands (split, extract-images, render); use -o/--output for single files",
         ));
     }
     if args.summary && operation != Operation::Licenses {
         return Err(op_fail(
             operation,
             "--summary is only supported for licenses",
+        ));
+    }
+    if (args.dpi.is_some() || args.format.is_some()) && operation != Operation::Render {
+        return Err(op_fail(
+            operation,
+            "--dpi and --format are only supported for page rendering",
+        ));
+    }
+    if args.page_markers && !operation.allows_option("--page-markers") {
+        return Err(op_fail(
+            operation,
+            "--page-markers requires extract-text or PDF to Markdown conversion",
         ));
     }
     if args.json && args.output.as_deref() == Some(Path::new("-")) {
@@ -1264,11 +1421,13 @@ fn validate_flags(
             .to
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("txt") || t.eq_ignore_ascii_case("plain"));
+    let image_to_allowed =
+        operation == Operation::Render || (from_extract && operation == Operation::ExtractImages);
     if (args.docx_template.is_some()
         || args.reference_doc.is_some()
         || args.resource_path.is_some()
         || args.from.is_some()
-        || (args.to.is_some() && !extract_text_to_allowed)
+        || (args.to.is_some() && !extract_text_to_allowed && !image_to_allowed)
         || args.no_images)
         && operation != Operation::Convert
     {
@@ -1320,6 +1479,14 @@ fn validate_convert(
     }
     if args.no_images && source != Format::Pdf {
         return Err(op_fail(op, "--no-images is only supported for PDF inputs"));
+    }
+    if args.page_markers
+        && (source != Format::Pdf || !matches!(target, Format::Gfm | Format::Markdown))
+    {
+        return Err(op_fail(
+            op,
+            "--page-markers requires PDF to Markdown conversion",
+        ));
     }
     if args.json && args.output.is_none() {
         return Err(op_fail(

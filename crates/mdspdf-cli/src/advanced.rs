@@ -3,7 +3,9 @@ use crate::{
     cli::{Args, ExplicitCommand},
     worker::Request,
 };
-use mdspdf_core::{Budget, ErrorCode, Failure, TimeoutSeconds, console, versions};
+use mdspdf_core::{
+    Budget, ErrorCode, Failure, TimeoutSeconds, console, display_clean_path, versions,
+};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -567,17 +569,7 @@ fn is_binary_stdout(state: &PandocState) -> bool {
 }
 
 fn normalize_defaults_dir(path: &Path) -> String {
-    let directory = path
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    #[cfg(windows)]
-    if let Some(unc) = directory.strip_prefix("\\\\?\\UNC\\") {
-        return format!("\\\\{unc}");
-    } else if let Some(stripped) = directory.strip_prefix("\\\\?\\") {
-        return stripped.to_owned();
-    }
-    directory
+    path.parent().map(display_clean_path).unwrap_or_default()
 }
 
 fn defaults(

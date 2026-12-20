@@ -6,7 +6,10 @@ mod handles;
 mod links;
 mod objects;
 mod raster_text;
+mod render;
 mod text;
+
+pub use render::{RasterPage, RasterSource, render_pages};
 
 use crate::{
     layout,
@@ -151,7 +154,25 @@ fn analyze_export_and_render(
         asset_config,
         sink,
     )?;
-    Ok(render_document(&layout_doc, md_config))
+    if !md_config.collect_images && !md_config.label_images {
+        return Ok(render_document(&layout_doc, md_config));
+    }
+    let images = layout_doc
+        .pages
+        .iter_mut()
+        .map(|page| {
+            crate::markdown::metadata::collect_page_images(
+                page,
+                md_config.label_images,
+                md_config.collect_images,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut output = render_document(&layout_doc, md_config);
+    for (page, images) in output.pages.iter_mut().zip(images) {
+        page.images = images;
+    }
+    Ok(output)
 }
 
 fn extract_document(

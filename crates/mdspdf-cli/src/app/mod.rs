@@ -13,7 +13,7 @@ use docx::*;
 use mdspdf_core::{
     Budget, ConvertRequest, DirectoryOutput, DocumentConverter, ErrorCode, Failure, Format,
     Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize, TimeoutSeconds,
-    console, versions,
+    console, display_clean_path, versions,
 };
 use pdf::run_pdf_pipeline;
 use serde_json::{Value, json};
@@ -56,13 +56,13 @@ pub fn input(path: &Path) -> Result<PathBuf, Failure> {
     let path = fs::canonicalize(path).map_err(|e| {
         Failure::from_code(
             ErrorCode::PathUnreachable,
-            format!("cannot access {}: {e}", path.display()),
+            format!("cannot access {}: {e}", display_clean_path(path)),
         )
     })?;
     if !path.is_file() {
         return Err(Failure::from_code(
             ErrorCode::PathUnreachable,
-            format!("input must be a file: {}", path.display()),
+            format!("input must be a file: {}", display_clean_path(&path)),
         ));
     }
     File::open(&path).map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?;
@@ -257,7 +257,7 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
                 )
                 .map_err(process_error)?;
             verify_docx(&docx)?;
-            json!({"available": true, "path": pandoc.executable(), "version": pandoc.version()})
+            json!({"available": true, "path": display_clean_path(pandoc.executable()), "version": pandoc.version()})
         }
         Err(error) if error.exit == 8 => {
             json!({"available": false, "error": error.report(Some(Operation::Doctor.as_str()))})
@@ -312,6 +312,8 @@ fn task_spec(
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
             no_images: args.no_images,
+            page_markers: args.page_markers,
+            json_index: args.json && matches!(route.target, Some(Format::Gfm | Format::Markdown)),
             target: match route.target {
                 Some(Format::Docx) => PdfTarget::Docx,
                 Some(Format::Html) => PdfTarget::Html,
@@ -325,9 +327,20 @@ fn task_spec(
         Operation::ExtractImages => TaskSpec::ExtractImages {
             pages: args.pages.clone(),
         },
+        Operation::Render => {
+            let render = route.render.expect("render output already resolved");
+            TaskSpec::Render {
+                pages: args.pages.clone(),
+                format: render.format,
+                dpi: render.dpi,
+                directory: render.directory,
+            }
+        }
         Operation::ExtractText => TaskSpec::ExtractText {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
+            page_markers: args.page_markers,
+            json_index: args.json,
         },
         Operation::Optimize => TaskSpec::Optimize,
         Operation::Decrypt => TaskSpec::Decrypt,

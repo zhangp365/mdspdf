@@ -1,5 +1,30 @@
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+/// One-based physical line and byte column in the written text. A form feed
+/// separates pages without adding a newline, so two pages can share a line.
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self { line: 1, column: 1 }
+    }
+}
+
+impl Position {
+    pub fn advance(&mut self, text: &str) {
+        if let Some((lines, tail)) = text.rsplit_once('\n') {
+            self.line += 1 + lines.bytes().filter(|&byte| byte == b'\n').count();
+            self.column = 1 + tail.len();
+        } else {
+            self.column += text.len();
+        }
+    }
+}
+
 #[derive(Default)]
 struct HtmlTextState {
     in_table: bool,
