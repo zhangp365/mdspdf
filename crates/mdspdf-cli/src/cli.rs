@@ -39,7 +39,7 @@ Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (s
 Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
 Trailing positional output for merge is only recognized when the path does not yet exist.
 Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
-PDF: -p/--pages N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
+PDF: -p/--pages/--page N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
 Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
 Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
 Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images
@@ -78,7 +78,7 @@ pub fn missing_arguments() -> Failure {
     )
 }
 
-const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target from the output extension or -t option; add an output extension or use an explicit subcommand:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Render pages:   mdspdf render in.pdf --pages 1-3 -o pages/ (or `mdspdf extract in.pdf -t png -o pages/`)\n  Extract images: mdspdf extract-images in.pdf -o images/ (or `mdspdf extract in.pdf -t images -o images/`)\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
+const EXTRACT_AMBIGUOUS_HELP: &str = "extract could not determine the target; specify an output extension or a target option:\n  Baseline JSON:  mdspdf baseline in.pdf -o baseline.json (or `mdspdf extract in.pdf -o baseline.json`)\n  Plain text:     mdspdf extract-text in.pdf --pages 2-4 -o out.txt (or `mdspdf extract in.pdf -t txt`)\n  Extract pages:  mdspdf extract-pages in.pdf --pages 5,1-3,1 -o out.pdf (alias: select)\n  Render pages:   mdspdf extract in.pdf --pages 1-3 --format png -o pages/ (or use `render`)\n  Extract images: mdspdf extract in.pdf --images -o images/ (or use `extract-images`)\n  Convert doc:    mdspdf convert in.pdf -o report.md (supports .md/.html/.docx)";
 
 const KNOWN_COMMANDS: &[&str] = &[
     "info",
@@ -121,6 +121,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "-t",
     "--to",
     "--pages",
+    "--page",
     "-p",
     "--every",
     "--size",
@@ -181,7 +182,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
     }
     let usage = match command {
         Some(ExplicitCommand::Extract) => {
-            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --pages 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 -t png -o pages/\nmdspdf extract in.pdf -t images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp render whole pages. The images/image target extracts embedded images."
+            "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --page 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 --format png -o pages/\nmdspdf extract in.pdf --images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp specified with -t or --format render whole pages. --images (alias: --embedded) and -t images extract embedded images."
         }
         Some(ExplicitCommand::Operation(Operation::Render)) => {
             "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use a directory for multiple pages. Each page is limited to 8192 pixels per side and 40 megapixels."
@@ -259,12 +260,14 @@ pub struct Args {
     pub from: Option<String>,
     #[arg(short = 't', long)]
     pub to: Option<String>,
-    #[arg(short = 'p', long)]
+    #[arg(short = 'p', long, visible_alias = "page")]
     pub pages: Option<String>,
     #[arg(long, value_parser = clap::value_parser!(u16).range(72..=600))]
     pub dpi: Option<u16>,
     #[arg(long)]
     pub format: Option<String>,
+    #[arg(long, visible_alias = "embedded")]
+    images: bool,
     #[arg(long)]
     pub page_markers: bool,
     #[arg(long, visible_aliases = ["size", "pages-per-part", "pages-per-file", "chunk-size", "parts-size"])]
@@ -926,6 +929,12 @@ fn image_operation(
     args: &Args,
     explicit: Option<ExplicitCommand>,
 ) -> Result<Option<Operation>, Failure> {
+    if args.images && explicit != Some(ExplicitCommand::Extract) {
+        return Err(Failure::from_code(
+            ErrorCode::InvalidArguments,
+            "--images/--embedded requires the extract command",
+        ));
+    }
     if explicit == Some(ExplicitCommand::Operation(Operation::Render)) {
         return Ok(Some(Operation::Render));
     }
@@ -933,17 +942,29 @@ fn image_operation(
         return Ok(None);
     }
     let extension = output_extension(args).and_then(OsStr::to_str);
-    if args.to.as_deref().is_some_and(embedded_images_target) {
+    let embedded_target = args.to.as_deref().is_some_and(embedded_images_target);
+    if args.images || embedded_target {
+        if args.images && args.to.is_some() && !embedded_target {
+            return Err(op_fail(
+                Operation::ExtractImages,
+                "--images/--embedded conflicts with -t unless the target is images",
+            ));
+        }
         if extension.is_some() {
             return Err(op_fail(
                 Operation::ExtractImages,
-                "-t images requires an output directory; use -o images/",
+                "embedded image extraction requires an output directory; use -o images/",
             ));
         }
         return Ok(Some(Operation::ExtractImages));
     }
     if extension.and_then(ImageFormat::parse).is_some()
         || args.to.as_deref().and_then(ImageFormat::parse).is_some()
+        || args
+            .format
+            .as_deref()
+            .and_then(ImageFormat::parse)
+            .is_some()
     {
         return Ok(Some(Operation::Render));
     }
@@ -1389,6 +1410,7 @@ fn validate_flags(
         })
     {
         let retry = replace_flag_occurrence(raw, "--pages", "--every")
+            .or_else(|| replace_flag_occurrence(raw, "--page", "--every"))
             .or_else(|| replace_flag_occurrence(raw, "-p", "--every"));
         return Err(with_retry(
             op_fail(
@@ -2176,6 +2198,84 @@ mod tests {
                 "out.txt"
             ]])
         );
+    }
+
+    #[test]
+    fn image_export_aliases_route_and_reject_conflicts() {
+        for (words, operation) in [
+            (
+                &["--page", "2", "render", "in.pdf", "page.png"][..],
+                Operation::Render,
+            ),
+            (
+                &["extract", "in.pdf", "--format", "webp", "pages"],
+                Operation::Render,
+            ),
+            (
+                &[
+                    "extract",
+                    "in.pdf",
+                    "-t",
+                    "jpg",
+                    "--format",
+                    "jpeg",
+                    "--output-dir",
+                    "pages.v1",
+                ],
+                Operation::Render,
+            ),
+            (
+                &["extract", "in.pdf", "--images", "embedded"],
+                Operation::ExtractImages,
+            ),
+            (
+                &[
+                    "extract",
+                    "--embedded",
+                    "in.pdf",
+                    "-t",
+                    "image",
+                    "-o",
+                    "embedded",
+                ],
+                Operation::ExtractImages,
+            ),
+        ] {
+            assert_eq!(selected(words).unwrap(), operation, "{words:?}");
+        }
+
+        for (words, message) in [
+            (
+                &["extract", "in.pdf", "--format", "png", "page.jpg"][..],
+                "requested image formats must agree",
+            ),
+            (
+                &[
+                    "extract", "in.pdf", "-t", "webp", "--format", "png", "pages",
+                ],
+                "requested image formats must agree",
+            ),
+            (
+                &["extract", "in.pdf", "--images", "-t", "png", "images"],
+                "--images/--embedded conflicts with -t",
+            ),
+            (
+                &["extract", "in.pdf", "--embedded", "page.png"],
+                "requires an output directory",
+            ),
+            (
+                &["extract", "in.pdf", "--images", "--format", "png", "images"],
+                "--format are only supported for page rendering",
+            ),
+            (
+                &["render", "in.pdf", "--embedded", "images"],
+                "--images/--embedded requires the extract command",
+            ),
+        ] {
+            let failure = selected(words).unwrap_err();
+            assert_eq!(failure.exit, 2, "{words:?}");
+            assert!(failure.message.contains(message), "{words:?}: {failure:?}");
+        }
     }
 
     #[test]

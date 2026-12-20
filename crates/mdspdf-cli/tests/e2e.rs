@@ -44,7 +44,7 @@ fn image_formats_and_page_selection_route_through_pdfium() {
             &[
                 command.as_ref(),
                 input.as_os_str(),
-                "--pages".as_ref(),
+                "--page".as_ref(),
                 "1".as_ref(),
                 "--dpi".as_ref(),
                 dpi.as_ref(),
@@ -88,7 +88,7 @@ fn image_formats_and_page_selection_route_through_pdfium() {
         input.as_os_str(),
         "--pages".as_ref(),
         "1,3-4".as_ref(),
-        "-t".as_ref(),
+        "--format".as_ref(),
         "png".as_ref(),
         "-o".as_ref(),
         out.as_os_str(),
@@ -192,24 +192,28 @@ fn render_rejects_conflicts_and_oversize_without_publishing_outputs() {
 fn alias_extracts_embedded_images_without_rasterizing_whole_pages() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("image.pdf");
-    let output = dir.path().join("images");
     images::readable_fixture(&input);
-    let result = report(
-        &[
+    for (target, output) in [
+        (&["-t", "image"][..], "images-target"),
+        (&["--images"], "images-flag"),
+        (&["--embedded"], "images-alias"),
+    ] {
+        let output = dir.path().join(output);
+        let mut args: Vec<&OsStr> = vec![
             "extract".as_ref(),
             input.as_os_str(),
-            "-t".as_ref(),
-            "image".as_ref(),
-            "--pages".as_ref(),
+            "--page".as_ref(),
             "1".as_ref(),
-            "-o".as_ref(),
-            output.as_os_str(),
-        ],
-        0,
-    );
-    assert_eq!(result["operation"], "extract-images");
-    assert!(result["outputs"].as_array().unwrap().len() > 1);
-    assert!(!output.join("page-0001.png").exists());
+        ];
+        args.extend(target.iter().map(OsStr::new));
+        args.push(output.as_os_str());
+        let result = report(&args, 0);
+        assert_eq!(result["operation"], "extract-images");
+        let images = result["images"].as_array().unwrap();
+        assert!(!images.is_empty());
+        assert!(images.iter().all(|image| image["pages"] == json!([1])));
+        assert!(!output.join("page-0001.png").exists());
+    }
 }
 
 #[test]

@@ -175,7 +175,7 @@ impl Operation {
             "--page-markers" => matches!(self, Self::Convert | Self::ExtractText),
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
             | "--docx-template" | "--no-images" => self == Self::Convert,
-            "-p" | "--pages" => self.allows_pages(),
+            "-p" | "--pages" | "--page" => self.allows_pages(),
             "--every" | "--size" | "--pages-per-part" | "--pages-per-file" | "--chunk-size"
             | "--parts-size" | "--per-page" | "--single-page" => self == Self::Split,
             "--password-file" => !self.expects_no_inputs(),
