@@ -12,7 +12,7 @@ from check_binary import (
     check_macos_minos,
     check_windows_archive,
 )
-from native import is_native_ready, native_fingerprint
+from native import cmake_options, is_native_ready, native_fingerprint
 from pdfium_native import check_required_symbols, check_windows_msvc_version, extract_static
 from platforms import LINUX_X64, MACOS_ARM64, PLATFORMS, WINDOWS_X64, host_platform, resolve_platform
 from sync_licenses import ASSETS_LICENSES, PDFIUM_LICENSE_METADATA, check_licenses, check_native_parity
@@ -179,6 +179,19 @@ class NativeChecks(unittest.TestCase):
             (prefix / '.mdspdf-native.sha256').write_text(fp + '\n', encoding='utf-8')
             self.assertTrue(is_native_ready(prefix, WINDOWS_X64, False, fp))
             self.assertFalse(is_native_ready(prefix, WINDOWS_X64, False, 'stale-hash'))
+
+    def test_cmake_options_enable_section_gc_flags(self):
+        jpeg_dep = {'symbol_renames': {'jpeg_natural_order': 'mdspdf_qpdf_jpeg_natural_order'}}
+        qpdf_dep = {'options': ['BUILD_SHARED_LIBS=OFF']}
+        win_qpdf = ' '.join(cmake_options('qpdf', qpdf_dep, Path('/prefix'), WINDOWS_X64))
+        self.assertIn('/Gy /Gw', win_qpdf)
+        linux_qpdf = ' '.join(cmake_options('qpdf', qpdf_dep, Path('/prefix'), LINUX_X64))
+        self.assertIn('-ffunction-sections -fdata-sections', linux_qpdf)
+        linux_jpeg = ' '.join(cmake_options('jpeg', jpeg_dep, Path('/prefix'), LINUX_X64))
+        self.assertIn('-ffunction-sections -fdata-sections', linux_jpeg)
+        self.assertIn('-Djpeg_natural_order=mdspdf_qpdf_jpeg_natural_order', linux_jpeg)
+        mac_qpdf = ' '.join(cmake_options('qpdf', qpdf_dep, Path('/prefix'), MACOS_ARM64, macos_minos='12.0'))
+        self.assertIn('-ffunction-sections -fdata-sections', mac_qpdf)
 
 
 if __name__ == '__main__':

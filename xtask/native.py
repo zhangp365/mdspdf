@@ -82,11 +82,12 @@ def cmake_options(name, dep, prefix, plat: Platform, macos_minos=None):
             "-DCMAKE_C_COMPILER=cl",
             "-DCMAKE_CXX_COMPILER=cl",
             "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
-            "-DCMAKE_C_FLAGS_RELEASE=/O2 /DNDEBUG /MT",
-            "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /DNDEBUG /MT",
+            "-DCMAKE_C_FLAGS_RELEASE=/O2 /DNDEBUG /MT /Gy /Gw",
+            "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /DNDEBUG /MT /Gy /Gw",
         ]
     else:
-        options += ["-DCMAKE_C_FLAGS=-fPIC", "-DCMAKE_CXX_FLAGS=-fPIC"]
+        unix_flags = "-fPIC -ffunction-sections -fdata-sections"
+        options += [f"-DCMAKE_C_FLAGS={unix_flags}", f"-DCMAKE_CXX_FLAGS={unix_flags}"]
     if plat.is_macos:
         options += [
             "-DCMAKE_OSX_ARCHITECTURES=arm64",
@@ -102,7 +103,7 @@ def cmake_options(name, dep, prefix, plat: Platform, macos_minos=None):
             "-DWITH_CRT_DLL=OFF",
         ]
         defines = [f"-D{old}={new}" for old, new in dep["symbol_renames"].items()]
-        c_flags = ([] if plat.is_windows else ["-fPIC"]) + defines
+        c_flags = ([] if plat.is_windows else ["-fPIC", "-ffunction-sections", "-fdata-sections"]) + defines
         options += ["-DCMAKE_C_FLAGS=" + " ".join(c_flags)]
     if name == "qpdf":
         options += [f"-D{option}" for option in dep["options"]]
