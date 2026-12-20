@@ -1,0 +1,61 @@
+name: Fuzz
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: 'Seconds to run each fuzz target'
+        type: string
+        required: false
+        default: '120'
+      target:
+        description: 'Single target name or all'
+        type: string
+        required: false
+        default: 'all'
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  fuzz-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build clang
+      - name: Install Rust nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/native/x86_64-unknown-linux-gnu
+            target/downloads
+          key: native-linux-x64-${{ hashFiles('engines.lock', 'xtask/native.py', 'xtask/pdfium_native.py') }}
+      - name: Build native dependencies
+        run: python3 xtask/native.py
+      - name: Run fuzz targets
+        env:
+          SECONDS: ${{ inputs.seconds_per_target || '120' }}
+          TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          if [ "$TARGET" = "all" ]; then
+            python3 xtask/fuzz.py --all --seconds "$SECONDS" --sanitizer address
+          else
+            python3 xtask/fuzz.py --target "$TARGET" --seconds "$SECONDS" --sanitizer address
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

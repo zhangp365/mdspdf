@@ -1,5 +1,9 @@
 /target/
 /local-tests/
 **/__pycache__/
+/fuzz/Cargo.lock
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
 
 *推广方案*

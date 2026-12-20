@@ -1,0 +1,54 @@
+[package]
+name = "mdspdf-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+engine-pdfium = { path = "../crates/engine-pdfium" }
+engine-qpdf = { path = "../crates/engine-qpdf" }
+libfuzzer-sys = "0.4"
+mdspdf-core = { path = "../crates/mdspdf-core" }
+opendataloader-rs = { path = "../ports/opendataloader-rs" }
+tempfile = "3"
+
+[[bin]]
+name = "qpdf_inspect"
+path = "fuzz_targets/qpdf_inspect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qpdf_extract_images"
+path = "fuzz_targets/qpdf_extract_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdfium_extract"
+path = "fuzz_targets/pdfium_extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdfium_render"
+path = "fuzz_targets/pdfium_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_markdown"
+path = "fuzz_targets/layout_markdown.rs"
+test = false
+doc = false
+bench = false
