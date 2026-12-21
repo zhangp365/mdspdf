@@ -713,7 +713,61 @@ fn segment_when_blocked(
             DEFAULT_DENSITY_THRESHOLD,
         );
     }
+    if let Some((left, right)) = split_columns_blocked_by_encroaching_figures(&indices, items) {
+        let mut out = Vec::with_capacity(indices.len());
+        out.extend(recursive_segment(left, items, prefer_horizontal));
+        out.extend(recursive_segment(right, items, prefer_horizontal));
+        return out;
+    }
     sort_indices_by_y_then_x(indices, items)
+}
+
+/// When XY-cut is blocked solely because an image or vector-figure box (e.g. padded
+/// to `prose.right + 2.0pt`) encroaches into a clean vertical text-column gutter,
+/// find the vertical gutter over text items alone and split left/right columns cleanly.
+fn split_columns_blocked_by_encroaching_figures(
+    indices: &[usize],
+    items: &[SortItem],
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let text_only: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&i| !items[i].is_image && !items[i].is_line_art)
+        .collect();
+    if text_only.len() < 4 || text_only.len() == indices.len() {
+        return None;
+    }
+    let gutter = find_best_vertical_cut(&text_only, items);
+    if gutter.gap < MIN_GAP_THRESHOLD
+        || !gutter_separates_parallel_columns(&text_only, items, gutter)
+    {
+        return None;
+    }
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for &idx in indices {
+        let item = items[idx];
+        let b = item.bbox;
+        if !item.is_image && !item.is_line_art {
+            if b.right.0 <= gutter.start() + 1.0 {
+                left.push(idx);
+            } else if b.left.0 >= gutter.end() - 1.0 {
+                right.push(idx);
+            } else {
+                return None;
+            }
+        } else if b.left.0 >= gutter.start() - 1.0 {
+            right.push(idx);
+        } else if b.right.0 <= gutter.end() + 1.0 {
+            left.push(idx);
+        } else {
+            return None;
+        }
+    }
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some((left, right))
 }
 
 fn extract_background_containers(
@@ -1447,4 +1501,76 @@ fn sort_nodes_by_y_then_x(mut nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
             .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0))
     });
     nodes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        FontSize, LooseBBox, PageIndex, PaintOrder, Paragraph, Pt, Rgba, RotationDeg, StyledSpan,
+        TextFormat, TextLine, TextRenderMode,
+    };
+
+    fn make_para(text: &str, l: f32, b: f32, r: f32, t: f32) -> LayoutNode {
+        let bbox = BBox::new(l, b, r, t);
+        let span = StyledSpan {
+            text: text.to_string(),
+            bbox,
+            loose_bbox: LooseBBox::new(bbox),
+            origin_x: Pt(l),
+            baseline: Pt(b + 2.0),
+            font_name: "Helvetica".to_string(),
+            font_size: FontSize(10.0),
+            font_weight: 400.0,
+            is_bold: false,
+            is_italic: false,
+            is_monospace: false,
+            rotation: RotationDeg(0.0),
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::new(0),
+            format: TextFormat::Normal,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: false,
+            uri: None,
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            preceded_by_space: false,
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        };
+        let line = TextLine::from_spans(PageIndex::from_zero_based(0), vec![span]).unwrap();
+        LayoutNode::Paragraph(Paragraph::from_lines(vec![line]).unwrap())
+    }
+
+    #[test]
+    fn encroaching_figure_does_not_interleave_parallel_columns() {
+        let nodes = vec![
+            make_para("L1", 215.0, 550.0, 380.0, 710.0),
+            make_para("R1", 395.0, 620.0, 560.0, 710.0),
+            make_para("L2", 215.0, 420.0, 380.0, 530.0),
+            make_para("R2", 395.0, 378.0, 560.0, 600.0),
+            make_para("L3", 215.0, 160.0, 380.0, 400.0),
+            LayoutNode::LineArt(LineArtNode {
+                id: None,
+                page: PageIndex::from_zero_based(0),
+                bbox: BBox::new(382.0, 164.0, 562.0, 310.0),
+                is_figure: true,
+                rules: Vec::new(),
+                alt_text: None,
+                asset_file: None,
+            }),
+        ];
+        let sorted = sort(nodes);
+        let texts: Vec<String> = sorted
+            .iter()
+            .filter_map(|n| match n {
+                LayoutNode::Paragraph(p) => Some(p.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["L1", "L2", "L3", "R1", "R2"]);
+    }
 }

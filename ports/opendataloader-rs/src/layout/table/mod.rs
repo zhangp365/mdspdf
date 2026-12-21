@@ -346,7 +346,31 @@ const CAD_LARGE_SHEET_MIN_LONG_SIDE_PT: f32 = 1100.0;
 const CAD_LARGE_SHEET_MIN_SHORT_SIDE_PT: f32 = 800.0;
 const CAD_LARGE_SHEET_MIN_AREA_PT2: f32 = 1_200_000.0;
 const CAD_EXTREME_LINE_COUNT: usize = 1500;
+const CAD_HARD_LINE_LIMIT: usize = 5000;
+const CAD_REGULAR_GRID_MAX_AXES: usize = 160;
+const CAD_REGULAR_GRID_MAX_LINE_ARTS: usize = 150;
 const CAD_LARGE_SHEET_VECTOR_THRESHOLD: usize = 300;
+
+fn is_dense_regular_table_lines(filtered: &FilteredPage) -> bool {
+    if filtered.lines.len() >= CAD_HARD_LINE_LIMIT
+        || filtered.line_arts.len() >= CAD_REGULAR_GRID_MAX_LINE_ARTS
+    {
+        return false;
+    }
+    let mut axes: Vec<(bool, i32)> = filtered
+        .lines
+        .iter()
+        .map(|l| {
+            let b = l.bbox();
+            let is_h = l.orientation == crate::model::LineOrientation::Horizontal;
+            let coord = if is_h { b.center().1.0 } else { b.center().0.0 };
+            (is_h, (coord * 0.5).round() as i32)
+        })
+        .collect();
+    axes.sort_unstable();
+    axes.dedup();
+    axes.len() <= CAD_REGULAR_GRID_MAX_AXES
+}
 
 pub(crate) fn is_cad_blueprint_page(filtered: &FilteredPage) -> bool {
     let w = filtered.page_box.width().0;
@@ -354,7 +378,7 @@ pub(crate) fn is_cad_blueprint_page(filtered: &FilteredPage) -> bool {
     let long_side = w.max(h);
     let short_side = w.min(h);
     let area = w * h;
-    if filtered.lines.len() >= CAD_EXTREME_LINE_COUNT {
+    if filtered.lines.len() >= CAD_EXTREME_LINE_COUNT && !is_dense_regular_table_lines(filtered) {
         return true;
     }
     let is_large_format = long_side >= CAD_LARGE_SHEET_MIN_LONG_SIDE_PT
@@ -781,5 +805,66 @@ fn mark_table_interior_lines(nodes: &[LayoutNode], lines: &[VectorLine], used_li
         {
             used_lines[idx] = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod cad_guard_tests {
+    use super::*;
+    use crate::model::{LineOrientation, PageIndex, Pt, Rgba, VectorLine};
+
+    #[test]
+    fn dense_regular_table_grid_is_not_classified_as_cad_blueprint() {
+        let mut lines = Vec::new();
+        for r in 0..30 {
+            let y = 100.0 + r as f32 * 20.0;
+            for c in 0..14 {
+                let x0 = 40.0 + c as f32 * 36.0;
+                let x1 = x0 + 35.0;
+                for _ in 0..2 {
+                    lines.push(VectorLine {
+                        start: (Pt(x0), Pt(y)),
+                        end: (Pt(x1), Pt(y)),
+                        thickness: Pt(0.75),
+                        orientation: LineOrientation::Horizontal,
+                        is_dashed: false,
+                        color: Rgba::BLACK,
+                        is_stroked: true,
+                    });
+                }
+            }
+        }
+        for c in 0..15 {
+            let x = 40.0 + c as f32 * 36.0;
+            for r in 0..29 {
+                let y0 = 100.0 + r as f32 * 20.0;
+                let y1 = y0 + 19.0;
+                for _ in 0..2 {
+                    lines.push(VectorLine {
+                        start: (Pt(x), Pt(y0)),
+                        end: (Pt(x), Pt(y1)),
+                        thickness: Pt(0.75),
+                        orientation: LineOrientation::Vertical,
+                        is_dashed: false,
+                        color: Rgba::BLACK,
+                        is_stroked: true,
+                    });
+                }
+            }
+        }
+        assert!(lines.len() >= CAD_EXTREME_LINE_COUNT);
+        let filtered = FilteredPage {
+            page: PageIndex::from_zero_based(0),
+            page_box: BBox::new(0.0, 0.0, 595.0, 842.0),
+            spans: Vec::new(),
+            lines,
+            rects: Vec::new(),
+            images: Vec::new(),
+            line_arts: Vec::new(),
+            chart_line_arts: Vec::new(),
+            links: Vec::new(),
+            replacement_char_ratio: 0.0,
+        };
+        assert!(!is_cad_blueprint_page(&filtered));
     }
 }

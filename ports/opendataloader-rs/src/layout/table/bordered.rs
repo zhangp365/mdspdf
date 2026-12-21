@@ -427,6 +427,10 @@ fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<Layou
         }
         return;
     }
+    if demote_one_cell && is_double_column_prose_layout_frame(&table) {
+        demote_table_column_major(table, out);
+        return;
+    }
     if table.cells.iter().all(|c| {
         c.text().trim().is_empty()
             && !c
@@ -438,6 +442,118 @@ fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<Layou
     }
     out.push(LayoutNode::Table(table));
 }
+fn count_sentence_punctuation(text: &str) -> usize {
+    let mut count = 0usize;
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if matches!(ch, '。' | '；' | '？' | '！') {
+            count += 1;
+        } else if matches!(ch, '.' | ';' | '?' | '!')
+            && chars.get(i + 1).is_some_and(|next| next.is_whitespace())
+            && i >= 2
+            && chars[i - 1].is_alphabetic()
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn looks_like_numeric_cell_str(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut digits = 0usize;
+    let mut alpha = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else if ch.is_alphabetic() {
+            alpha += 1;
+        }
+    }
+    digits > 0 && alpha == 0
+}
+
+fn is_double_column_prose_layout_frame(table: &Table) -> bool {
+    if table.col_count != 2 || table.row_count() < 2 {
+        return false;
+    }
+    let mut col_chars = [0usize; 2];
+    let mut col_cells = [0usize; 2];
+    let mut col_punct = [0usize; 2];
+    let mut col_num = [0usize; 2];
+    let mut max_cell_chars = 0usize;
+
+    for cell in &table.cells {
+        if cell.col_span > 1 || cell.col >= 2 {
+            continue;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let len = trimmed.chars().count();
+        let c = cell.col;
+        col_chars[c] += len;
+        col_cells[c] += 1;
+        col_punct[c] += count_sentence_punctuation(trimmed);
+        if looks_like_numeric_cell_str(trimmed) {
+            col_num[c] += 1;
+        }
+        max_cell_chars = max_cell_chars.max(len);
+    }
+
+    if col_cells[0] == 0 || col_cells[1] == 0 {
+        return false;
+    }
+    // Reject if either column is numeric-heavy.
+    if col_num[0] * 3 >= col_cells[0] || col_num[1] * 3 >= col_cells[1] {
+        return false;
+    }
+    let total_chars = col_chars[0] + col_chars[1];
+    let total_punct = col_punct[0] + col_punct[1];
+    let avg0 = col_chars[0] as f32 / col_cells[0] as f32;
+    let avg1 = col_chars[1] as f32 / col_cells[1] as f32;
+
+    total_chars >= 400
+        && max_cell_chars >= 120
+        && col_chars[0] >= 150
+        && col_chars[1] >= 150
+        && avg0 >= 25.0
+        && avg1 >= 25.0
+        && col_punct[0] >= 3
+        && col_punct[1] >= 3
+        && total_punct >= 8
+}
+
+fn demote_table_column_major(table: Table, out: &mut Vec<LayoutNode>) {
+    let mut cols: Vec<Vec<(usize, Vec<LayoutNode>)>> = (0..table.col_count).map(|_| Vec::new()).collect();
+    let mut spanning: Vec<(usize, Vec<LayoutNode>)> = Vec::new();
+    for cell in table.cells {
+        if cell.contents.is_empty() {
+            continue;
+        }
+        if cell.col_span > 1 || cell.col >= table.col_count {
+            spanning.push((cell.row, cell.contents));
+        } else {
+            cols[cell.col].push((cell.row, cell.contents));
+        }
+    }
+    spanning.sort_by_key(|(r, _)| *r);
+    for (_, contents) in spanning {
+        out.extend(contents);
+    }
+    for mut col_cells in cols {
+        col_cells.sort_by_key(|(r, _)| *r);
+        for (_, contents) in col_cells {
+            out.extend(contents);
+        }
+    }
+}
+
 
 fn process_table_cell_content(
     mut items: Vec<TableInputItem>,

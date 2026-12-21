@@ -39,6 +39,16 @@ pub(crate) fn looks_like_chart_plot_grid(
     let has_axis_ticks = has_x_ticks || has_y_ticks;
     let has_fig_cap = has_nearby_figure_caption(table.bbox, spans);
     let profile = inspect_grid_content(table, spans, line_arts);
+    let has_bars_or_area =
+        has_chart_bar_rects(table.bbox, rects) || has_chart_area_polygons(table.bbox, rects);
+
+    if !has_fig_cap
+        && !has_bars_or_area
+        && profile.inside_line_arts == 0
+        && has_nearby_table_caption(table.bbox, spans)
+    {
+        return false;
+    }
 
     if has_axis_ticks
         && (profile.occupied_ratio < 0.6
@@ -465,6 +475,30 @@ fn join_line_spans(spans: &[&StyledSpan]) -> String {
     out
 }
 
+fn line_below_table_is_prose(cy: f32, table: &Table, spans: &[StyledSpan]) -> bool {
+    let mut non_tick_alpha_spans = 0usize;
+    let mut alpha_chars = 0usize;
+    for s in spans {
+        let trimmed = s.text.trim();
+        if trimmed.is_empty() || looks_like_tick_token(trimmed) {
+            continue;
+        }
+        let (sx, sy) = s.bbox.center();
+        if (sy.0 - cy).abs() > 4.0
+            || sx.0 < table.bbox.left.0 - 8.0
+            || sx.0 > table.bbox.right.0 + 8.0
+        {
+            continue;
+        }
+        let n_alpha = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+        if n_alpha >= 2 {
+            non_tick_alpha_spans += 1;
+            alpha_chars += n_alpha;
+        }
+    }
+    non_tick_alpha_spans >= 4 || alpha_chars >= 25
+}
+
 fn has_x_axis_ticks(table: &Table, spans: &[StyledSpan]) -> bool {
     if table.x_coords.len() < 3 {
         return false;
@@ -480,6 +514,7 @@ fn has_x_axis_ticks(table: &Table, spans: &[StyledSpan]) -> bool {
             || cy.0 < table.bbox.bottom.0 - X_AXIS_BAND_BELOW
             || cx.0 < table.bbox.left.0 - 8.0
             || cx.0 > table.bbox.right.0 + 8.0
+            || line_below_table_is_prose(cy.0, table, spans)
         {
             continue;
         }
@@ -715,5 +750,76 @@ mod tests {
         }
         let table_box = BBox::new(50.0, 490.0, 480.0, 690.0);
         assert!(!has_chart_bar_rects(table_box, &rects));
+    }
+
+    #[test]
+    fn prose_footnote_numbers_below_table_are_not_x_axis_ticks() {
+        use crate::model::{
+            FontSize, LooseBBox, PageIndex, Pt, RotationDeg, TableCell, TableCellKind, TextFormat,
+            TextRenderMode,
+        };
+        let page = PageIndex::from_zero_based(0);
+        let xs = [45.0, 110.0, 200.0, 310.0, 430.0, 567.0];
+        let ys = [710.0, 680.0, 560.0, 411.0];
+        let mut cells = Vec::new();
+        for r in 0..3 {
+            for c in 0..5 {
+                cells.push(TableCell {
+                    id: None,
+                    page,
+                    bbox: BBox::new(xs[c], ys[r + 1], xs[c + 1], ys[r]),
+                    row: r,
+                    col: c,
+                    row_span: 1,
+                    col_span: 1,
+                    kind: TableCellKind::Data,
+                    contents: Vec::new(),
+                });
+            }
+        }
+        let table = Table::from_cells(page, 3, 5, cells).unwrap();
+        let mk = |text: &str, l: f32, r: f32, y: f32| {
+            let bbox = BBox::new(l, y - 4.0, r, y + 4.0);
+            StyledSpan {
+                text: text.to_string(),
+                bbox,
+                loose_bbox: LooseBBox::new(bbox),
+                origin_x: Pt(l),
+                baseline: Pt(y),
+                font_name: "Helvetica".to_string(),
+                font_size: FontSize(8.0),
+                font_weight: 400.0,
+                is_bold: false,
+                is_italic: false,
+                is_monospace: false,
+                rotation: RotationDeg(0.0),
+                fill_color: Rgba::BLACK,
+                stroke_color: None,
+                render_mode: TextRenderMode::Fill,
+                paint_order: PaintOrder::new(0),
+                format: TextFormat::Normal,
+                is_strikethrough: false,
+                is_underlined: false,
+                is_hidden: false,
+                uri: None,
+                symbol_ends: Vec::new(),
+                glyph_boxes: Vec::new(),
+                preceded_by_space: false,
+                followed_by_space: false,
+                ends_with_pdf_hyphen: false,
+            }
+        };
+        let spans = vec![
+            mk("All", 46.0, 60.0, 400.0),
+            mk("solutions", 64.0, 102.0, 400.0),
+            mk("contained", 106.0, 150.0, 400.0),
+            mk("5", 198.0, 203.0, 400.0),
+            mk("mM", 206.0, 222.0, 400.0),
+            mk("HEPES", 226.0, 260.0, 400.0),
+            mk("10", 308.0, 315.0, 400.0),
+            mk("and", 320.0, 340.0, 400.0),
+            mk("7.4", 428.0, 436.0, 400.0),
+        ];
+        assert!(!has_x_axis_ticks(&table, &spans));
     }
 }

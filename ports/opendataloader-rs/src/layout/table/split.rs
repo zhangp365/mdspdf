@@ -80,27 +80,38 @@ impl TableSplitDetector for SideBySideTableSplitter {
         let table_w = table.bbox.width().0;
         let median_gap = median_adjacent_col_gap(table);
         let hdr_rows = detected_header_row_count(table);
+        let scan_hdr_rows = hdr_rows.max(3).min(4).min(table.row_count());
+        let data_start = hdr_rows.min(table.row_count().saturating_sub(2));
         let mut best: Option<(usize, f32)> = None;
         for c in 2..=table.col_count - 2 {
             let rel_x = (table.x_coords[c] - table.bbox.left.0) / table_w;
             if !(0.25..=0.75).contains(&rel_x) || has_excessive_col_crossing(table, c) {
                 continue;
             }
-            if !is_row_label_column(table, 0, hdr_rows) || !is_row_label_column(table, c, hdr_rows)
+            if !is_row_label_column(table, 0, data_start)
+                || !is_row_label_column(table, c, data_start)
             {
                 continue;
             }
             let gap_x = column_content_gap(table, c - 1, c);
-            let min_gap = MIN_WIDE_SPLIT_GAP_PT.max(median_gap * MIN_SPLIT_GAP_MEDIAN_RATIO);
-            if gap_x < min_gap || is_folded_bordered_lookup_table(table, c) {
+            if is_folded_bordered_lookup_table(table, c) {
                 continue;
             }
-            let shared_hdrs = shared_header_label_count(table, c, hdr_rows.clamp(1, 2));
+            let shared_hdrs = shared_header_label_count(table, c, scan_hdr_rows);
             let strong_header_dup = shared_hdrs >= 3;
-            let wide_symmetric = has_numeric_value_column(table, 1..c, hdr_rows)
-                && has_numeric_value_column(table, (c + 1)..table.col_count, hdr_rows)
-                && side_has_independent_header(table, 0..c)
-                && side_has_independent_header(table, c..table.col_count);
+            let both_numeric = has_numeric_value_column(table, 1..c, data_start)
+                && has_numeric_value_column(table, (c + 1)..table.col_count, data_start);
+            let min_gap = if strong_header_dup && both_numeric {
+                4.0
+            } else {
+                MIN_WIDE_SPLIT_GAP_PT.max(median_gap * MIN_SPLIT_GAP_MEDIAN_RATIO)
+            };
+            if gap_x < min_gap {
+                continue;
+            }
+            let wide_symmetric = both_numeric
+                && side_has_independent_header_in_rows(table, 0..c, scan_hdr_rows)
+                && side_has_independent_header_in_rows(table, c..table.col_count, scan_hdr_rows);
             if strong_header_dup || wide_symmetric {
                 let score = gap_x + (shared_hdrs as f32) * 12.0;
                 if best.is_none_or(|(_, best_score)| score > best_score) {
@@ -118,16 +129,30 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
         if rows < 5 || table.col_count < 2 {
             return None;
         }
-        let raw_h0 = row_origin_labels(table, 0);
-        let base_row = if raw_h0.len() < 2 && rows > 4 { 1 } else { 0 };
-        let h0 = if base_row == 0 {
-            raw_h0
-        } else {
-            row_origin_labels(table, 1)
-        };
-        if h0.len() < 2 || !has_non_numeric_label(&h0) {
-            return None;
+        let max_base = detected_header_row_count(table)
+            .max(3)
+            .min(4)
+            .min(rows.saturating_sub(3));
+        let mut chosen: Option<(usize, Vec<(usize, String)>, usize)> = None;
+        for cand_r in 0..max_base {
+            let labels = row_origin_labels(table, cand_r);
+            if labels.len() < 2 || !has_header_token(&labels) {
+                continue;
+            }
+            let year_toks = labels
+                .iter()
+                .filter(|(_, text)| looks_like_year_header(text))
+                .count();
+            let better = chosen.as_ref().is_none_or(|(_, _, prev_years)| {
+                year_toks >= 3 && *prev_years < 3
+            });
+            if better {
+                chosen = Some((cand_r, labels, year_toks));
+            }
         }
+        let Some((base_row, h0, _)) = chosen else {
+            return None;
+        };
         let h1 = if base_row + 1 < rows {
             row_origin_labels(table, base_row + 1)
         } else {
@@ -336,27 +361,36 @@ fn has_numeric_value_column(
     false
 }
 
-fn side_has_independent_header(table: &Table, col_range: std::ops::Range<usize>) -> bool {
-    let mut non_empty = 0usize;
-    let mut text_like = 0usize;
-    for col in col_range {
-        let Some(cell) = table.cell_at(0, col) else {
-            continue;
-        };
-        if cell.row != 0 || cell.col != col {
-            continue;
+fn side_has_independent_header_in_rows(
+    table: &Table,
+    col_range: std::ops::Range<usize>,
+    scan_rows: usize,
+) -> bool {
+    for r in 0..scan_rows.min(table.row_count()) {
+        let mut non_empty = 0usize;
+        let mut text_like = 0usize;
+        for col in col_range.clone() {
+            let Some(cell) = table.cell_at(r, col) else {
+                continue;
+            };
+            if cell.row != r || cell.col != col {
+                continue;
+            }
+            let text = cell.text();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            non_empty += 1;
+            if !looks_like_numeric_value(trimmed) || trimmed.chars().any(char::is_alphabetic) {
+                text_like += 1;
+            }
         }
-        let text = cell.text();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        non_empty += 1;
-        if !looks_like_numeric_value(trimmed) || trimmed.chars().any(char::is_alphabetic) {
-            text_like += 1;
+        if non_empty >= 1 && text_like >= 1 {
+            return true;
         }
     }
-    non_empty >= 1 && text_like >= 1
+    false
 }
 
 fn shared_header_label_count(table: &Table, split_col: usize, header_rows: usize) -> usize {
@@ -443,8 +477,12 @@ fn looks_like_year_header(norm: &str) -> bool {
         || rest.starts_with('年')
 }
 
+fn has_header_token(labels: &[(usize, String)]) -> bool {
+    labels.iter().any(|(_, text)| looks_like_header_token(text))
+}
+
 fn has_non_numeric_label(labels: &[(usize, String)]) -> bool {
-    labels.iter().any(|(_, text)| looks_like_text_label(text))
+    has_header_token(labels)
 }
 
 fn row_is_empty(table: &Table, row: usize) -> bool {
@@ -488,7 +526,7 @@ fn is_subtable_caption_row(table: &Table, row: usize) -> bool {
     }
     origin_cells <= 2
         && numeric_cells == 0
-        && max_span * 2 >= table.col_count
+        && (max_span * 2 >= table.col_count || origin_cells == 1)
         && joined.chars().count() <= 48
 }
 
