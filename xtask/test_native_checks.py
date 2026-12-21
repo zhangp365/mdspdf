@@ -1,4 +1,5 @@
-"""静态归档安装与 CRT 门禁的负向回归测试；无需下载原生库。"""
+"""原生源码与静态归档安装、CRT 门禁的回归测试。"""
+import hashlib
 import io
 from pathlib import Path
 import tarfile
@@ -13,7 +14,7 @@ from check_binary import (
     check_macos_minos,
     check_windows_archive,
 )
-from native import cmake_options, is_native_ready, native_fingerprint
+from native import cmake_options, fetch_source, is_native_ready, native_fingerprint
 from pdfium_native import (
     check_forbidden_pdfium_symbols,
     check_required_symbols,
@@ -25,6 +26,29 @@ from sync_licenses import ASSETS_LICENSES, PDFIUM_LICENSE_METADATA, check_licens
 
 
 class NativeChecks(unittest.TestCase):
+    def test_fetch_source_replaces_incomplete_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / 'zlib.tar.gz'
+            cmake = b'project(zlib)\n'
+            with tarfile.open(archive, 'w:gz') as tar:
+                member = tarfile.TarInfo('zlib-release/CMakeLists.txt')
+                member.size = len(cmake)
+                tar.addfile(member, io.BytesIO(cmake))
+
+            dep = {'version': '1.3.1', 'url': archive.as_uri(),
+                   'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+            cached = root / 'target/sources/zlib-1.3.1'
+            cached.mkdir(parents=True)
+            (cached / 'partial.txt').touch()
+
+            with patch('native.ROOT', root):
+                self.assertEqual(fetch_source('zlib', dep, root), cached)
+                self.assertEqual((cached / 'CMakeLists.txt').read_bytes(), cmake)
+                self.assertFalse((cached / 'partial.txt').exists())
+                self.assertEqual(fetch_source('zlib', dep, root), cached)
+            self.assertEqual(list(cached.parent.iterdir()), [cached])
+
     def test_rejects_dynamic_and_debug_crt(self):
         for directive in ['RuntimeLibrary=MD_DynamicRelease', 'RuntimeLibrary=MDd_DynamicDebug',
                           '/DEFAULTLIB:"MSVCRT"', '/DEFAULTLIB:MSVCRTD',

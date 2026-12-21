@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.request
 
 from pdfium_native import check_windows_msvc_version, install_pdfium
@@ -53,19 +54,33 @@ def fetch_source(name, dep, cache):
         partial.replace(archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != dep["sha256"]:
         raise RuntimeError(f"{archive} SHA-256 不匹配，请移走该缓存后重试")
-    source_root = ROOT / "target/sources" / f"{name}-{dep['version']}"
-    if not source_root.exists():
+    sources = ROOT / "target/sources"
+    source_root = sources / f"{name}-{dep['version']}"
+    if (source_root / "CMakeLists.txt").is_file():
+        return source_root
+
+    sources.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f"unpack-{name}-", dir=sources) as temporary:
+        staging = Path(temporary).resolve()
+        unpack = staging / "archive"
+        unpack.mkdir()
         with tarfile.open(archive) as tar:
             members = tar.getmembers()
-            top = members[0].name.split("/")[0]
-            unpack = ROOT / "target/sources" / f"unpack-{name}"
-            unpack.mkdir(parents=True, exist_ok=True)
             for member in members:
                 dest = (unpack / member.name).resolve()
-                if not dest.is_relative_to(unpack.resolve()) or member.issym() or member.islnk():
+                if not dest.is_relative_to(unpack) or not (member.isfile() or member.isdir()):
                     raise RuntimeError(f"不安全的归档成员：{member.name}")
             tar.extractall(unpack, members=members)
-            (unpack / top).rename(source_root)
+
+        project_roots = [path for path in unpack.iterdir() if (path / "CMakeLists.txt").is_file()]
+        if len(project_roots) != 1:
+            raise RuntimeError(f"{archive} 应包含一个带 CMakeLists.txt 的源码目录")
+
+        if (source_root / "CMakeLists.txt").is_file():
+            return source_root
+        if source_root.exists():
+            source_root.rename(staging / "incomplete-source")
+        project_roots[0].rename(source_root)
     return source_root
 
 
