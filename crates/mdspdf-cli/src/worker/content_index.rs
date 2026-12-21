@@ -119,9 +119,7 @@ fn clean_table_caption(raw: &str) -> Option<String> {
     }
     // Reject long or multi-sentence body paragraphs mis-linked as table captions so
     // the caller can fall back to the nearest heading instead of bloating JSON output.
-    if normalized.chars().count() > MAX_TABLE_CAPTION_CHARS
-        || has_multiple_sentences(&normalized)
-    {
+    if normalized.chars().count() > MAX_TABLE_CAPTION_CHARS || has_multiple_sentences(&normalized) {
         return None;
     }
     Some(normalized)
