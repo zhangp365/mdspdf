@@ -608,7 +608,7 @@ mod platform {
         System::{
             Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
             },
@@ -617,9 +617,9 @@ mod platform {
                 DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
                 GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
                 LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-                TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
-                WaitForSingleObject,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, ResumeThread,
+                STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+                WaitForMultipleObjects, WaitForSingleObject,
             },
         },
     };
@@ -678,39 +678,42 @@ mod platform {
             })
         }
 
-        fn build(handles: &mut [HANDLE], isolated: bool) -> io::Result<Option<Self>> {
-            if isolated && let Ok(list) = Self::build_isolated(handles) {
-                return Ok(Some(list));
+        fn build(handles: &[HANDLE], jobs: &[HANDLE], isolated: bool) -> io::Result<Self> {
+            if isolated && let Ok(list) = Self::build_with_policy(handles, jobs, true) {
+                return Ok(list);
             }
-            if handles.is_empty() {
-                return Ok(None);
-            }
-            let mut list = Self::new(1)?;
-            list.set_attr(
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_mut_ptr() as *const c_void,
-                size_of_val(handles),
-            )?;
-            Ok(Some(list))
+            Self::build_with_policy(handles, jobs, false)
         }
 
-        fn build_isolated(handles: &mut [HANDLE]) -> io::Result<Self> {
-            let count = if handles.is_empty() { 1 } else { 2 };
+        fn build_with_policy(
+            handles: &[HANDLE],
+            jobs: &[HANDLE],
+            isolated: bool,
+        ) -> io::Result<Self> {
+            let count = 1 + u32::from(!handles.is_empty()) + u32::from(isolated);
             let mut list = Self::new(count)?;
+            // Assign the process at creation so a killed parent cannot leave it suspended outside the job.
+            list.set_attr(
+                PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                jobs.as_ptr().cast(),
+                size_of_val(jobs),
+            )?;
             if !handles.is_empty() {
                 list.set_attr(
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    handles.as_mut_ptr() as *const c_void,
+                    handles.as_ptr().cast(),
                     size_of_val(handles),
                 )?;
             }
-            let mitigation = Box::new(WORKER_MITIGATION_POLICY);
-            list.set_attr(
-                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-                (&*mitigation as *const u64).cast::<c_void>(),
-                size_of::<u64>(),
-            )?;
-            list._mitigation = Some(mitigation);
+            if isolated {
+                let mitigation = Box::new(WORKER_MITIGATION_POLICY);
+                list.set_attr(
+                    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                    (&*mitigation as *const u64).cast::<c_void>(),
+                    size_of::<u64>(),
+                )?;
+                list._mitigation = Some(mitigation);
+            }
             Ok(list)
         }
 
@@ -862,7 +865,8 @@ mod platform {
     fn spawn_suspended(
         program: &OsStr,
         args: &[OsString],
-        handles: &mut StdHandles,
+        handles: &StdHandles,
+        job: &OwnedHandle,
         mode: ExecutionMode,
     ) -> io::Result<(OwnedHandle, OwnedHandle)> {
         let executable: Vec<u16> = program.encode_wide().chain(Some(0)).collect();
@@ -874,10 +878,9 @@ mod platform {
         startup.StartupInfo.hStdOutput = handles.stdout;
         startup.StartupInfo.hStdError = handles.stderr;
         let isolated = matches!(mode, ExecutionMode::Worker(_));
-        let mut attr_list = AttributeList::build(&mut handles.inherit_list, isolated)?;
-        if let Some(list) = attr_list.as_mut() {
-            startup.lpAttributeList = list.as_mut_ptr();
-        }
+        let jobs = [job.0];
+        let mut attr_list = AttributeList::build(&handles.inherit_list, &jobs, isolated)?;
+        startup.lpAttributeList = attr_list.as_mut_ptr();
         let inherit = i32::from(!handles.inherit_list.is_empty());
         let env_block = match mode {
             ExecutionMode::Standard => None,
@@ -907,7 +910,6 @@ mod platform {
                 &mut info,
             )
         };
-        drop(attr_list.take());
         checked(created)?;
         Ok((OwnedHandle(info.hProcess), OwnedHandle(info.hThread)))
     }
@@ -964,17 +966,9 @@ mod platform {
     ) -> Result<i32, ProcessError> {
         let job = create_job(mode)?;
         let (process, thread) = {
-            let mut handles = prepare_handles(pipe)?;
-            spawn_suspended(program, args, &mut handles, mode)?
+            let handles = prepare_handles(pipe)?;
+            spawn_suspended(program, args, &handles, &job, mode)?
         };
-        if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
-            let err = io::Error::last_os_error();
-            unsafe {
-                TerminateProcess(process.0, 1);
-                WaitForSingleObject(process.0, INFINITE);
-            }
-            return Err(err.into());
-        }
         if unsafe { ResumeThread(thread.0) } == u32::MAX {
             let err = io::Error::last_os_error();
             unsafe {
@@ -984,6 +978,26 @@ mod platform {
             return Err(err.into());
         }
         wait_for_exit(&job, &process, deadline, limit_flag)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn closing_job_terminates_child_before_resume() {
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+
+        let mode = ExecutionMode::Standard;
+        let job = create_job(mode).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let handles = prepare_handles(None).unwrap();
+        let (process, _thread) =
+            spawn_suspended(program.as_os_str(), &[], &handles, &job, mode).unwrap();
+
+        drop(job);
+        let result = unsafe { WaitForSingleObject(process.0, 2000) };
+        if result != WAIT_OBJECT_0 {
+            unsafe { TerminateProcess(process.0, 1) };
+        }
+        assert_eq!(result, WAIT_OBJECT_0);
     }
 }
 
