@@ -161,6 +161,7 @@ impl SpanCollector {
         self.flush();
         recover_caesar_shifted_spans(&mut self.spans, &mut self.counts);
         recover_latin_unmapped_chars(&mut self.spans, &mut self.counts);
+        normalize_fullwidth_ascii_spans(&mut self.spans);
         reconcile_readable_unmapped_prose(&mut self.spans, &mut self.counts);
         self.counts.decorative_unmapped_chars = self
             .spans
@@ -235,6 +236,11 @@ pub(super) fn extract_text_page(
             index += consumed;
             continue;
         }
+        // Founder Apabi (E-BZ/E-HZ/etc.) decorative horizontal border glyph.
+        if font.starts_with("e-") && sample.ch == '\u{100A8B}' {
+            index += consumed;
+            continue;
+        }
         if is_pua(sample.ch)
             || sample.ch == '\u{FFFD}'
             || matches!(sample.ch, '\u{00D2}' | '\u{00D3}' | '\u{00D4}')
@@ -293,6 +299,95 @@ fn is_valid_mapped_char(ch: char) -> bool {
 
 fn is_cjk_ideograph(ch: char) -> bool {
     matches!(ch as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
+}
+
+fn fullwidth_alnum_to_ascii(ch: char) -> Option<char> {
+    match ch {
+        '\u{FF10}'..='\u{FF19}' | '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}' => {
+            char::from_u32(ch as u32 - 0xFEE0)
+        }
+        _ => None,
+    }
+}
+
+fn fullwidth_punct_to_ascii(ch: char) -> Option<char> {
+    match ch {
+        '\u{FF01}'..='\u{FF0F}'
+        | '\u{FF1A}'..='\u{FF20}'
+        | '\u{FF3B}'..='\u{FF40}'
+        | '\u{FF5B}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0),
+        _ => None,
+    }
+}
+
+fn is_cjk_script_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+    )
+}
+
+/// Normalize fullwidth ASCII letters/digits (always) and fullwidth ASCII punctuation
+/// strictly in Latin/numeric contexts while preserving authentic CJK prose punctuation.
+fn normalize_fullwidth_ascii_spans(spans: &mut [TextSpan]) {
+    let page_has_cjk = spans
+        .iter()
+        .any(|s| s.text.chars().any(is_cjk_script_char));
+
+    for span in spans.iter_mut() {
+        if !span
+            .text
+            .chars()
+            .any(|c| ('\u{FF01}'..='\u{FF5E}').contains(&c))
+        {
+            continue;
+        }
+        let mut chars: Vec<char> = span
+            .text
+            .chars()
+            .map(|c| fullwidth_alnum_to_ascii(c).unwrap_or(c))
+            .collect();
+
+        let span_has_cjk = chars.iter().any(|&c| is_cjk_script_char(c));
+        let span_has_ascii_alnum = chars.iter().any(|c| c.is_ascii_alphanumeric());
+
+        if !page_has_cjk || (!span_has_cjk && span_has_ascii_alnum) {
+            for ch in &mut chars {
+                if let Some(ascii) = fullwidth_punct_to_ascii(*ch) {
+                    *ch = ascii;
+                }
+            }
+        } else {
+            // Mixed CJK + numeric span: only normalize numeric/unit punctuation.
+            let len = chars.len();
+            for i in 0..len {
+                let prev = i.checked_sub(1).map(|p| chars[p]);
+                let next = (i + 1 < len).then(|| chars[i + 1]);
+                match chars[i] {
+                    '％' if prev.is_some_and(|c| c.is_ascii_digit()) => {
+                        chars[i] = '%';
+                    }
+                    '．' if prev.is_some_and(|c| c.is_ascii_digit())
+                        && next.is_some_and(|c| c.is_ascii_digit()) =>
+                    {
+                        chars[i] = '.';
+                    }
+                    '－' if prev.is_some_and(|c| c.is_ascii_digit())
+                        && next.is_some_and(|c| c.is_ascii_digit()) =>
+                    {
+                        chars[i] = '-';
+                    }
+                    '／' if prev.is_some_and(|c| c.is_ascii_alphanumeric())
+                        && next.is_some_and(|c| c.is_ascii_alphanumeric()) =>
+                    {
+                        chars[i] = '/';
+                    }
+                    _ => {}
+                }
+            }
+        }
+        span.text = chars.into_iter().collect();
+    }
 }
 
 fn reconcile_readable_unmapped_prose(spans: &mut [TextSpan], counts: &mut CharMetrics) {
@@ -432,25 +527,173 @@ fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
             _ => None,
         };
     }
+    if normalized_font.starts_with("e-") {
+        return match ch {
+            '\u{1001B0}' => Some('.'),
+            '\u{1001B3}' => Some('\''),
+            '\u{1001BA}' => Some('…'),
+            _ => None,
+        };
+    }
     if matches!(
         normalized_font,
         "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular" | "pssymbol"
     ) {
         return match ch {
+            // Standard Adobe Symbol Encoding (Windows Symbol PUA 0xF021..=0xF0FE).
+            '\u{F021}' => Some('!'),
+            '\u{F022}' => Some('∀'),
+            '\u{F023}' => Some('#'),
+            '\u{F024}' => Some('∃'),
+            '\u{F025}' => Some('%'),
+            '\u{F026}' => Some('&'),
+            '\u{F027}' => Some('∋'),
+            '\u{F028}' => Some('('),
+            '\u{F029}' => Some(')'),
+            '\u{F02A}' => Some('∗'),
+            '\u{F02B}' => Some('+'),
+            '\u{F02C}' => Some(','),
             '\u{F02D}' => Some('−'),
+            '\u{F02E}' => Some('.'),
+            '\u{F02F}' => Some('/'),
+            '\u{F030}'..='\u{F039}' => char::from_u32(ch as u32 - 0xF000),
+            '\u{F03A}' => Some(':'),
+            '\u{F03B}' => Some(';'),
+            '\u{F03C}' => Some('<'),
+            '\u{F03D}' => Some('='),
+            '\u{F03E}' => Some('>'),
+            '\u{F03F}' => Some('?'),
+            '\u{F040}' => Some('≅'),
+            '\u{F041}' => Some('Α'),
+            '\u{F042}' => Some('Β'),
+            '\u{F043}' => Some('Χ'),
+            '\u{F044}' => Some('Δ'),
+            '\u{F045}' => Some('Ε'),
+            '\u{F046}' => Some('Φ'),
+            '\u{F047}' => Some('Γ'),
+            '\u{F048}' => Some('Η'),
+            '\u{F049}' => Some('Ι'),
+            '\u{F04A}' => Some('ϑ'),
+            '\u{F04B}' => Some('Κ'),
+            '\u{F04C}' => Some('Λ'),
+            '\u{F04D}' => Some('Μ'),
+            '\u{F04E}' => Some('Ν'),
+            '\u{F04F}' => Some('Ο'),
+            '\u{F050}' => Some('Π'),
+            '\u{F051}' => Some('Θ'),
+            '\u{F052}' => Some('Ρ'),
+            '\u{F053}' => Some('Σ'),
+            '\u{F054}' => Some('Τ'),
+            '\u{F055}' => Some('Υ'),
+            '\u{F056}' => Some('ς'),
+            '\u{F057}' => Some('Ω'),
+            '\u{F058}' => Some('Ξ'),
+            '\u{F059}' => Some('Ψ'),
+            '\u{F05A}' => Some('Ζ'),
+            '\u{F05B}' => Some('['),
+            '\u{F05C}' => Some('∴'),
+            '\u{F05D}' => Some(']'),
+            '\u{F05E}' => Some('⊥'),
+            '\u{F05F}' => Some('_'),
+            '\u{F060}' => Some('‾'),
+            '\u{F061}' => Some('α'),
+            '\u{F062}' => Some('β'),
+            '\u{F063}' => Some('χ'),
+            '\u{F064}' => Some('δ'),
+            '\u{F065}' => Some('ε'),
+            '\u{F066}' => Some('φ'),
+            '\u{F067}' => Some('γ'),
+            '\u{F068}' => Some('η'),
+            '\u{F069}' => Some('ι'),
+            '\u{F06A}' => Some('ϕ'),
+            '\u{F06B}' => Some('κ'),
+            '\u{F06C}' => Some('λ'),
+            '\u{F06D}' => Some('μ'),
+            '\u{F06E}' => Some('ν'),
+            '\u{F06F}' => Some('ο'),
+            '\u{F070}' => Some('π'),
+            '\u{F071}' => Some('θ'),
+            '\u{F072}' => Some('ρ'),
+            '\u{F073}' => Some('σ'),
+            '\u{F074}' => Some('τ'),
+            '\u{F075}' => Some('υ'),
+            '\u{F076}' => Some('ϖ'),
+            '\u{F077}' => Some('ω'),
+            '\u{F078}' => Some('ξ'),
+            '\u{F079}' => Some('ψ'),
+            '\u{F07A}' => Some('ζ'),
+            '\u{F07B}' => Some('{'),
+            '\u{F07C}' => Some('|'),
+            '\u{F07D}' => Some('}'),
+            '\u{F07E}' => Some('∼'),
+            '\u{F0A1}' => Some('ϒ'),
+            '\u{F0A2}' => Some('′'),
             '\u{F0A3}' => Some('≤'),
+            '\u{F0A4}' => Some('⁄'),
+            '\u{F0A5}' => Some('∞'),
+            '\u{F0A6}' => Some('ƒ'),
+            '\u{F0A7}' => Some('♣'),
+            '\u{F0A8}' => Some('♦'),
+            '\u{F0A9}' => Some('♥'),
+            '\u{F0AA}' => Some('♠'),
+            '\u{F0AB}' => Some('↔'),
+            '\u{F0AC}' => Some('←'),
+            '\u{F0AD}' => Some('↑'),
+            '\u{F0AE}' => Some('→'),
+            '\u{F0AF}' => Some('↓'),
             '\u{F0B0}' => Some('°'),
             '\u{F0B1}' => Some('±'),
+            '\u{F0B2}' => Some('″'),
             '\u{F0B3}' => Some('≥'),
             '\u{F0B4}' => Some('×'),
+            '\u{F0B5}' => Some('∝'),
+            '\u{F0B6}' => Some('∂'),
             '\u{F0B7}' => Some('•'),
             '\u{F0B8}' => Some('÷'),
             '\u{F0B9}' => Some('≠'),
+            '\u{F0BA}' => Some('≡'),
             '\u{F0BB}' => Some('≈'),
+            '\u{F0BC}' => Some('…'),
+            '\u{F0BD}' => Some('∣'),
             '\u{F0BE}' | '\u{F8E7}' => Some('—'),
+            '\u{F0BF}' => Some('↵'),
+            '\u{F0C0}' => Some('ℵ'),
+            '\u{F0C1}' => Some('ℑ'),
+            '\u{F0C2}' => Some('ℜ'),
+            '\u{F0C3}' => Some('℘'),
+            '\u{F0C4}' => Some('⊗'),
+            '\u{F0C5}' => Some('⊕'),
+            '\u{F0C6}' => Some('∅'),
+            '\u{F0C7}' => Some('∩'),
+            '\u{F0C8}' => Some('∪'),
+            '\u{F0C9}' => Some('⊃'),
+            '\u{F0CA}' => Some('⊇'),
+            '\u{F0CB}' => Some('⊄'),
+            '\u{F0CC}' => Some('⊂'),
+            '\u{F0CD}' => Some('⊆'),
+            '\u{F0CE}' => Some('∈'),
+            '\u{F0CF}' => Some('∉'),
+            '\u{F0D0}' => Some('∠'),
+            '\u{F0D1}' => Some('∇'),
             '\u{00D2}' | '\u{F0D2}' | '\u{F0E2}' | '\u{F6DA}' | '\u{F8E8}' => Some('®'),
             '\u{00D3}' | '\u{F0D3}' | '\u{F0E3}' | '\u{F6D9}' | '\u{F8E9}' => Some('©'),
             '\u{00D4}' | '\u{F0D4}' | '\u{F0E4}' | '\u{F6DB}' | '\u{F8EA}' => Some('™'),
+            '\u{F0D5}' => Some('∏'),
+            '\u{F0D6}' => Some('√'),
+            '\u{F0D7}' => Some('⋅'),
+            '\u{F0D8}' => Some('¬'),
+            '\u{F0D9}' => Some('∧'),
+            '\u{F0DA}' => Some('∨'),
+            '\u{F0DB}' => Some('⇔'),
+            '\u{F0DC}' => Some('⇐'),
+            '\u{F0DD}' => Some('⇑'),
+            '\u{F0DE}' => Some('⇒'),
+            '\u{F0DF}' => Some('⇓'),
+            '\u{F0E0}' => Some('◊'),
+            '\u{F0E1}' => Some('⟨'),
+            '\u{F0E5}' => Some('∑'),
+            '\u{F0F1}' => Some('⟩'),
+            '\u{F0F2}' => Some('∫'),
             _ => None,
         };
     }
@@ -2008,5 +2251,46 @@ mod tests {
         let (spans, _) = collector.finish();
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "𝑏");
+    }
+
+    #[test]
+    fn maps_adobe_symbol_math_operators_and_founder_pua() {
+        assert_eq!(map_legacy_symbol("symbol", '\u{F03D}'), Some('='));
+        assert_eq!(map_legacy_symbol("symbol", '\u{F02B}'), Some('+'));
+        assert_eq!(map_legacy_symbol("symbol", '\u{F05C}'), Some('∴'));
+        assert_eq!(map_legacy_symbol("symbol", '\u{F05E}'), Some('⊥'));
+        assert_eq!(map_legacy_symbol("symbol", '\u{F0D0}'), Some('∠'));
+        assert_eq!(map_legacy_symbol("symbolmt", '\u{F0A2}'), Some('′'));
+        assert_eq!(map_legacy_symbol("symbol", '\u{F070}'), Some('π'));
+        assert_eq!(map_legacy_symbol("e-bz", '\u{1001B0}'), Some('.'));
+        assert_eq!(map_legacy_symbol("e-hz", '\u{1001B3}'), Some('\''));
+        assert_eq!(map_legacy_symbol("e-bz", '\u{1001BA}'), Some('…'));
+    }
+
+    #[test]
+    fn normalizes_fullwidth_ascii_while_preserving_cjk_punctuation() {
+        // Pure Latin page encoded in fullwidth ASCII
+        let mut latin_spans = vec![
+            dummy_span("Ｔａｂｌｅ １０．８ Ｃｈｉｎａ'ｓ ＦＤＩ", "E-HZ"),
+            dummy_span("（", "E-FZ"),
+            dummy_span("Ｒｅｇｉｏｎｓ", "E-HZ"),
+            dummy_span("），", "E-FZ"),
+        ];
+        normalize_fullwidth_ascii_spans(&mut latin_spans);
+        assert_eq!(latin_spans[0].text, "Table 10.8 China's FDI");
+        assert_eq!(latin_spans[1].text, "(");
+        assert_eq!(latin_spans[2].text, "Regions");
+        assert_eq!(latin_spans[3].text, "),");
+
+        // Mixed Chinese prose: normalize numbers/units, keep Chinese punctuation
+        let mut cjk_spans = vec![dummy_span(
+            "占比５４．３％；表６－３－２（单位：ｋｍ／ｋｍ２），结束。",
+            "E-BZ",
+        )];
+        normalize_fullwidth_ascii_spans(&mut cjk_spans);
+        assert_eq!(
+            cjk_spans[0].text,
+            "占比54.3%；表6-3-2（单位：km/km2），结束。"
+        );
     }
 }
