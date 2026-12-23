@@ -330,9 +330,7 @@ fn is_cjk_script_char(ch: char) -> bool {
 /// Normalize fullwidth ASCII letters/digits (always) and fullwidth ASCII punctuation
 /// strictly in Latin/numeric contexts while preserving authentic CJK prose punctuation.
 fn normalize_fullwidth_ascii_spans(spans: &mut [TextSpan]) {
-    let page_has_cjk = spans
-        .iter()
-        .any(|s| s.text.chars().any(is_cjk_script_char));
+    let page_has_cjk = spans.iter().any(|s| s.text.chars().any(is_cjk_script_char));
 
     for span in spans.iter_mut() {
         if !span

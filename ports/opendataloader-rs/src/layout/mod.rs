@@ -151,7 +151,10 @@ fn build_page_layout(
     config: &LayoutConfig,
     has_ocr_text_layer: bool,
 ) -> Vec<LayoutNode> {
-    if table::is_cad_blueprint_page(&filtered) {
+    // Resolve explicit captioned figures before tables or dense CAD guards can
+    // claim their labels, heatmap meshes and workflow modules.
+    let mut figure_nodes = figure::extract_page_caption_figures(&mut filtered, config);
+    if figure_nodes.is_empty() && table::is_cad_blueprint_page(&filtered) {
         let used_lines = vec![false; filtered.lines.len()];
         return line::build_page_lines_with_context(
             filtered,
@@ -177,14 +180,14 @@ fn build_page_layout(
             _ => None,
         })
         .collect();
-    let figure_nodes = figure::extract_page_vector_figures(
+    figure_nodes.extend(figure::extract_page_vector_figures(
         &mut filtered,
         &mut used_lines,
         &mut table_nodes,
         &table_boxes,
         &table_hints,
         config,
-    );
+    ));
     let mut nodes = line::build_page_lines_with_context(
         filtered,
         &used_lines,
@@ -254,13 +257,14 @@ fn finalize_layout_page(
     nodes: Vec<LayoutNode>,
     include_header_footer: bool,
 ) -> LayoutPage {
+    let stats = figure::stats_with_rendered_figure_labels(raw, &nodes);
     if include_header_footer {
         return LayoutPage {
             index: raw.index,
             media_box: rotation::page_box(raw),
             nodes,
             headers_footers: Vec::new(),
-            stats: raw.stats,
+            stats,
         };
     }
     let mut body = Vec::with_capacity(nodes.len());
@@ -276,7 +280,7 @@ fn finalize_layout_page(
         media_box: rotation::page_box(raw),
         nodes: body,
         headers_footers,
-        stats: raw.stats,
+        stats,
     }
 }
 

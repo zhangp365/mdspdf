@@ -446,12 +446,11 @@ fn count_sentence_punctuation(text: &str) -> usize {
     let mut count = 0usize;
     let chars: Vec<char> = text.chars().collect();
     for (i, &ch) in chars.iter().enumerate() {
-        if matches!(ch, '。' | '；' | '？' | '！') {
-            count += 1;
-        } else if matches!(ch, '.' | ';' | '?' | '!')
-            && chars.get(i + 1).is_some_and(|next| next.is_whitespace())
-            && i >= 2
-            && chars[i - 1].is_alphabetic()
+        if matches!(ch, '。' | '；' | '？' | '！')
+            || (matches!(ch, '.' | ';' | '?' | '!')
+                && chars.get(i + 1).is_some_and(|next| next.is_whitespace())
+                && i >= 2
+                && chars[i - 1].is_alphabetic())
         {
             count += 1;
         }
@@ -530,7 +529,8 @@ fn is_double_column_prose_layout_frame(table: &Table) -> bool {
 }
 
 fn demote_table_column_major(table: Table, out: &mut Vec<LayoutNode>) {
-    let mut cols: Vec<Vec<(usize, Vec<LayoutNode>)>> = (0..table.col_count).map(|_| Vec::new()).collect();
+    let mut cols: Vec<Vec<(usize, Vec<LayoutNode>)>> =
+        (0..table.col_count).map(|_| Vec::new()).collect();
     let mut spanning: Vec<(usize, Vec<LayoutNode>)> = Vec::new();
     for cell in table.cells {
         if cell.contents.is_empty() {
@@ -553,7 +553,6 @@ fn demote_table_column_major(table: Table, out: &mut Vec<LayoutNode>) {
         }
     }
 }
-
 
 fn process_table_cell_content(
     mut items: Vec<TableInputItem>,

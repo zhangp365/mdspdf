@@ -182,7 +182,7 @@ fn normalizes_rotated_page_coordinates() {
 }
 
 #[test]
-fn zh12_fullwidth_digits_and_pua_or_missing_tounicode() {
+fn zh12_fullwidth_digits_normalized_and_pua_or_missing_tounicode() {
     let mut pdf = PdfBuilder::new();
     pdf.add_tounicode_font(
         "FGood",
@@ -220,7 +220,9 @@ fn zh12_fullwidth_digits_and_pua_or_missing_tounicode() {
 
     let doc = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
     let good = &doc.pages[0];
-    assert!(good.texts.iter().any(|s| s.text.contains("１２.５")));
+    // Fullwidth digits normalize to ASCII without losing decimal points or repetitions.
+    let text: String = good.texts.iter().map(|span| span.text.as_str()).collect();
+    assert_eq!(text, "12.512.512.5");
     assert!(!good.stats.has_encoding_issues);
     assert!(!good.stats.needs_ocr);
 

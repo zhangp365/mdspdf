@@ -424,7 +424,7 @@ fn zh13_chinese_table_caption_probability() {
 
 #[cfg(feature = "pdfium")]
 #[test]
-fn zh12_fullwidth_digits_preserved_through_layout_pipeline() {
+fn zh12_fullwidth_digits_normalized_through_layout_pipeline() {
     let mut pdf = PdfBuilder::new();
     pdf.add_tounicode_font(
         "FNum",
@@ -443,8 +443,8 @@ fn zh12_fullwidth_digits_preserved_through_layout_pipeline() {
     let raw = PdfiumExtractor.extract_bytes(&pdf.build(), None).unwrap();
     let doc = analyze_document(&raw, &LayoutConfig::default());
     let text = collect_page_text(&doc.pages[0].nodes);
-    assert!(text.contains("１２.５"), "unexpected text: {text:?}");
-    assert!(text.contains("mm/yr"), "unexpected text: {text:?}");
+    // Layout must preserve the normalized decimal value and its unit.
+    assert_eq!(text, "12.5 mm/yr");
     assert!(!doc.has_encoding_issues);
 }
 

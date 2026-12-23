@@ -80,7 +80,7 @@ impl TableSplitDetector for SideBySideTableSplitter {
         let table_w = table.bbox.width().0;
         let median_gap = median_adjacent_col_gap(table);
         let hdr_rows = detected_header_row_count(table);
-        let scan_hdr_rows = hdr_rows.max(3).min(4).min(table.row_count());
+        let scan_hdr_rows = hdr_rows.clamp(3, 4).min(table.row_count());
         let data_start = hdr_rows.min(table.row_count().saturating_sub(2));
         let mut best: Option<(usize, f32)> = None;
         for c in 2..=table.col_count - 2 {
@@ -123,6 +123,12 @@ impl TableSplitDetector for SideBySideTableSplitter {
     }
 }
 
+struct RepeatedHeaderCandidate {
+    row: usize,
+    labels: Vec<(usize, String)>,
+    years: usize,
+}
+
 impl TableSplitDetector for RepeatedHeaderRowSplitter {
     fn detect(&self, table: &Table) -> Option<TableSplitPlan> {
         let rows = table.row_count();
@@ -130,10 +136,9 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
             return None;
         }
         let max_base = detected_header_row_count(table)
-            .max(3)
-            .min(4)
+            .clamp(3, 4)
             .min(rows.saturating_sub(3));
-        let mut chosen: Option<(usize, Vec<(usize, String)>, usize)> = None;
+        let mut chosen: Option<RepeatedHeaderCandidate> = None;
         for cand_r in 0..max_base {
             let labels = row_origin_labels(table, cand_r);
             if labels.len() < 2 || !has_header_token(&labels) {
@@ -143,16 +148,22 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
                 .iter()
                 .filter(|(_, text)| looks_like_year_header(text))
                 .count();
-            let better = chosen.as_ref().is_none_or(|(_, _, prev_years)| {
-                year_toks >= 3 && *prev_years < 3
-            });
+            let better = chosen
+                .as_ref()
+                .is_none_or(|previous| year_toks >= 3 && previous.years < 3);
             if better {
-                chosen = Some((cand_r, labels, year_toks));
+                chosen = Some(RepeatedHeaderCandidate {
+                    row: cand_r,
+                    labels,
+                    years: year_toks,
+                });
             }
         }
-        let Some((base_row, h0, _)) = chosen else {
-            return None;
-        };
+        let RepeatedHeaderCandidate {
+            row: base_row,
+            labels: h0,
+            ..
+        } = chosen?;
         let h1 = if base_row + 1 < rows {
             row_origin_labels(table, base_row + 1)
         } else {

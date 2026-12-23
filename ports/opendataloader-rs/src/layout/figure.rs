@@ -8,14 +8,16 @@ use crate::{
     },
     model::{
         BBox, Bounded, Caption, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
-        LineArtNode, LineOrientation, NodeId, PageIndex, PageTextStatus, Paragraph, RawPage,
-        StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
+        LineArtNode, LineOrientation, NodeId, PageIndex, PageStats, PageTextStatus, Paragraph,
+        RawPage, StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
     },
 };
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
 };
+
+mod caption_region;
 
 const MIN_CORE_WIDTH: f32 = 55.0;
 const MIN_CORE_HEIGHT: f32 = 40.0;
@@ -50,6 +52,7 @@ struct VerifiedCore {
 struct AcceptedFigureRegion {
     bbox: BBox,
     alt_text: Option<String>,
+    caption_anchored: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +67,82 @@ enum FigureTextRole {
     Label,
     Caption,
     Prose,
+}
+
+pub(super) fn stats_with_rendered_figure_labels(raw: &RawPage, nodes: &[LayoutNode]) -> PageStats {
+    let mut stats = raw.stats;
+    if stats.text_status != PageTextStatus::EncodingCorrupted
+        || stats.replacement_chars != 0
+        || stats.pua_chars != 0
+        || stats.control_chars != 0
+    {
+        return stats;
+    }
+    let mut rendered_errors = false;
+    for span in raw.texts.iter().filter(|span| span.has_unicode_map_error) {
+        if !is_rendered_by_figure(nodes, span.bbox) {
+            return stats;
+        }
+        rendered_errors = true;
+    }
+    if rendered_errors {
+        // Keep the encoding warning. These labels are delivered as rendered
+        // pixels, so they must not replace a complete figure with a page scan.
+        stats.text_status = PageTextStatus::ReadableText;
+        stats.needs_ocr = false;
+    }
+    stats
+}
+
+fn is_rendered_by_figure(nodes: &[LayoutNode], bbox: BBox) -> bool {
+    nodes.iter().any(|node| match node {
+        LayoutNode::LineArt(art) => art.is_figure && art.bbox.contains_box(bbox),
+        LayoutNode::List(list) => list
+            .items
+            .iter()
+            .any(|item| is_rendered_by_figure(&item.contents, bbox)),
+        LayoutNode::Table(table) => table
+            .cells
+            .iter()
+            .any(|cell| is_rendered_by_figure(&cell.contents, bbox)),
+        LayoutNode::HeaderFooter(hf) => is_rendered_by_figure(&hf.contents, bbox),
+        _ => false,
+    })
+}
+
+pub(crate) fn extract_page_caption_figures(
+    filtered: &mut FilteredPage,
+    config: &LayoutConfig,
+) -> Vec<LayoutNode> {
+    if !config.detect_vector_figures {
+        return Vec::new();
+    }
+    let regions: Vec<_> = caption_region::collect_caption_figures(filtered, &filtered.spans)
+        .into_iter()
+        .map(|bbox| AcceptedFigureRegion {
+            bbox,
+            alt_text: extract_figure_title(bbox, &filtered.spans),
+            caption_anchored: true,
+        })
+        .collect();
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let mut used_lines = vec![false; filtered.lines.len()];
+    let nodes = consume_figures_and_build_nodes(
+        filtered,
+        &mut used_lines,
+        &mut Vec::new(),
+        regions,
+        config,
+    );
+    let mut line_index = 0;
+    filtered.lines.retain(|_| {
+        let keep = !used_lines[line_index];
+        line_index += 1;
+        keep
+    });
+    nodes
 }
 
 pub(crate) fn extract_page_vector_figures(
@@ -123,6 +202,7 @@ pub(crate) fn extract_page_vector_figures(
         .map(|bbox| AcceptedFigureRegion {
             bbox,
             alt_text: extract_figure_title(bbox, &all_spans),
+            caption_anchored: false,
         })
         .collect();
     drop(all_spans);
@@ -1729,7 +1809,14 @@ fn consume_figures_and_build_nodes(
                     .iter()
                     .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(span.bbox))
             {
-                roles[id.0] = role;
+                roles[id.0] = if role == FigureTextRole::Prose
+                    && regions.iter().any(|region| {
+                        region.caption_anchored && region.bbox.contains_center_of(span.bbox)
+                    }) {
+                    FigureTextRole::Label
+                } else {
+                    role
+                };
                 if role == FigureTextRole::Caption {
                     let owner = *caption_id.get_or_insert_with(|| {
                         let owner = CaptionLineId(caption_lines.len());
@@ -1742,7 +1829,7 @@ fn consume_figures_and_build_nodes(
         }
     }
     let mut nodes = Vec::with_capacity(figure_boxes.len());
-    for AcceptedFigureRegion { bbox, alt_text } in regions {
+    for AcceptedFigureRegion { bbox, alt_text, .. } in regions {
         nodes.push(LayoutNode::LineArt(LineArtNode {
             id: None,
             page: filtered.page,
@@ -1784,6 +1871,15 @@ fn consume_figures_and_build_nodes(
                 > 0.70
         })
     });
+    filtered
+        .rects
+        .retain(|rect| !figure_boxes.iter().any(|bbox| bbox.contains_box(rect.bbox)));
+    filtered
+        .line_arts
+        .retain(|art| !figure_boxes.iter().any(|bbox| bbox.contains_box(*art)));
+    filtered
+        .chart_line_arts
+        .retain(|art| !figure_boxes.iter().any(|bbox| bbox.contains_box(*art)));
     table_nodes.retain(|node| match node {
         LayoutNode::Table(_) => true,
         LayoutNode::Image(img) => !figure_boxes.iter().any(|&fb| {
@@ -1893,7 +1989,11 @@ fn group_spans_into_rows(region: BBox, spans: &[StyledSpan]) -> Vec<Vec<&StyledS
         if let Some(last) = rows.last_mut() {
             let ref_span = last[0];
             let tol = ref_span.font_size.0.min(span.font_size.0).max(5.0) * 0.55;
-            if (ref_span.baseline.0 - span.baseline.0).abs() <= tol {
+            // Rotated word labels share an origin row without forming prose.
+            if ref_span.rotation.0.to_radians().sin().abs() < 0.1
+                && span.rotation.0.to_radians().sin().abs() < 0.1
+                && (ref_span.baseline.0 - span.baseline.0).abs() <= tol
+            {
                 last.push(span);
                 continue;
             }
@@ -2641,6 +2741,7 @@ mod tests {
             vec![AcceptedFigureRegion {
                 bbox: BBox::new(70.0, 200.0, 400.0, 450.0),
                 alt_text: None,
+                caption_anchored: false,
             }],
             &LayoutConfig::default(),
         );
@@ -2673,7 +2774,11 @@ mod tests {
             &mut filtered,
             &mut used,
             &mut Vec::new(),
-            vec![AcceptedFigureRegion { bbox, alt_text }],
+            vec![AcceptedFigureRegion {
+                bbox,
+                alt_text,
+                caption_anchored: false,
+            }],
             &LayoutConfig::default(),
         );
         assert_eq!(

@@ -41,6 +41,41 @@ pub(super) struct ImageData {
     pub(super) data: Vec<u8>,
 }
 
+#[derive(Default)]
+struct FigureTextBounds(Vec<BBox>);
+
+impl FigureTextBounds {
+    fn collect(&mut self, nodes: &[LayoutNode]) {
+        for node in nodes {
+            let lines = match node {
+                LayoutNode::TextLine(line) => std::slice::from_ref(line),
+                LayoutNode::Paragraph(paragraph) => &paragraph.lines,
+                LayoutNode::Heading(heading) => &heading.paragraph.lines,
+                LayoutNode::Caption(caption) => &caption.paragraph.lines,
+                LayoutNode::List(list) => {
+                    for item in &list.items {
+                        self.0.extend(item.lines.iter().map(|line| line.bbox));
+                        self.collect(&item.contents);
+                    }
+                    continue;
+                }
+                LayoutNode::Table(table) => {
+                    for cell in &table.cells {
+                        self.collect(&cell.contents);
+                    }
+                    continue;
+                }
+                LayoutNode::HeaderFooter(hf) => {
+                    self.collect(&hf.contents);
+                    continue;
+                }
+                _ => continue,
+            };
+            self.0.extend(lines.iter().map(|line| line.bbox));
+        }
+    }
+}
+
 pub(super) fn export_document_assets(
     document: &Document<'_>,
     raw_pages: &[RawPage],
@@ -89,6 +124,14 @@ pub(super) fn export_document_assets(
         } else {
             Vec::new()
         };
+        let mut text_bounds = FigureTextBounds::default();
+        if has_asset_node(
+            &page.nodes,
+            config.export_header_footer_images,
+            |node| matches!(node, LayoutNode::LineArt(art) if art.is_figure),
+        ) {
+            text_bounds.collect(&page.nodes);
+        }
         export_nodes(
             document,
             &pdf_page,
@@ -98,6 +141,7 @@ pub(super) fn export_document_assets(
             &mut page.nodes,
             config,
             &repeated_logos,
+            &text_bounds,
             sink,
         )?;
         if page.stats.is_visual_only
@@ -324,6 +368,7 @@ fn export_nodes(
     nodes: &mut [LayoutNode],
     config: &AssetExportConfig,
     repeated_logos: &HashSet<RepeatedMarginLogoKey>,
+    text_bounds: &FigureTextBounds,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     for node in nodes {
@@ -342,7 +387,15 @@ fn export_nodes(
                 )?;
             }
             LayoutNode::LineArt(art) if art.is_figure => {
-                export_figure_node(pdf_page, page_index, geometry, art, config, sink)?;
+                export_figure_node(
+                    pdf_page,
+                    page_index,
+                    geometry,
+                    art,
+                    config,
+                    text_bounds,
+                    sink,
+                )?;
             }
             LayoutNode::List(list) => {
                 for item in &mut list.items {
@@ -355,6 +408,7 @@ fn export_nodes(
                         &mut item.contents,
                         config,
                         repeated_logos,
+                        text_bounds,
                         sink,
                     )?;
                 }
@@ -370,6 +424,7 @@ fn export_nodes(
                         &mut cell.contents,
                         config,
                         repeated_logos,
+                        text_bounds,
                         sink,
                     )?;
                 }
@@ -384,6 +439,7 @@ fn export_nodes(
                     &mut hf.contents,
                     config,
                     repeated_logos,
+                    text_bounds,
                     sink,
                 )?;
             }
@@ -588,9 +644,10 @@ fn export_figure_node(
     geometry: &PageGeometry,
     node: &mut LineArtNode,
     config: &AssetExportConfig,
+    text_bounds: &FigureTextBounds,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
-    let crop = padded_crop_box(node.bbox, geometry.effective_box());
+    let crop = padded_crop_box(node.bbox, geometry.effective_box(), text_bounds);
     if crop.width().0 < 20.0 || crop.height().0 < 20.0 {
         return Ok(());
     }
@@ -672,13 +729,31 @@ fn write_exported_image(
     Ok(written.file_name)
 }
 
-fn padded_crop_box(bbox: BBox, page_box: BBox) -> BBox {
-    let expanded = BBox::new(
+fn padded_crop_box(bbox: BBox, page_box: BBox, text_bounds: &FigureTextBounds) -> BBox {
+    let mut expanded = BBox::new(
         bbox.left.0 - FIGURE_PADDING_PT,
         bbox.bottom.0 - FIGURE_PADDING_PT,
         bbox.right.0 + FIGURE_PADDING_PT,
         bbox.top.0 + FIGURE_PADDING_PT,
     );
+    // Padding must not reintroduce a caption/prose line that layout correctly
+    // kept outside the figure. Never trim the figure's actual content box.
+    for &text in &text_bounds.0 {
+        if text.right.0 > bbox.left.0 && text.left.0 < bbox.right.0 {
+            if text.top.0 <= bbox.bottom.0 {
+                expanded.bottom.0 = expanded.bottom.0.max((text.top.0 + bbox.bottom.0) * 0.5);
+            } else if text.bottom.0 >= bbox.top.0 {
+                expanded.top.0 = expanded.top.0.min((bbox.top.0 + text.bottom.0) * 0.5);
+            }
+        }
+        if text.top.0 > bbox.bottom.0 && text.bottom.0 < bbox.top.0 {
+            if text.right.0 <= bbox.left.0 {
+                expanded.left.0 = expanded.left.0.max((text.right.0 + bbox.left.0) * 0.5);
+            } else if text.left.0 >= bbox.right.0 {
+                expanded.right.0 = expanded.right.0.min((bbox.right.0 + text.left.0) * 0.5);
+            }
+        }
+    }
     if page_box.is_empty() {
         expanded
     } else {
@@ -1177,5 +1252,27 @@ mod tests {
         let mut chart = [255, 255, 255].repeat(90);
         chart.extend_from_slice(&[30, 80, 140].repeat(10));
         assert!(!is_visually_blank_image(ExportedPixelFormat::Rgb8, &chart));
+    }
+
+    #[test]
+    fn figure_padding_keeps_tight_captions_and_neighbouring_prose_outside() {
+        let figure = BBox::new(50.0, 509.1, 542.0, 720.0);
+        let text = FigureTextBounds(vec![
+            BBox::new(130.0, 500.0, 465.0, 508.7),
+            BBox::new(50.0, 720.4, 542.0, 731.0),
+            BBox::new(20.0, 550.0, 49.5, 560.0),
+            BBox::new(542.5, 550.0, 580.0, 560.0),
+        ]);
+        let crop = padded_crop_box(figure, BBox::new(0.0, 0.0, 612.0, 792.0), &text);
+        assert!(
+            crop.contains_box(figure),
+            "figure content was trimmed: {crop:?}"
+        );
+        for bbox in text.0 {
+            assert!(
+                !crop.overlaps(bbox),
+                "outside text entered crop: {crop:?}, {bbox:?}"
+            );
+        }
     }
 }
