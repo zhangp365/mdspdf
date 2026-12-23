@@ -1444,6 +1444,7 @@ fn gfm_html_table_and_br_bridge_into_docx_without_breaking_code() {
         &md_in,
         concat!(
             "# Report\n\n",
+            "H<sub>2</sub>O and x<sup>2</sup>\n\n",
             "| Name | Notes |\n",
             "|---|---|\n",
             "| Alpha | First<br>Second |\n\n",
@@ -1475,6 +1476,8 @@ fn gfm_html_table_and_br_bridge_into_docx_without_breaking_code() {
             "Totals",
             "Core",
             "LiteralCode",
+            "w:val=\"superscript\"",
+            "w:val=\"subscript\"",
         ],
         "mixed DOCX",
     );

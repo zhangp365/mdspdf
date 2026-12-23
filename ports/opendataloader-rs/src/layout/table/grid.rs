@@ -976,16 +976,44 @@ fn build_detected_grid_with_axes(
             .map(|s| GridVertex::new(0.0, s.axis, s.half_thickness()))
             .collect();
         // Open sides are still defined by the outer endpoints of the other axis.
-        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.x.total_cmp(&b.x)) {
+        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.x.total_cmp(&b.x))
+            && !has_nearby_outer_rule(
+                first.x,
+                &comp.v_lines,
+                comp.bbox.height().0,
+                comp.bbox.width().0,
+            )
+        {
             x_vertices.push(*first);
         }
-        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.x.total_cmp(&b.x)) {
+        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.x.total_cmp(&b.x))
+            && !has_nearby_outer_rule(
+                last.x,
+                &comp.v_lines,
+                comp.bbox.height().0,
+                comp.bbox.width().0,
+            )
+        {
             x_vertices.push(*last);
         }
-        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.y.total_cmp(&b.y)) {
+        if let Some(first) = comp.vertices.iter().min_by(|a, b| a.y.total_cmp(&b.y))
+            && !has_nearby_outer_rule(
+                first.y,
+                &comp.h_lines,
+                comp.bbox.width().0,
+                comp.bbox.height().0,
+            )
+        {
             y_vertices.push(*first);
         }
-        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.y.total_cmp(&b.y)) {
+        if let Some(last) = comp.vertices.iter().max_by(|a, b| a.y.total_cmp(&b.y))
+            && !has_nearby_outer_rule(
+                last.y,
+                &comp.h_lines,
+                comp.bbox.width().0,
+                comp.bbox.height().0,
+            )
+        {
             y_vertices.push(*last);
         }
         (cluster_x_coords(&x_vertices), cluster_y_coords(&y_vertices))
@@ -1043,6 +1071,18 @@ fn build_detected_grid_with_axes(
         double_rule_ys,
         used_line_indices,
     })
+}
+
+fn has_nearby_outer_rule(
+    value: f32,
+    rules: &[AxisSegment],
+    cross_extent: f32,
+    extent: f32,
+) -> bool {
+    let tolerance = (extent * 0.025).clamp(COORD_SNAP_TOL, 8.0);
+    rules
+        .iter()
+        .any(|rule| (rule.axis - value).abs() <= tolerance && rule.len() >= cross_extent * 0.75)
 }
 
 fn cluster_x_coords(vertices: &[GridVertex]) -> (Vec<f32>, Vec<f32>) {
@@ -1143,8 +1183,8 @@ fn apply_horizontal_walls(
             continue;
         };
         let (Some(c0), Some(c1)) = (
-            find_coord_index(x_coords, x_widths, h.lo),
-            find_coord_index(x_coords, x_widths, h.hi),
+            find_rule_endpoint(x_coords, x_widths, h.lo),
+            find_rule_endpoint(x_coords, x_widths, h.hi),
         ) else {
             continue;
         };
@@ -1175,12 +1215,12 @@ fn apply_vertical_walls(
             continue;
         };
         let (Some(r0), Some(r1)) = (
-            find_coord_index(y_coords, y_widths, v.hi).or_else(|| {
+            find_rule_endpoint(y_coords, y_widths, v.hi).or_else(|| {
                 y_coords
                     .windows(2)
                     .position(|ys| v.hi < ys[0] && v.hi > ys[1])
             }),
-            find_coord_index(y_coords, y_widths, v.lo).or_else(|| {
+            find_rule_endpoint(y_coords, y_widths, v.lo).or_else(|| {
                 y_coords
                     .windows(2)
                     .position(|ys| v.lo < ys[0] && v.lo > ys[1])
@@ -1220,6 +1260,20 @@ fn find_coord_index(coords: &[f32], widths: &[f32], value: f32) -> Option<usize>
         }
     }
     best.map(|(idx, _)| idx)
+}
+
+fn find_rule_endpoint(coords: &[f32], widths: &[f32], value: f32) -> Option<usize> {
+    find_coord_index(coords, widths, value).or_else(|| {
+        let (&first, &last) = (coords.first()?, coords.last()?);
+        let tolerance = ((last - first) * 0.025).clamp(COORD_SNAP_TOL, 8.0);
+        if value < first && first - value <= tolerance {
+            Some(0)
+        } else if value > last && value - last <= tolerance {
+            Some(coords.len() - 1)
+        } else {
+            None
+        }
+    })
 }
 
 fn resolve_merged_cells(
@@ -1649,6 +1703,28 @@ mod tests {
             is_dashed: dashed,
             is_stroked: true,
         }
+    }
+
+    #[test]
+    fn rule_overhangs_do_not_create_phantom_outer_columns_or_rows() {
+        let mut lines = vec![];
+        for y in [620.0, 650.0, 675.0, 700.0] {
+            lines.push(h_line(50.0, 357.0, y, 0.5, false));
+        }
+        for x in [50.0, 150.0, 250.0] {
+            lines.push(v_line(x, 620.0, 700.0, 0.5, false));
+        }
+        lines.push(v_line(350.0, 618.0, 700.0, 0.5, false));
+        let result = detect_page_grids(
+            PageIndex::from_zero_based(0),
+            BBox::new(0.0, 0.0, 600.0, 800.0),
+            &lines,
+            &vec![false; lines.len()],
+        );
+        assert_eq!(result.grids.len(), 1);
+        let table = &result.grids[0].table;
+        assert_eq!((table.row_count(), table.col_count()), (3, 3));
+        assert!(table.verify_topology());
     }
 
     #[test]

@@ -55,6 +55,147 @@ fn collect_figure_boxes(nodes: &[LayoutNode], boxes: &mut Vec<BBox>) {
 }
 
 #[test]
+fn a_populated_grid_above_a_figure_caption_remains_a_table() {
+    let mut page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![make_raw_span(
+            "Figure 3: Projection estimates.",
+            70.0,
+            460.0,
+            350.0,
+            470.0,
+            10.0,
+            460.0,
+        )],
+    );
+    for row in 0..4 {
+        let y = 680.0 - row as f32 * 40.0;
+        for (col, value) in ["Period", "Forecast", "Observed"].into_iter().enumerate() {
+            let x = 70.0 + col as f32 * 150.0;
+            page.texts
+                .push(make_raw_span(value, x, y, x + 70.0, y + 10.0, 10.0, y));
+        }
+    }
+    for y in [540.0, 580.0, 620.0, 660.0, 700.0] {
+        page.lines.push(make_horizontal_line(60.0, 510.0, y, 1.0));
+    }
+    for x in [60.0, 210.0, 360.0, 510.0] {
+        page.lines.push(make_vertical_line(x, 540.0, 700.0, 1.0));
+    }
+    // The table was painted with several PDF paths; that does not make it a plot.
+    page.line_arts = vec![
+        BBox::new(60.0, 540.0, 280.0, 700.0),
+        BBox::new(280.0, 540.0, 510.0, 700.0),
+    ];
+    add_image(&mut page, BBox::new(60.0, 240.0, 510.0, 420.0));
+    let doc = layout::analyze_page(
+        &page,
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    let table = doc
+        .nodes
+        .iter()
+        .find_map(|node| match node {
+            LayoutNode::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the populated grid must remain structured");
+    assert_eq!((table.row_count(), table.col_count()), (4, 3));
+    let mut figures = Vec::new();
+    collect_figure_boxes(&doc.nodes, &mut figures);
+    assert!(
+        figures
+            .iter()
+            .all(|bbox| bbox.overlap_area(table.bbox) == 0.0),
+        "{figures:?}"
+    );
+}
+
+#[test]
+fn titles_above_staggered_figures_keep_columns_and_body_separate() {
+    let mut page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            make_raw_span(
+                "Figure 1: First result.",
+                60.0,
+                700.0,
+                255.0,
+                710.0,
+                10.0,
+                700.0,
+            ),
+            make_raw_span(
+                "Figure 2: Second result.",
+                340.0,
+                610.0,
+                535.0,
+                620.0,
+                10.0,
+                610.0,
+            ),
+            make_raw_span(
+                "A neighbouring quotation stays available as ordinary body text.",
+                340.0,
+                705.0,
+                540.0,
+                715.0,
+                10.0,
+                705.0,
+            ),
+            make_raw_span(
+                "Body text after the first result is preserved in its original column.",
+                60.0,
+                465.0,
+                260.0,
+                475.0,
+                10.0,
+                465.0,
+            ),
+        ],
+    );
+    for bbox in [
+        BBox::new(60.0, 580.0, 260.0, 680.0),
+        BBox::new(60.0, 490.0, 260.0, 570.0),
+        BBox::new(340.0, 490.0, 540.0, 590.0),
+        BBox::new(340.0, 400.0, 540.0, 480.0),
+    ] {
+        add_image(&mut page, bbox);
+    }
+    let output = layout::analyze_page(
+        &page,
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    let mut figures = Vec::new();
+    collect_figure_boxes(&output.nodes, &mut figures);
+    figures.sort_by(|a, b| a.left.0.total_cmp(&b.left.0));
+    assert_eq!(
+        figures,
+        vec![
+            BBox::new(60.0, 490.0, 260.0, 680.0),
+            BBox::new(340.0, 400.0, 540.0, 590.0)
+        ]
+    );
+    let text = layout::collect_page_text(&output.nodes);
+    assert!(text.contains("A neighbouring quotation"), "{text}");
+    assert!(text.contains("Body text after the first result"), "{text}");
+    assert!(
+        text.contains("Figure 1") && text.contains("Figure 2"),
+        "{text}"
+    );
+}
+
+#[test]
 fn one_caption_unites_raster_tiles_and_a_disconnected_vector_panel() {
     let mut page = make_raw_page(
         0,

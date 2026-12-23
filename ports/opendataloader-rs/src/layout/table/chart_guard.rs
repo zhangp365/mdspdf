@@ -8,6 +8,19 @@ const X_AXIS_BAND_BELOW: f32 = 24.0;
 const Y_AXIS_BAND_LEFT: f32 = 38.0;
 const FIG_CAPTION_GAP: f32 = 55.0;
 
+/// Populated cells distinguish data grids from empty plot meshes. This is used
+/// before caption grouping, while the original cell text is still available.
+pub(crate) fn has_tabular_cell_content(table: &Table, spans: &[StyledSpan]) -> bool {
+    if table.row_count() < 2 || table.is_one_cell_table() {
+        return false;
+    }
+    let profile = inspect_grid_content(table, spans, &[]);
+    profile.occupied_ratio >= 0.6
+        && profile.empty_rows == 0
+        && profile.empty_cols == 0
+        && profile.split_ratio < 0.25
+}
+
 pub(crate) fn looks_like_chart_plot_grid(
     table: &Table,
     spans: &[StyledSpan],

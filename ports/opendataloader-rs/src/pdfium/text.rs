@@ -46,7 +46,11 @@ struct OpenSpan {
     last_origin: (Pt, Pt),
     last_bbox: BBox,
     pending_spaces: usize,
+    last_object: TextObjectId,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TextObjectId(usize);
 
 struct SpanCollector {
     spans: Vec<TextSpan>,
@@ -112,7 +116,14 @@ impl SpanCollector {
         let em = open.span.font_size.0.max(4.0);
         let dx = (sample.origin.0.0 - open.last_origin.0.0).abs();
         let dy = (sample.origin.1.0 - open.last_origin.1.0).abs();
-        if dx <= em * 0.18 && dy <= em * 0.18 {
+        // One PDF glyph may decode to multiple identical Unicode characters
+        // sharing even their exact boxes (`ff`). A second paint operation,
+        // rather than proximity alone, is evidence of an overprint.
+        if open.last_object != TextObjectId(style.object as usize)
+            && dx <= 0.05
+            && dy <= 0.05
+            && sample.bbox.is_close_to(open.last_bbox, 0.05)
+        {
             return true;
         }
         // CambriaMath / Word SMP surrogate export often emits a zero-width phantom duplicate right
@@ -154,6 +165,7 @@ impl SpanCollector {
         open.span.ends_with_pdf_hyphen = sample.is_hyphen;
         open.last_origin = sample.origin;
         open.last_bbox = sample.bbox;
+        open.last_object = TextObjectId(style.object as usize);
         open.pending_spaces = 0;
     }
 
@@ -230,6 +242,10 @@ pub(super) fn extract_text_page(
             &mut font_buf,
         );
         let font = normalized_font_tail(&style.font_name);
+        if let Some(symbol) = map_tex_extension_symbol(&font, sample.ch) {
+            sample.ch = symbol;
+            sample.has_unicode_map_error = false;
+        }
         if font.contains("tex_cm_roman")
             && (sample.ch == '\u{FFFD}' || matches!(raw_code, 0x0012..=0x0017))
         {
@@ -499,6 +515,35 @@ fn is_dingbat_font(normalized_font: &str) -> bool {
     normalized_font.contains("wingding")
         || normalized_font.contains("dingbat")
         || normalized_font.contains("webding")
+}
+
+fn map_tex_extension_symbol(font: &str, ch: char) -> Option<char> {
+    if !(font.starts_with("cmex") || font.starts_with("lmmathex") || font == "tex_cm_ex") {
+        return None;
+    }
+    // Standard TeX math-extension encoding. Some subset ToUnicode CMaps only
+    // describe delimiter pieces; PDFium falls back to ASCII for the operators.
+    match ch {
+        '\u{10}' | '\u{12}' => Some('('),
+        '\u{1}' | '\u{11}' | '\u{13}' => Some(')'),
+        '\u{0c}' => Some('|'),
+        'P' | 'X' => Some('∑'),
+        'Q' | 'Y' => Some('∏'),
+        'R' | 'Z' => Some('∫'),
+        'S' => Some('∪'),
+        '\\' => Some('∩'),
+        '`' => Some('∐'),
+        'n' => Some('{'),
+        'o' => Some('}'),
+        'p' | 'q' | 'r' | 's' => Some('√'),
+        '\u{f8ee}' => Some('⎡'),
+        '\u{f8ef}' => Some('⎢'),
+        '\u{f8f0}' => Some('⎣'),
+        '\u{f8f9}' => Some('⎤'),
+        '\u{f8fa}' => Some('⎥'),
+        '\u{f8fb}' => Some('⎦'),
+        _ => None,
+    }
 }
 
 fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
@@ -1816,6 +1861,7 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         last_origin: sample.origin,
         last_bbox: sample.bbox,
         pending_spaces: 0,
+        last_object: TextObjectId(style.object as usize),
     }
 }
 
@@ -2205,6 +2251,61 @@ mod tests {
     }
 
     #[test]
+    fn close_repeated_letters_are_not_duplicate_overprints() {
+        let style = CachedObjStyle {
+            object: std::ptr::null_mut(),
+            font_name: "CMR10".to_string(),
+            raw_font_size: FontSize::new(12.0),
+            font_size: FontSize::new(12.0),
+            font_flags: FontFlags::default(),
+            font_weight: None,
+            is_bold: false,
+            is_italic: false,
+            rotation: RotationDeg::normalized(0.0),
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::default(),
+        };
+        let mut collector = SpanCollector::new();
+        for x in [100.0, 101.5] {
+            collector.push_char(
+                CharSample {
+                    ch: 'f',
+                    bbox: BBox::new(x, 10.0, x + 3.0, 22.0),
+                    loose_bbox: BBox::new(x, 10.0, x + 3.0, 22.0),
+                    origin: (Pt(x), Pt(12.0)),
+                    is_generated: false,
+                    is_hyphen: false,
+                    has_unicode_map_error: false,
+                },
+                &style,
+            );
+        }
+        // An actual second painting of the last glyph is still removed.
+        let overprint_style = CachedObjStyle {
+            object: std::ptr::dangling_mut(),
+            ..style.clone()
+        };
+        collector.push_char(
+            CharSample {
+                ch: 'f',
+                bbox: BBox::new(101.5, 10.0, 104.5, 22.0),
+                loose_bbox: BBox::new(101.5, 10.0, 104.5, 22.0),
+                origin: (Pt(101.5), Pt(12.0)),
+                is_generated: false,
+                is_hyphen: false,
+                has_unicode_map_error: false,
+            },
+            &overprint_style,
+        );
+        let (spans, counts) = collector.finish();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "ff");
+        assert_eq!(counts.total_chars, 2);
+    }
+
+    #[test]
     fn deduplicates_zero_width_math_phantom_chars() {
         let mut collector = SpanCollector::new();
         let style = CachedObjStyle {
@@ -2249,6 +2350,20 @@ mod tests {
         let (spans, _) = collector.finish();
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "𝑏");
+    }
+
+    #[test]
+    fn tex_extension_fonts_recover_operators_without_rewriting_latin_text() {
+        for font in ["cmex10", "lmmathextension10-regular", "tex_cm_ex"] {
+            assert_eq!(map_tex_extension_symbol(font, 'X'), Some('∑'));
+            assert_eq!(map_tex_extension_symbol(font, 'Y'), Some('∏'));
+            assert_eq!(map_tex_extension_symbol(font, 'Z'), Some('∫'));
+            assert_eq!(map_tex_extension_symbol(font, '\u{10}'), Some('('));
+            assert_eq!(map_tex_extension_symbol(font, 'p'), Some('√'));
+        }
+        assert_eq!(map_tex_extension_symbol("arial", 'X'), None);
+        assert_eq!(map_tex_extension_symbol("cmr10", 'P'), None);
+        assert_eq!(map_tex_extension_symbol("cmex10", '\u{fffd}'), None);
     }
 
     #[test]

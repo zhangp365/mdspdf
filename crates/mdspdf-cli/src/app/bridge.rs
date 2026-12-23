@@ -7,6 +7,7 @@ const TABLE_DIV_PREFIX: &str = "mdspdf-tbl-";
 struct AstScan {
     tables: Vec<String>,
     has_br: bool,
+    has_scripts: bool,
 }
 
 pub(super) fn bridge_gfm_html_tables(
@@ -38,7 +39,7 @@ pub(super) fn bridge_gfm_html_tables(
     let mut ast: Value = serde_json::from_slice(&bytes).map_err(|e| process_error(e.into()))?;
     let mut scan = AstScan::default();
     scan_ast(&ast, &mut scan);
-    if scan.tables.is_empty() && !scan.has_br {
+    if scan.tables.is_empty() && !scan.has_br && !scan.has_scripts {
         return Ok(None);
     }
     let parsed_tables = if scan.tables.is_empty() {
@@ -56,7 +57,10 @@ pub(super) fn bridge_gfm_html_tables(
 
 fn might_need_bridge(markdown: &str) -> bool {
     let lower = markdown.to_ascii_lowercase();
-    lower.contains("<table") || lower.contains("<br")
+    lower.contains("<table")
+        || lower.contains("<br")
+        || lower.contains("<sup>")
+        || lower.contains("<sub>")
 }
 
 fn parse_html_tables(
@@ -162,6 +166,10 @@ fn scan_ast(value: &Value, scan: &mut AstScan) {
         scan.has_br = true;
         return;
     }
+    if raw_script_tag(value).is_some() {
+        scan.has_scripts = true;
+        return;
+    }
     match value {
         Value::Array(items) => {
             for item in items {
@@ -201,6 +209,7 @@ fn rewrite_ast(value: &mut Value, tables: &HashMap<usize, Vec<Value>>, next_tabl
                 updated.push(item);
             }
             *items = updated;
+            rewrite_script_pairs(items);
         }
         Value::Object(map) => {
             for val in map.values_mut() {
@@ -209,6 +218,90 @@ fn rewrite_ast(value: &mut Value, tables: &HashMap<usize, Vec<Value>>, next_tabl
         }
         _ => {}
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlScript {
+    Superscript,
+    Subscript,
+}
+
+impl HtmlScript {
+    fn pandoc_tag(self) -> &'static str {
+        match self {
+            Self::Superscript => "Superscript",
+            Self::Subscript => "Subscript",
+        }
+    }
+}
+
+fn raw_script_tag(value: &Value) -> Option<(HtmlScript, bool)> {
+    if value.get("t")?.as_str()? != "RawInline" {
+        return None;
+    }
+    let content = value.get("c")?.as_array()?;
+    if content.first()?.as_str()? != "html" {
+        return None;
+    }
+    match content
+        .get(1)?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "<sup>" => Some((HtmlScript::Superscript, true)),
+        "</sup>" => Some((HtmlScript::Superscript, false)),
+        "<sub>" => Some((HtmlScript::Subscript, true)),
+        "</sub>" => Some((HtmlScript::Subscript, false)),
+        _ => None,
+    }
+}
+
+struct ScriptFrame {
+    script: HtmlScript,
+    opening: Value,
+    children: Vec<Value>,
+}
+
+fn rewrite_script_pairs(items: &mut Vec<Value>) {
+    if !items.iter().any(|item| raw_script_tag(item).is_some()) {
+        return;
+    }
+    let mut result = Vec::with_capacity(items.len());
+    let mut stack: Vec<ScriptFrame> = Vec::new();
+    for mut item in items.drain(..) {
+        match raw_script_tag(&item) {
+            Some((script, true)) => {
+                stack.push(ScriptFrame {
+                    script,
+                    opening: item,
+                    children: Vec::new(),
+                });
+                continue;
+            }
+            Some((script, false)) if stack.last().is_some_and(|frame| frame.script == script) => {
+                let frame = stack.pop().unwrap();
+                item = json!({"t": script.pandoc_tag(), "c": frame.children});
+            }
+            _ => {}
+        }
+        if let Some(frame) = stack.last_mut() {
+            frame.children.push(item);
+        } else {
+            result.push(item);
+        }
+    }
+    // Incomplete user HTML must preserve all text, rather than swallowing the
+    // remainder of the paragraph as an unterminated script.
+    while let Some(frame) = stack.pop() {
+        let target = stack
+            .last_mut()
+            .map_or(&mut result, |parent| &mut parent.children);
+        target.push(frame.opening);
+        target.extend(frame.children);
+    }
+    *items = result;
 }
 
 fn rewrite_br_only(value: &mut Value) {
@@ -234,6 +327,41 @@ fn rewrite_br_only(value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridges_nested_scripts_and_preserves_formatting_and_literal_code() {
+        let mut ast = json!({"blocks":[{"t":"Para","c":[
+            {"t":"RawInline","c":["html","<sup>"]},
+            {"t":"Strong","c":[{"t":"Str","c":"n"}]},
+            {"t":"RawInline","c":["html","<sub>"]},
+            {"t":"Str","c":"i"},
+            {"t":"RawInline","c":["html","</sub>"]},
+            {"t":"RawInline","c":["html","</sup>"]},
+            {"t":"Code","c":[["",[],[]],"<sup>literal</sup>"]}
+        ]}]});
+        let literal = ast["blocks"][0]["c"][6].clone();
+        let mut scan = AstScan::default();
+        scan_ast(&ast, &mut scan);
+        assert!(scan.has_scripts);
+        rewrite_ast(&mut ast, &HashMap::new(), &mut 0);
+        let content = &ast["blocks"][0]["c"];
+        assert_eq!(content[0]["t"], "Superscript");
+        assert_eq!(content[0]["c"][0]["t"], "Strong");
+        assert_eq!(content[0]["c"][1]["t"], "Subscript");
+        assert_eq!(content[1], literal);
+    }
+
+    #[test]
+    fn incomplete_script_tags_do_not_drop_text() {
+        let original = json!([
+            {"t":"RawInline","c":["html","<sup>"]},
+            {"t":"Str","c":"keep"},
+            {"t":"RawInline","c":["html","</sub>"]}
+        ]);
+        let mut items = original.as_array().unwrap().clone();
+        rewrite_script_pairs(&mut items);
+        assert_eq!(Value::Array(items), original);
+    }
 
     #[test]
     fn rewrites_raw_html_tables_and_br_inlines_without_touching_code() {

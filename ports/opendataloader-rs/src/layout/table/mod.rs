@@ -479,6 +479,19 @@ fn detect_filtered_page_grids(
     detect_filtered_page_grids_with_rejected(filtered, used_lines).0
 }
 
+pub(crate) fn caption_protected_table_boxes(filtered: &FilteredPage) -> Vec<BBox> {
+    let used_lines = vec![false; filtered.lines.len()];
+    let grids = detect_filtered_page_grids(filtered, &used_lines);
+    let mut collection = TableBordersCollection::from_grids(grids);
+    collect_ruled_and_shaded_tables(filtered, &used_lines, &mut collection);
+    collection
+        .entries()
+        .iter()
+        .filter(|entry| chart_guard::has_tabular_cell_content(&entry.table, &filtered.spans))
+        .map(|entry| entry.table.bbox)
+        .collect()
+}
+
 fn detect_filtered_page_grids_with_rejected(
     filtered: &FilteredPage,
     used_lines: &[bool],

@@ -425,7 +425,7 @@ fn multi_row_single_column_callout_box_is_demoted_to_paragraphs() {
 }
 
 #[test]
-fn direct_single_column_table_renders_as_blocks_in_auto_mode() {
+fn single_column_tables_preserve_structure_unless_classified_as_text_frames() {
     use opendataloader_rs::{
         markdown::{TableRenderMode, render_table},
         model::{PageIndex, Paragraph, StyledSpan, Table, TableCell, TableCellKind, TextLine},
@@ -435,7 +435,7 @@ fn direct_single_column_table_renders_as_blocks_in_auto_mode() {
         let span = StyledSpan::from_raw(&make_raw_span(text, 72.0, y, 300.0, y + 10.0, 10.0, y));
         LayoutNode::Paragraph(Paragraph::from_line(TextLine::from_span(p0, span)))
     };
-    let table = Table::from_cells(
+    let mut table = Table::from_cells(
         p0,
         2,
         1,
@@ -455,6 +455,11 @@ fn direct_single_column_table_renders_as_blocks_in_auto_mode() {
     )
     .unwrap();
     assert!(!table.is_simple_table());
+    let rendered = render_table(&table, TableRenderMode::Auto);
+    assert!(rendered.contains("<table>"), "{rendered}");
+    assert!(rendered.contains("CALLOUT TITLE"), "{rendered}");
+    assert!(rendered.contains("Callout body text."), "{rendered}");
+    table.is_text_block = true;
     let rendered = render_table(&table, TableRenderMode::Auto);
     assert_eq!(rendered, "CALLOUT TITLE\n\nCallout body text.");
 }

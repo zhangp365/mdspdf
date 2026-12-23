@@ -1789,6 +1789,25 @@ fn consume_figures_and_build_nodes(
     let mut roles = vec![FigureTextRole::Outside; filtered.spans.len()];
     let mut caption_lines: Vec<Vec<StyledSpan>> = Vec::new();
     let mut caption_owners = vec![None; filtered.spans.len()];
+    for bbox in caption_region::figure_caption_boxes(filtered.page_box, &filtered.spans) {
+        let nearby = figure_boxes.iter().any(|figure| {
+            let gap = (bbox.bottom.0 - figure.top.0).max(figure.bottom.0 - bbox.top.0);
+            bbox.right.0 > figure.left.0
+                && bbox.left.0 < figure.right.0
+                && gap <= bbox.height().0.max(10.0) * 3.0
+        });
+        if !nearby {
+            continue;
+        }
+        let owner = CaptionLineId(caption_lines.len());
+        caption_lines.push(Vec::new());
+        for (index, span) in filtered.spans.iter().enumerate() {
+            if bbox.contains_center_of(span.bbox) && caption_owners[index].is_none() {
+                caption_owners[index] = Some(owner);
+                roles[index] = FigureTextRole::Caption;
+            }
+        }
+    }
     for line in group_spans_into_column_lines(filtered.page_box, &filtered.spans) {
         let role = if caption::is_figure_caption_text(line.text.trim())
             || is_source_or_note_line(line.text.trim())
@@ -1803,6 +1822,9 @@ fn consume_figures_and_build_nodes(
         };
         let mut caption_id = None;
         for (idx, span) in filtered.spans.iter().enumerate() {
+            if caption_owners[idx].is_some() {
+                continue;
+            }
             let id = SpanId(idx);
             if line.bbox.contains_center_of(span.bbox)
                 && figure_boxes
@@ -1856,7 +1878,12 @@ fn consume_figures_and_build_nodes(
         .collect();
     // Caption font/numbering must not influence body heading and list inference.
     for mut spans in caption_lines {
-        spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        spans.sort_by(|a, b| {
+            b.baseline
+                .0
+                .total_cmp(&a.baseline.0)
+                .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+        });
         let lines = line::process_text_lines(filtered.page, spans, &[], &[], config);
         if let Some(paragraph) = Paragraph::from_lines(lines) {
             nodes.push(LayoutNode::Caption(Caption::from_paragraph(
@@ -2723,6 +2750,67 @@ mod tests {
             extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
         assert!(figures.is_empty());
         assert_eq!(filtered.spans.len(), 4);
+    }
+
+    #[test]
+    fn wrapped_caption_stays_in_order_beside_a_same_baseline_quote() {
+        let mut filtered = make_three_panel_line_chart_page();
+        filtered.spans = vec![
+            make_span(
+                70.0,
+                700.0,
+                290.0,
+                710.0,
+                10.0,
+                "Figure 7: Respondents' reaction to",
+            ),
+            make_span(
+                350.0,
+                699.7,
+                550.0,
+                709.7,
+                10.0,
+                "An independent quotation in the right column.",
+            ),
+            make_span(
+                70.0,
+                685.0,
+                290.0,
+                695.0,
+                10.0,
+                "the statement about the ongoing experiment.",
+            ),
+            make_span(70.0, 670.0, 250.0, 680.0, 10.0, "The final caption line."),
+        ];
+        filtered.page_box = BBox::new(0.0, 0.0, 612.0, 792.0);
+        let nodes = consume_figures_and_build_nodes(
+            &mut filtered,
+            &mut [],
+            &mut Vec::new(),
+            vec![AcceptedFigureRegion {
+                bbox: BBox::new(60.0, 400.0, 300.0, 675.0),
+                alt_text: None,
+                caption_anchored: false,
+            }],
+            &LayoutConfig::default(),
+        );
+        let caption = nodes
+            .iter()
+            .find_map(|node| match node {
+                LayoutNode::Caption(caption) => Some(caption.paragraph.text()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            caption,
+            "Figure 7: Respondents' reaction to the statement about the ongoing experiment. The final caption line."
+        );
+        assert_eq!(filtered.spans.len(), 1);
+        assert!(
+            filtered.spans[0]
+                .text
+                .starts_with("An independent quotation")
+        );
     }
 
     #[test]

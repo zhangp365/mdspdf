@@ -412,12 +412,33 @@ fn finalize_single_table(
             );
         }
     }
-    if table.is_one_cell_table() && table.cell_at(0, 0).is_some_and(|c| !c.contents.is_empty()) {
+    if (table.is_one_cell_table() && table.cell_at(0, 0).is_some_and(|c| !c.contents.is_empty()))
+        || is_single_column_prose_frame(&table)
+    {
         table.is_text_block = true;
     } else {
         detect_header_rows(&mut table, double_rule_ys, ctx.rects);
     }
     table
+}
+
+fn is_single_column_prose_frame(table: &Table) -> bool {
+    if table.col_count() != 1 || table.row_count() != 2 || table.is_borderless {
+        return false;
+    }
+    let Some(body) = table.cell_at(1, 0) else {
+        return false;
+    };
+    let text = body.text();
+    let text = text.trim();
+    (text.split_whitespace().count() >= 6
+        || text
+            .chars()
+            .filter(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+            .count()
+            >= 18)
+        && (count_sentence_punctuation(text) > 0
+            || text.ends_with(['.', '?', '!', '。', '？', '！']))
 }
 
 fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<LayoutNode>) {

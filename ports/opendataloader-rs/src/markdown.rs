@@ -9,8 +9,8 @@ use crate::{
     },
     model::{
         Caption, HeaderFooter, Heading, LayoutDocument, LayoutNode, LayoutPage, ListBlock,
-        ListItem, NodeId, NumberingStyle, PageIndex, Paragraph, Table, TableCell, TextLine,
-        is_pdf_whitespace,
+        ListItem, NodeId, NumberingStyle, PageIndex, Paragraph, Table, TableCell, TextFormat,
+        TextLine, is_pdf_whitespace,
     },
 };
 use metadata::{Captions, preceding_table_title};
@@ -262,7 +262,7 @@ fn render_blocks<'a>(nodes: &[LayoutNode], config: &'a MarkdownConfig) -> Markdo
 }
 
 pub fn render_table(table: &Table, mode: TableRenderMode) -> String {
-    if mode == TableRenderMode::Auto && table.col_count == 1 {
+    if mode == TableRenderMode::Auto && table.is_text_block() {
         return render_single_column_table_blocks(table, &MarkdownConfig::default(), None);
     }
     let use_html = match mode {
@@ -928,7 +928,7 @@ impl<'a> MarkdownRenderer<'a> {
             .filter(|&(id, _)| table.id == Some(id))
             .map_or(0, |(_, rows)| rows);
         let (rendered, rows) =
-            if self.config.table_mode == TableRenderMode::Auto && table.col_count == 1 {
+            if self.config.table_mode == TableRenderMode::Auto && table.is_text_block() {
                 let mut rows = Vec::new();
                 let track_rows = self.index.is_some() && table.page_segments.len() > 1;
                 let rendered = render_single_column_table_blocks(
@@ -1317,6 +1317,7 @@ struct InlinePiece {
     bold: bool,
     italic: bool,
     strike: bool,
+    script: TextFormat,
     uri: Option<String>,
     is_newline: bool,
 }
@@ -1328,6 +1329,7 @@ impl InlinePiece {
             && self.bold == other.bold
             && self.italic == other.italic
             && self.strike == other.strike
+            && self.script == other.script
             && self.uri == other.uri
     }
 
@@ -1402,6 +1404,7 @@ fn extract_line_pieces(
             bold: opts.allow_emphasis && opts.allow_bold && span.is_bold,
             italic: opts.allow_emphasis && span.is_italic,
             strike: span.is_strikethrough,
+            script: span.format,
             uri: opts.allow_links.then(|| span.uri.clone()).flatten(),
             is_newline: false,
         });
@@ -1463,6 +1466,7 @@ fn join_line_boundary(
             bold: false,
             italic: false,
             strike: false,
+            script: TextFormat::Normal,
             uri: None,
             is_newline: true,
         });
@@ -1509,6 +1513,7 @@ fn join_line_boundary(
         bold: false,
         italic: false,
         strike: false,
+        script: TextFormat::Normal,
         uri: shared_uri,
         is_newline: false,
     });
@@ -1535,6 +1540,9 @@ fn bridge_whitespace_styles(pieces: &mut [InlinePiece]) {
             pieces[i].bold |= pieces[l].bold && pieces[r].bold;
             pieces[i].italic |= pieces[l].italic && pieces[r].italic;
             pieces[i].strike |= pieces[l].strike && pieces[r].strike;
+            if pieces[l].script == pieces[r].script {
+                pieces[i].script = pieces[l].script;
+            }
         }
     }
 }
@@ -1636,6 +1644,15 @@ fn append_formatted_piece(
     let emit_bold = piece.bold && allow_star;
     let emit_italic = piece.italic && allow_star;
 
+    let script_tag = match piece.script {
+        TextFormat::Normal => None,
+        TextFormat::Superscript => Some(("<sup>", "</sup>")),
+        TextFormat::Subscript => Some(("<sub>", "</sub>")),
+    };
+    if let Some((open, _)) = script_tag {
+        out.push_str(open);
+    }
+
     if piece.strike {
         out.push_str("~~");
     }
@@ -1656,6 +1673,9 @@ fn append_formatted_piece(
     }
     if piece.strike {
         out.push_str("~~");
+    }
+    if let Some((_, close)) = script_tag {
+        out.push_str(close);
     }
     out.push_str(trailing);
     open_link_before_core
@@ -1841,13 +1861,33 @@ fn format_html_cell(cell: &TableCell) -> String {
 
 fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>) {
     match node {
+        LayoutNode::Paragraph(paragraph) => {
+            push_html_lines(&paragraph.lines, &paragraph.hyphenation, parts);
+        }
+        LayoutNode::Heading(heading) => {
+            push_html_lines(
+                &heading.paragraph.lines,
+                &heading.paragraph.hyphenation,
+                parts,
+            );
+        }
+        LayoutNode::Caption(caption) => {
+            push_html_lines(
+                &caption.paragraph.lines,
+                &caption.paragraph.hyphenation,
+                parts,
+            );
+        }
+        LayoutNode::TextLine(line) => {
+            push_html_lines(
+                std::slice::from_ref(line),
+                &crate::model::HyphenationMode::default(),
+                parts,
+            );
+        }
         LayoutNode::List(list) => {
             for item in &list.items {
-                let text = item.text();
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    parts.push(escape_html_text(trimmed).replace('\n', "<br>"));
-                }
+                push_html_lines(&item.lines, &item.hyphenation, parts);
                 for child in &item.contents {
                     collect_html_cell_node(child, parts);
                 }
@@ -1866,12 +1906,48 @@ fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>) {
             }
         }
         LayoutNode::Image(_) | LayoutNode::LineArt(_) => {}
-        other => {
-            let text = other.text();
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                parts.push(escape_html_text(trimmed).replace('\n', "<br>"));
-            }
+    }
+}
+
+fn push_html_lines(lines: &[TextLine], policy: &dyn HyphenationPolicy, parts: &mut Vec<String>) {
+    if !lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .any(|span| span.format != TextFormat::Normal)
+    {
+        let text = crate::layout::text_utils::join_lines_text_with_policy(lines, policy);
+        let text = text.trim();
+        if !text.is_empty() {
+            parts.push(escape_html_text(text).replace('\n', "<br>"));
         }
+        return;
+    }
+    let pieces = coalesce_pieces(collect_joined_pieces(
+        lines,
+        policy,
+        InlineRenderOpts {
+            allow_links: false,
+            allow_emphasis: false,
+            allow_bold: false,
+            in_gfm_table: false,
+            keep_line_breaks: false,
+            skip_leading_chars: 0,
+            preserve_leading_spaces: false,
+        },
+    ));
+    let mut html = String::new();
+    for piece in pieces {
+        let text = escape_html_text(&piece.text);
+        let (open, close) = match piece.script {
+            TextFormat::Normal => ("", ""),
+            TextFormat::Superscript => ("<sup>", "</sup>"),
+            TextFormat::Subscript => ("<sub>", "</sub>"),
+        };
+        html.push_str(open);
+        html.push_str(&text);
+        html.push_str(close);
+    }
+    if !html.trim().is_empty() {
+        parts.push(html.trim().to_owned());
     }
 }
