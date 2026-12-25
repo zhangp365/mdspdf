@@ -3,12 +3,14 @@ use super::*;
 pub(super) fn run_pdf_pipeline(
     args: &Args,
     route: &Route,
-    inputs: &[PathBuf],
+    resolved: &ResolvedInputs,
     staged: &StagedOutput,
     task_dir: &Path,
     pandoc: Option<&dyn DocumentConverter>,
     deadline: Budget,
 ) -> Result<Value, Failure> {
+    let inputs = &resolved.paths;
+    let originals = &resolved.originals;
     let output = staged.work_path();
     let worker_inputs = if route.operation.is_pdf_rewrite() {
         snapshot_inputs(inputs, task_dir)?
@@ -25,7 +27,7 @@ pub(super) fn run_pdf_pipeline(
         &Request::Task(Task {
             spec: task_spec(args, route, staged.assets_dir_name.as_deref())?,
             inputs: worker_inputs,
-            originals: inputs.to_vec(),
+            originals: originals.to_vec(),
             output: Some(worker_output.to_owned()),
             password_file: args.password_file.clone(),
             ignore_signatures: args.ignore_signatures,

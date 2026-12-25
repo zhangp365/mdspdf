@@ -255,14 +255,19 @@ fn is_underline_rule(rule: HorizontalRule, span: &StyledSpan) -> bool {
     overlap > UNDERLINED_TEXT_EPSILONS[0] * span.bbox.width().0
 }
 
-fn is_math_font_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("math")
-        || lower.contains("cmmi")
-        || lower.contains("cmsy")
-        || lower.contains("cmex")
-        || lower.contains("stix")
-        || lower.contains("mtex")
+const MATH_FONT_TOKENS: [&[u8]; 6] = [b"math", b"cmmi", b"cmsy", b"cmex", b"stix", b"mtex"];
+
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+pub(crate) fn is_math_font_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    MATH_FONT_TOKENS
+        .iter()
+        .any(|token| contains_ascii_ignore_case(bytes, token))
 }
 
 fn is_math_fraction_bar(rule: HorizontalRule, spans: &[StyledSpan], indices: &[usize]) -> bool {

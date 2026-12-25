@@ -1,6 +1,6 @@
 use crate::model::{
     BBox, DocumentReadabilityKind, FilledRect, ImageBox, PageStats, PageTextStatus, RawDocument,
-    ValidCharCount, VisualPageKind,
+    RawPage, ValidCharCount, VisualPageKind,
 };
 
 const MAX_EXACT_RECTS: usize = 256;
@@ -526,12 +526,26 @@ pub fn classify_stats_readability(stats: &[PageStats]) -> DocumentReadabilityKin
 /// 文档级上下文重判：依据 BornDigital 定性回写每页 needs_ocr / is_visual_only。
 /// 硬不可读页（编码损坏、高置信转曲正文）在任何文档中均保持 needs_ocr。
 pub fn reconcile_document_readability(doc: &mut RawDocument) -> DocumentReadabilityKind {
-    let mut counts = DocumentReadabilityCounts::default();
-    for page in &doc.pages {
+    reconcile_pages_with_baseline(&mut doc.pages, 0, 0, 0)
+}
+
+pub fn reconcile_pages_with_baseline(
+    pages: &mut [RawPage],
+    extra_non_blank: usize,
+    extra_native: usize,
+    extra_native_valid_chars: usize,
+) -> DocumentReadabilityKind {
+    let mut counts = DocumentReadabilityCounts {
+        non_blank: extra_non_blank,
+        native: extra_native,
+        ocr_layered: 0,
+        native_valid_chars: extra_native_valid_chars,
+    };
+    for page in pages.iter() {
         counts.observe(&page.stats);
     }
     let kind = counts.classify();
-    for page in &mut doc.pages {
+    for page in pages.iter_mut() {
         apply_page_readability(&mut page.stats, kind);
     }
     kind

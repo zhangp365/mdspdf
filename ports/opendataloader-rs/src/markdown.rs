@@ -8,9 +8,9 @@ use crate::{
         },
     },
     model::{
-        Caption, HeaderFooter, Heading, LayoutDocument, LayoutNode, LayoutPage, ListBlock,
-        ListItem, NodeId, NumberingStyle, PageIndex, Paragraph, Table, TableCell, TextFormat,
-        TextLine, is_pdf_whitespace,
+        Caption, HeaderFooter, Heading, HiddenTextAudit, LayoutDocument, LayoutNode, LayoutPage,
+        ListBlock, ListItem, NodeId, NumberingStyle, PageIndex, Paragraph, Table, TableCell,
+        TextFormat, TextLine, is_pdf_whitespace,
     },
 };
 use metadata::{Captions, preceding_table_title};
@@ -68,6 +68,8 @@ pub struct PageOutput {
     pub has_filtered_empty_output: bool,
     pub is_visual_only: bool,
     pub has_inline_image: bool,
+    pub has_dense_math: bool,
+    pub hidden_text: HiddenTextAudit,
     pub index: Option<PageMarkdownIndex>,
     pub images: Vec<ImageItem>,
 }
@@ -151,6 +153,8 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             has_filtered_empty_output,
             is_visual_only: page.stats.is_visual_only,
             has_inline_image,
+            has_dense_math: page.has_dense_math,
+            hidden_text: page.hidden_text,
             index,
             images: Vec::new(),
         });

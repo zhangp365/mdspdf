@@ -7,6 +7,22 @@ export PYTHONIOENCODING=utf-8
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
+case "$(uname -m)" in
+    x86_64|amd64)
+        TRIPLE="x86_64-unknown-linux-gnu"
+        PANDOC_KEY="linux_test_archive"
+        CARGO_TARGET_SUBDIR="linux"
+        ;;
+    aarch64|arm64)
+        TRIPLE="aarch64-unknown-linux-gnu"
+        PANDOC_KEY="linux_arm64_test_archive"
+        CARGO_TARGET_SUBDIR="linux-arm64"
+        ;;
+    *)
+        echo "Unsupported Linux architecture: $(uname -m)" >&2
+        exit 1
+        ;;
+esac
 apt-get update
 apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 python3-pip python-is-python3
 git config --global --add safe.directory /work
@@ -16,16 +32,16 @@ if ! command -v cargo >/dev/null; then
     curl -fsSL https://sh.rustup.rs -o /tmp/mdspdf-rustup.sh
     sh /tmp/mdspdf-rustup.sh -y --profile minimal --default-toolchain 1.96.1
 fi
-python3 - <<'PY'
-import hashlib, json, pathlib, urllib.request
-dep = json.loads(pathlib.Path('engines.lock').read_text())['pandoc']['linux_test_archive']
+PANDOC_KEY="$PANDOC_KEY" python3 - <<'PY'
+import hashlib, json, os, pathlib, urllib.request
+dep = json.loads(pathlib.Path('engines.lock').read_text())['pandoc'][os.environ['PANDOC_KEY']]
 archive = pathlib.Path('/tmp/mdspdf-pandoc.tar.gz')
 urllib.request.urlretrieve(dep['url'], archive)
 assert hashlib.sha256(archive.read_bytes()).hexdigest() == dep['sha256']
 PY
 tar -xzf /tmp/mdspdf-pandoc.tar.gz -C /opt
 export PATH="/opt/pandoc-3.10/bin:$PATH"
-export CARGO_TARGET_DIR=/work/target/linux
+export CARGO_TARGET_DIR="/work/target/${CARGO_TARGET_SUBDIR}"
 mkdir -p target/m3
 python3 xtask/native.py --with-qpdf-cli
 python3 xtask/sync_licenses.py --check --require-native
@@ -36,15 +52,15 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked --workspace --all-targets --features mdspdf-cli/test-hooks -- -D warnings
 cargo test --locked --workspace --features mdspdf-cli/test-hooks
 cargo build --locked --release -p mdspdf-cli
-python3 xtask/check_binary.py target/linux/release/mdspdf --require-pdfium --report target/m3/x86_64-unknown-linux-gnu-binary.json
-python3 xtask/acceptance.py --binary target/linux/release/mdspdf
-python3 xtask/m1_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf
-python3 xtask/m2_acceptance.py --binary target/linux/release/mdspdf --qpdf-reference target/native-build/x86_64-unknown-linux-gnu/qpdf/qpdf/qpdf --report target/m3/x86_64-unknown-linux-gnu-m2-acceptance.json
+python3 xtask/check_binary.py "${CARGO_TARGET_DIR}/release/mdspdf" --require-pdfium --report "target/m3/${TRIPLE}-binary.json"
+python3 xtask/acceptance.py --binary "${CARGO_TARGET_DIR}/release/mdspdf"
+python3 xtask/m1_acceptance.py --binary "${CARGO_TARGET_DIR}/release/mdspdf" --qpdf-reference "target/native-build/${TRIPLE}/qpdf/qpdf/qpdf"
+python3 xtask/m2_acceptance.py --binary "${CARGO_TARGET_DIR}/release/mdspdf" --qpdf-reference "target/native-build/${TRIPLE}/qpdf/qpdf/qpdf" --report "target/m3/${TRIPLE}-m2-acceptance.json"
 STRESS_EXTRA=()
 if [ -d /mnt/mdspdf-full ]; then
     STRESS_EXTRA=(--disk-full-dir /mnt/mdspdf-full)
 fi
-python3 xtask/m3_stress.py --binary target/linux/release/mdspdf "${STRESS_EXTRA[@]}" --report target/m3/x86_64-unknown-linux-gnu-stress.json
-python3 xtask/release.py --binary target/linux/release/mdspdf --check --output-dir target/dist
-cp target/native/x86_64-unknown-linux-gnu/pdfium/args.gn target/m3/x86_64-unknown-linux-gnu.args.gn
+python3 xtask/m3_stress.py --binary "${CARGO_TARGET_DIR}/release/mdspdf" "${STRESS_EXTRA[@]}" --report "target/m3/${TRIPLE}-stress.json"
+python3 xtask/release.py --binary "${CARGO_TARGET_DIR}/release/mdspdf" --check --output-dir target/dist
+cp "target/native/${TRIPLE}/pdfium/args.gn" "target/m3/${TRIPLE}.args.gn"
 chmod -R a+rX target/native target/native-build target/downloads target/m3 target/dist

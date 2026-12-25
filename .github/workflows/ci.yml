@@ -1,5 +1,5 @@
 name: CI
-# 合并前验证三平台与发行包。推送 main 后，仅在 workspace 版本变化时自动发布。
+# 合并前验证四平台与发行包。推送 main 后，仅在 workspace 版本变化时自动发布。
 on:
   pull_request:
     branches: [main]
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Create or update GitHub Release after all 3 platforms pass'
+        description: 'Create or update GitHub Release after all 4 platforms pass'
         type: boolean
         required: false
         default: false
@@ -142,6 +142,35 @@ jobs:
             target/m3/x86_64-unknown-linux-gnu.args.gn
             target/dist/build-info-x86_64-unknown-linux-gnu.json
             target/dist/mdspdf-*-x86_64-unknown-linux-gnu.tar.gz
+  linux_arm64:
+    needs: version
+    if: github.event_name != 'push' || needs.version.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync lockfile with Cargo.toml version
+        run: python3 xtask/release_version.py
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/native/aarch64-unknown-linux-gnu
+            target/native-build/aarch64-unknown-linux-gnu/qpdf/qpdf
+            target/downloads
+          key: native-linux-arm64-${{ hashFiles('engines.lock', 'xtask/native.py', 'xtask/pdfium_native.py') }}
+      - name: Build and test on glibc 2.35 (arm64)
+        run: >-
+          docker run --rm --tmpfs /mnt/mdspdf-full:rw,size=256k -v "$PWD:/work" -w /work
+          ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+          bash xtask/ci-linux.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.REPORT_ARTIFACT_PREFIX }}-linux-arm64
+          path: |
+            target/m3/aarch64-unknown-linux-gnu-*.json
+            target/m3/aarch64-unknown-linux-gnu.args.gn
+            target/dist/build-info-aarch64-unknown-linux-gnu.json
+            target/dist/mdspdf-*-aarch64-unknown-linux-gnu.tar.gz
   macos:
     needs: version
     if: github.event_name != 'push' || needs.version.outputs.should_release == 'true'
@@ -174,14 +203,14 @@ jobs:
             target/dist/mdspdf-*-aarch64-apple-darwin.tar.gz
   bundle:
     name: Verify release bundle
-    needs: [version, windows, linux, macos]
+    needs: [version, windows, linux, linux_arm64, macos]
     if: ${{ always() && (github.event_name != 'push' || needs.version.outputs.should_release == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful platform checks
-        if: needs.windows.result != 'success' || needs.linux.result != 'success' || needs.macos.result != 'success'
+        if: needs.windows.result != 'success' || needs.linux.result != 'success' || needs.linux_arm64.result != 'success' || needs.macos.result != 'success'
         run: |
-          echo 'Windows, Linux, and macOS must pass before verifying the release bundle.' >&2
+          echo 'Windows, Linux x64, Linux arm64, and macOS must pass before verifying the release bundle.' >&2
           exit 1
       - uses: actions/checkout@v4
         with:
@@ -201,6 +230,7 @@ jobs:
           find target/release-stage -type f -name '*.args.gn' -exec cp {} target/release-args-gn/ \;
           python3 xtask/source_bundle.py --pdfium-source --args-gn-dir target/release-args-gn --output-dir target/release-dist
           python3 xtask/release.py --checksums-only --verify-release-bundle --write-notes target/release-notes.md --output-dir target/release-dist
+          python3 xtask/npm_pack.py --dist-dir target/release-dist --output-dir target/npm-dist --check
       - uses: actions/upload-artifact@v4
         with:
           name: release-bundle
@@ -208,6 +238,7 @@ jobs:
           path: |
             target/release-dist/*
             target/release-notes.md
+            target/npm-dist/**
   release:
     needs: [version, bundle]
     if: >-

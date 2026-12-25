@@ -1,11 +1,11 @@
 use super::{PdfiumEngine, encoding::write_png, to_page_indices};
 use mdspdf_core::{
-    ErrorCode, Failure, ImageFormat, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, PageNumber, RenderDpi,
-    RenderedPage,
+    CropBox, ErrorCode, Failure, ImageFormat, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, PageNumber,
+    RenderDpi, RenderedPage,
 };
 use opendataloader_rs::{
-    model::ExtractError,
-    pdfium::{RasterPage, RasterSource, render_pages},
+    model::{ExtractError, RenderCrop},
+    pdfium::{RasterPage, RasterSource, render_pages_with_crop},
 };
 use std::{
     fs::{self, File},
@@ -18,6 +18,13 @@ pub enum RenderDestination<'a> {
     Directory(&'a Path),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub dpi: RenderDpi,
+    pub format: ImageFormat,
+    pub crop: Option<CropBox>,
+}
+
 impl PdfiumEngine {
     pub fn render(
         &self,
@@ -25,9 +32,9 @@ impl PdfiumEngine {
         decrypted: Option<&[u8]>,
         pages: &[PageNumber],
         destination: RenderDestination<'_>,
-        dpi: RenderDpi,
-        format: ImageFormat,
+        options: RenderOptions,
     ) -> Result<Vec<RenderedPage>, Failure> {
+        let RenderOptions { dpi, format, crop } = options;
         if matches!(destination, RenderDestination::File(_)) && pages.len() != 1 {
             return Err(Failure::from_code(
                 ErrorCode::InvalidArguments,
@@ -43,34 +50,41 @@ impl PdfiumEngine {
         let mut rendered = Vec::with_capacity(pages.len());
         let mut total_bytes = 0u64;
         let source = decrypted.map_or(RasterSource::File(input), RasterSource::Memory);
-        render_pages(source, &to_page_indices(pages), dpi.into(), |raster| {
-            let page = raster.page.one_based();
-            let (path, file) = match destination {
-                RenderDestination::Directory(dir) => {
-                    let name = format!("page-{page:04}.{}", format.extension());
-                    (dir.join(&name), Some(name))
+        let render_crop = crop.map(to_render_crop);
+        render_pages_with_crop(
+            source,
+            &to_page_indices(pages),
+            dpi.into(),
+            render_crop,
+            |raster| {
+                let page = raster.page.one_based();
+                let (path, file) = match destination {
+                    RenderDestination::Directory(dir) => {
+                        let name = format!("page-{page:04}.{}", format.extension());
+                        (dir.join(&name), Some(name))
+                    }
+                    RenderDestination::File(path) => (path.to_owned(), None),
+                };
+                write_image(&path, &raster, format).map_err(output_error)?;
+                let bytes = fs::metadata(path).map_err(output_error)?.len();
+                total_bytes = total_bytes.saturating_add(bytes);
+                if total_bytes > MAX_OUTPUT_BYTES {
+                    return Err(Failure::from_code(
+                        ErrorCode::ResourceLimit,
+                        "rendered images exceed output byte quota",
+                    )
+                    .into());
                 }
-                RenderDestination::File(path) => (path.to_owned(), None),
-            };
-            write_image(&path, &raster, format).map_err(output_error)?;
-            let bytes = fs::metadata(path).map_err(output_error)?.len();
-            total_bytes = total_bytes.saturating_add(bytes);
-            if total_bytes > MAX_OUTPUT_BYTES {
-                return Err(Failure::from_code(
-                    ErrorCode::ResourceLimit,
-                    "rendered images exceed output byte quota",
-                )
-                .into());
-            }
-            rendered.push(RenderedPage {
-                page: PageNumber::try_from(page).expect("1-based page number"),
-                file,
-                width: raster.width,
-                height: raster.height,
-                bytes,
-            });
-            Ok::<_, anyhow::Error>(())
-        })
+                rendered.push(RenderedPage {
+                    page: PageNumber::try_from(page).expect("1-based page number"),
+                    file,
+                    width: raster.width,
+                    height: raster.height,
+                    bytes,
+                });
+                Ok::<_, anyhow::Error>(())
+            },
+        )
         .map_err(|error| {
             error.downcast::<Failure>().unwrap_or_else(|error| {
                 let code = match error.downcast_ref::<ExtractError>() {
@@ -82,6 +96,33 @@ impl PdfiumEngine {
             })
         })?;
         Ok(rendered)
+    }
+}
+
+fn to_render_crop(crop: CropBox) -> RenderCrop {
+    match crop {
+        CropBox::Normalized {
+            x,
+            y,
+            width,
+            height,
+        } => RenderCrop::Normalized {
+            x,
+            y,
+            width,
+            height,
+        },
+        CropBox::Points {
+            x,
+            y,
+            width,
+            height,
+        } => RenderCrop::Points {
+            x,
+            y,
+            width,
+            height,
+        },
     }
 }
 

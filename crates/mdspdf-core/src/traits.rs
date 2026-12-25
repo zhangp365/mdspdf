@@ -1,6 +1,6 @@
 use crate::{
-    Budget, DecryptedPdf, ImageItem, MarkdownIndexEntries, PageNumber, Password, PdfInspection,
-    PdfSource, Rotation,
+    Budget, DecryptedPdf, DocumentProbeReport, HiddenTextSummary, ImageItem, MarkdownIndexEntries,
+    PageNumber, Password, PdfInspection, PdfSource, Rotation, SearchFileOutcome, SearchQuery,
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -23,10 +23,18 @@ pub struct ExtractedPage {
     pub is_visual_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_inline_image: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_dense_math: bool,
+    #[serde(default, skip_serializing_if = "is_empty_hidden_audit")]
+    pub hidden_text: HiddenTextSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<MarkdownIndexEntries>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageItem>,
+}
+
+fn is_empty_hidden_audit(audit: &HiddenTextSummary) -> bool {
+    audit.total_chars() == 0
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -212,6 +220,32 @@ pub trait TextExtractor {
     ) -> Result<ExtractedDocument>;
     fn baseline_memory(&self, input: &[u8]) -> Result<BaselineReport>;
     fn baseline(&self, input: &Path) -> Result<BaselineReport>;
+    fn probe(
+        &self,
+        input: &Path,
+        pages: Option<&[PageNumber]>,
+        deep: bool,
+    ) -> Result<DocumentProbeReport>;
+    fn probe_memory(
+        &self,
+        input: &[u8],
+        pages: Option<&[PageNumber]>,
+        deep: bool,
+    ) -> Result<DocumentProbeReport>;
+    fn search(
+        &self,
+        input: &Path,
+        display_file: &str,
+        pages: Option<&[PageNumber]>,
+        query: &SearchQuery,
+    ) -> Result<SearchFileOutcome>;
+    fn search_memory(
+        &self,
+        input: &[u8],
+        display_file: &str,
+        pages: Option<&[PageNumber]>,
+        query: &SearchQuery,
+    ) -> Result<SearchFileOutcome>;
 }
 
 pub trait DocumentConverter {

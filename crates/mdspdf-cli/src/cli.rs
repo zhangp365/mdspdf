@@ -3,7 +3,8 @@ use clap::{
     error::{ContextKind, ContextValue},
 };
 use mdspdf_core::{
-    ErrorCode, Failure, Format, ImageFormat, Operation, RenderDpi, console, versions,
+    ContextLines, CropBox, ErrorCode, Failure, Format, ImageFormat, MaxChars, MaxMatches,
+    Operation, RenderDpi, SearchMatcher, SearchQuery, console, versions,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -24,30 +25,33 @@ Examples:
   mdspdf encrypt report.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf
   mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
   mdspdf extract-images report.pdf -o images/
-  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300
+  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300 [--crop 0,0.5,1,0.5]
+  mdspdf search "revenue" report.pdf [-C 2] [--ignore-case] [--json]
   mdspdf extract report.pdf --pages 16,19-20 -t webp -o pages/
   mdspdf extract report.pdf -t images -o images/
   mdspdf baseline report.pdf -o baseline.json
   mdspdf report.pdf baseline.json
   mdspdf extract report.pdf --pages 2-4 -o out.txt
 
-Commands: info, validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (alias: rasterize), baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
+Commands: info, search (aliases: grep, find), validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (alias: rasterize), baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
 Help: mdspdf help [COMMAND] or mdspdf COMMAND --help
 Advanced entrypoints: qpdf --help, pandoc --help; Version: --version
 
-Input: positional argument or -i/--input FILE; Output: -o/--output/--out FILE (split, extract-images, and render also accept --output-dir DIR)
+Input: positional argument, -i/--input FILE, or `-` for stdin PDF; Output: -o/--output/--out FILE (split, extract-images, and render also accept --output-dir DIR)
 Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
 Trailing positional output for merge is only recognized when the path does not yet exist.
 Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
-PDF: -p/--pages/--page N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
+PDF: -p/--pages/--page N-M,odd,even,last,all; Info: --outline, --deep; Search: --ignore-case, -F/--fixed-strings, -C/--context N, -m/--max-matches N
+Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
 Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
 Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
-Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images, --keep-watermarks
+Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --visual-hints
 When converting a PDF file to Markdown, HTML, or DOCX, pages needing OCR are embedded in page order as full-page images when readable text exists in the selection; --no-images skips image extraction and creates no image asset directory.
 --allow-partial: skip undeliverable OCR pages during PDF conversion or extract-text (requires -o FILE).
 --page-markers: insert page labels in extracted text or Markdown converted from PDF. For Markdown, this also labels image links.
+--visual-hints: insert standard HTML comments on pages needing visual inspection (scanned, dense math, outlined text, encoding issues) with a ready-to-run `mdspdf render` command.
 With --json, extract-text reports page and line coordinates, and PDF to Markdown reports a page, heading, table, and image index.
-Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp (default: png for directories).
+Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp (default: png for directories), --crop x,y,w,h (0..1, 0%..100%, or pt).
 --json exclusively owns stdout; use -o FILE for documents; binary stdout requires explicit `-o -` with redirection.
 
 Exit codes:
@@ -66,7 +70,7 @@ Conversion: PDF -> GFM / Markdown / HTML / TXT / DOCX; conversions among MD, DOC
 Paths requiring Pandoc need Pandoc 3.10+ on PATH.
 "#;
 
-const AVAILABLE_COMMANDS: &str = "info, validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (rasterize), baseline, doctor, licenses (license), qpdf, pandoc";
+const AVAILABLE_COMMANDS: &str = "info, search (grep, find), validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (rasterize), baseline, doctor, licenses (license), qpdf, pandoc";
 
 const PASSWORD_FILE_WARNING: &str = "Never read password file contents or pass raw passwords as CLI arguments; always pass file paths.";
 const RAW_PASSWORD_OPTIONS: &[&str] = &["--password", "--user-password", "--owner-password"];
@@ -98,6 +102,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "extract-images",
     "render",
     "rasterize",
+    "search",
+    "grep",
+    "find",
     "baseline",
     "doctor",
     "licenses",
@@ -131,8 +138,15 @@ const VALUE_OPTIONS: &[&str] = &[
     "--parts-size",
     "--degrees",
     "--dpi",
+    "--crop",
     "--format",
     "--angle",
+    "--max-chars",
+    "--max-tokens",
+    "-C",
+    "--context",
+    "-m",
+    "--max-matches",
     "--password-file",
     "--user-password-file",
     "--owner-password-file",
@@ -185,13 +199,16 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --page 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 --format png -o pages/\nmdspdf extract in.pdf --images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp specified with -t or --format render whole pages. --images (alias: --embedded) and -t images extract embedded images."
         }
         Some(ExplicitCommand::Operation(Operation::Render)) => {
-            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use a directory for multiple pages. Each page is limited to 8192 pixels per side and 40 megapixels."
+            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--crop 0,0.5,1,0.5] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use a directory for multiple pages. --crop accepts x,y,w,h as 0..1 fractions, 0%..100%, or pt coordinates. Each page is limited to 8192 pixels per side and 40 megapixels."
+        }
+        Some(ExplicitCommand::Operation(Operation::Search)) => {
+            "mdspdf search <PATTERN> in.pdf [more.pdf | dir/] [--pages 1-20] [--ignore-case] [-F/--fixed-strings] [-C 2] [-m 50] [--json]\nAliases: grep, find. Searches PDF text streams using regex or fixed strings, returning page numbers, outline sections, and context lines."
         }
         Some(ExplicitCommand::Operation(Operation::Info)) => {
-            "mdspdf info in.pdf [--json]\nShows page count, PDF version, title, author, encryption, OCR pages, and signatures by default; pass --json for full metadata."
+            "mdspdf info in.pdf [--pages 1-20] [--outline] [--deep] [--json]\nShows page count, PDF version, title, author, estimated tokens, outline, page profile, encryption, OCR pages, and signatures; pass --json for full structured output."
         }
         Some(ExplicitCommand::Operation(Operation::Convert)) => {
-            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--keep-watermarks] [--allow-partial] [--json] [--page-markers]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nFor PDF to Markdown, --json reports page, heading, table, and image locations. --page-markers labels Markdown pages and images."
+            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--keep-watermarks] [--allow-partial] [--max-chars N | --max-tokens N] [--visual-hints] [--json] [--page-markers]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nFor PDF to Markdown, --json reports page, heading, table, and image locations. --page-markers labels Markdown pages and images. --visual-hints adds HTML comments pointing to `mdspdf render` for scanned, dense-math, or problematic pages."
         }
         Some(ExplicitCommand::Operation(Operation::Merge)) => {
             "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\nPreserves input order; trailing positional output must be a non-existent PDF path (use -o explicitly for existing targets)."
@@ -265,11 +282,31 @@ pub struct Args {
     #[arg(long, value_parser = clap::value_parser!(u16).range(72..=600))]
     pub dpi: Option<u16>,
     #[arg(long)]
+    pub crop: Option<String>,
+    #[arg(long)]
     pub format: Option<String>,
     #[arg(long, visible_alias = "embedded")]
     images: bool,
     #[arg(long)]
     pub page_markers: bool,
+    #[arg(long)]
+    pub visual_hints: bool,
+    #[arg(long)]
+    pub outline: bool,
+    #[arg(long)]
+    pub deep: bool,
+    #[arg(long)]
+    pub max_chars: Option<usize>,
+    #[arg(long)]
+    pub max_tokens: Option<usize>,
+    #[arg(long, visible_alias = "case-insensitive")]
+    pub ignore_case: bool,
+    #[arg(short = 'F', long)]
+    pub fixed_strings: bool,
+    #[arg(short = 'C', long)]
+    pub context: Option<usize>,
+    #[arg(short = 'm', long)]
+    pub max_matches: Option<usize>,
     #[arg(long, visible_aliases = ["size", "pages-per-part", "pages-per-file", "chunk-size", "parts-size"])]
     pub every: Option<u32>,
     #[arg(long, visible_alias = "single-page")]
@@ -375,6 +412,43 @@ impl Args {
             .or(self.password_file.as_ref())
     }
 
+    pub fn resolve_max_chars(&self) -> Result<Option<MaxChars>, Failure> {
+        match (self.max_chars, self.max_tokens) {
+            (Some(_), Some(_)) => Err(Failure::from_code(
+                ErrorCode::InvalidArguments,
+                "--max-chars and --max-tokens cannot be used together",
+            )),
+            (Some(chars), None) => MaxChars::from_chars(chars).map(Some),
+            (None, Some(tokens)) => MaxChars::from_tokens(tokens).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
+
+    pub fn resolve_search_query(&self) -> Result<SearchQuery, Failure> {
+        let pattern = self
+            .inputs
+            .first()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let context_lines = match self.context {
+            Some(value) => ContextLines::new(value)?,
+            None => ContextLines::default(),
+        };
+        let max_matches = match self.max_matches {
+            Some(value) => MaxMatches::new(value)?,
+            None => MaxMatches::default(),
+        };
+        let query = SearchQuery {
+            pattern,
+            fixed_strings: self.fixed_strings,
+            ignore_case: self.ignore_case,
+            context_lines,
+            max_matches,
+        };
+        let _ = SearchMatcher::compile(&query)?;
+        Ok(query)
+    }
+
     pub fn infer_output(&mut self, command: Option<ExplicitCommand>) {
         if self.output.is_some() || !self.trailing_positional {
             return;
@@ -464,6 +538,7 @@ fn operation_example(operation: Operation) -> &'static str {
         Operation::Doctor => "Example: mdspdf doctor --json",
         Operation::Licenses => "Example: mdspdf licenses [--summary] [--json]",
         Operation::Render => "Example: mdspdf render report.pdf --pages 1-3 -o pages/ --dpi 200",
+        Operation::Search => "Example: mdspdf search \"revenue\" report.pdf --ignore-case -C 2",
     }
 }
 
@@ -849,6 +924,7 @@ pub struct RenderOutput {
     pub format: ImageFormat,
     pub dpi: RenderDpi,
     pub directory: bool,
+    pub crop: Option<CropBox>,
 }
 
 pub fn route(
@@ -859,11 +935,17 @@ pub fn route(
     if raw.len() == 1 {
         return Err(missing_arguments());
     }
+    let stdin_input = args.inputs.len() == 1 && args.inputs[0] == Path::new("-");
     let source = if args.inputs.len() == 1 {
-        Format::resolve(
+        let resolved = Format::resolve(
             args.inputs.first().map(PathBuf::as_path),
             args.from.as_deref(),
-        )?
+        )?;
+        if resolved.is_none() && stdin_input {
+            Some(Format::Pdf)
+        } else {
+            resolved
+        }
     } else {
         None
     };
@@ -1013,6 +1095,12 @@ fn resolve_render_output(args: &Args) -> Result<RenderOutput, Failure> {
             .map_err(invalid)?
             .unwrap_or_default(),
         directory: suffix.is_none(),
+        crop: args
+            .crop
+            .as_deref()
+            .map(CropBox::parse)
+            .transpose()
+            .map_err(|err| op_fail(Operation::Render, &err.message))?,
     })
 }
 
@@ -1222,7 +1310,7 @@ fn looks_like_subcommand(word: &str) -> bool {
 fn suggest_subcommand(word: &str) -> Option<&'static str> {
     let lower = word.to_ascii_lowercase();
     match lower.as_str() {
-        "inspect" => return Some("info"),
+        "inspect" | "toc" | "outline" => return Some("info"),
         "unlock" => return Some("decrypt"),
         _ => {}
     }
@@ -1310,6 +1398,26 @@ fn validate_inputs(args: &Args, operation: Operation) -> Result<(), Failure> {
                 "merge requires at least two input files",
             ));
         }
+        if args.inputs.iter().any(|p| p == Path::new("-")) {
+            return Err(op_fail(operation, "merge does not support `-` stdin input"));
+        }
+    } else if operation == Operation::Search {
+        if args.inputs.len() < 2 {
+            return Err(op_fail(
+                operation,
+                "search requires a pattern and at least one PDF file or directory; Example: mdspdf search \"revenue\" report.pdf",
+            ));
+        }
+        let stdin_count = args.inputs[1..]
+            .iter()
+            .filter(|p| *p == Path::new("-"))
+            .count();
+        if stdin_count > 1 || (stdin_count == 1 && args.inputs.len() > 2) {
+            return Err(op_fail(
+                operation,
+                "search stdin input `-` cannot be combined with other paths",
+            ));
+        }
     } else if args.inputs.len() != 1 {
         return Err(op_fail(
             operation,
@@ -1372,6 +1480,13 @@ fn validate_flags(
             "--dpi and --format are only supported for page rendering",
         ));
     }
+    if args.crop.is_some() && operation != Operation::Render {
+        return Err(op_fail(
+            operation,
+            "--crop is only supported for page rendering",
+        ));
+    }
+    validate_explore_flags(args, operation)?;
     if args.page_markers && !operation.allows_option("--page-markers") {
         return Err(op_fail(
             operation,
@@ -1469,6 +1584,48 @@ fn validate_flags(
     Ok(())
 }
 
+fn validate_explore_flags(args: &Args, operation: Operation) -> Result<(), Failure> {
+    if (args.outline || args.deep) && operation != Operation::Info {
+        return Err(op_fail(
+            operation,
+            "--outline and --deep are only supported for info",
+        ));
+    }
+    if (args.max_chars.is_some() || args.max_tokens.is_some())
+        && !matches!(operation, Operation::Convert | Operation::ExtractText)
+    {
+        return Err(op_fail(
+            operation,
+            "--max-chars and --max-tokens are only supported for convert and extract-text",
+        ));
+    }
+    if args.max_chars.is_some() || args.max_tokens.is_some() {
+        args.resolve_max_chars()
+            .map_err(|err| op_fail(operation, &err.message))?;
+    }
+    if args.visual_hints && operation != Operation::Convert {
+        return Err(op_fail(
+            operation,
+            "--visual-hints is only supported for PDF to Markdown conversion",
+        ));
+    }
+    let has_search_opt = args.ignore_case
+        || args.fixed_strings
+        || args.context.is_some()
+        || args.max_matches.is_some();
+    if has_search_opt && operation != Operation::Search {
+        return Err(op_fail(
+            operation,
+            "--ignore-case, --fixed-strings, --context, and --max-matches are only supported for search",
+        ));
+    }
+    if operation == Operation::Search {
+        args.resolve_search_query()
+            .map_err(|err| op_fail(operation, &err.message))?;
+    }
+    Ok(())
+}
+
 fn validate_convert(
     args: &Args,
     source: Option<Format>,
@@ -1522,6 +1679,23 @@ fn validate_convert(
         return Err(op_fail(
             op,
             "--page-markers requires PDF to Markdown conversion",
+        ));
+    }
+    if args.visual_hints
+        && (source != Format::Pdf || !matches!(target, Format::Gfm | Format::Markdown))
+    {
+        return Err(op_fail(
+            op,
+            "--visual-hints requires PDF to Markdown conversion",
+        ));
+    }
+    if (args.max_chars.is_some() || args.max_tokens.is_some())
+        && (source != Format::Pdf
+            || !matches!(target, Format::Gfm | Format::Markdown | Format::Txt))
+    {
+        return Err(op_fail(
+            op,
+            "--max-chars and --max-tokens require PDF to Markdown or plain text conversion",
         ));
     }
     if args.json && args.output.is_none() {

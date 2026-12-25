@@ -1,10 +1,13 @@
-use super::text_utils::{
-    are_close, are_close_eps, are_same_baseline, are_same_style, contrast_ratio,
-    contrast_ratio_over,
+use super::{
+    line::is_math_font_name,
+    text_utils::{
+        are_close, are_close_eps, are_same_baseline, are_same_style, contrast_ratio,
+        contrast_ratio_over,
+    },
 };
 use crate::model::{
-    BBox, FillGeometry, FillRule, FilledRect, ImageBox, LayoutConfig, LinkAnnot, PageIndex,
-    PageStats, PolygonPath, Pt, RawPage, Rgba, StyledSpan, TextRenderMode, VectorLine,
+    BBox, FillGeometry, FillRule, FilledRect, HiddenTextAudit, ImageBox, LayoutConfig, LinkAnnot,
+    PageIndex, PageStats, PolygonPath, Pt, RawPage, Rgba, StyledSpan, TextRenderMode, VectorLine,
     is_pdf_whitespace,
 };
 
@@ -26,6 +29,9 @@ const RECT_PARTIAL_OUTSIDE_RATIO: f32 = 0.1;
 const OVERLAID_WHITE_MIN_Y_OVERLAP_RATIO: f32 = 0.45;
 const OVERLAID_WHITE_MIN_X_COVERAGE_RATIO: f32 = 0.35;
 const REPLACEMENT_CHAR: char = '\u{FFFD}';
+const DENSE_MATH_MIN_CHARS_ABSOLUTE: u32 = 35;
+const DENSE_MATH_MIN_CHARS_RATIO: u32 = 12;
+const DENSE_MATH_MIN_PERCENT: u32 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CoverageEvidence {
@@ -53,12 +59,16 @@ pub struct FilteredPage {
     pub images: Vec<ImageBox>,
     pub links: Vec<LinkAnnot>,
     pub replacement_char_ratio: f32,
+    pub hidden_text: HiddenTextAudit,
+    pub has_dense_math: bool,
 }
 
 pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     let upright = super::rotation::upright_page(raw);
     let raw = upright.as_ref();
     let page_box = raw.effective_box();
+    let ocr_only_page = is_ocr_layered_scan(&raw.stats);
+    let mut hidden_text = HiddenTextAudit::default();
     let mut spans = build_initial_spans(raw);
     let mut images = raw.images.clone();
     let mut line_arts = raw.line_arts.clone();
@@ -66,24 +76,33 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     remove_same_spans(&mut spans);
     remove_text_decoration_images(&spans, &mut images);
     if config.filter_tiny_text {
-        filter_tiny_text(&mut spans);
+        filter_tiny_text_audited(&mut spans, !ocr_only_page, &mut hidden_text);
     }
     if config.filter_out_of_page {
-        filter_out_of_page(page_box, &mut spans, &mut images, &mut line_arts);
+        filter_out_of_page_audited(
+            page_box,
+            &mut spans,
+            &mut images,
+            &mut line_arts,
+            !ocr_only_page,
+            &mut hidden_text,
+        );
     }
     merge_close_spans(&mut spans);
     trim_and_compress_spans(&mut spans);
     spans = split_spans_by_wide_whitespace(spans);
-    filter_hidden_text(
+    filter_hidden_text_audited(
         &mut spans,
         &raw.rects,
         &images,
         &raw.stats,
         config.filter_hidden_text,
+        &mut hidden_text,
     );
     if config.filter_watermarks {
         filter_watermark_spans(&mut spans);
     }
+    let has_dense_math = detect_dense_math_spans(&spans);
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
     let chart_line_arts = line_arts.clone();
@@ -103,7 +122,53 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         images,
         links: raw.links.clone(),
         replacement_char_ratio,
+        hidden_text,
+        has_dense_math,
     }
+}
+
+fn count_non_whitespace_chars(text: &str) -> u32 {
+    text.chars()
+        .filter(|&c| !is_pdf_whitespace(c))
+        .count()
+        .min(u32::MAX as usize) as u32
+}
+
+pub(crate) fn is_math_symbol(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0391..=0x03C9
+            | 0x2190..=0x21FF
+            | 0x2200..=0x22FF
+            | 0x27C0..=0x27EF
+            | 0x2980..=0x2AFF
+            | 0x1D400..=0x1D7FF
+    )
+}
+
+pub(crate) fn is_dense_math_counts(math_chars: u32, total_chars: u32) -> bool {
+    math_chars >= DENSE_MATH_MIN_CHARS_ABSOLUTE
+        || (math_chars >= DENSE_MATH_MIN_CHARS_RATIO
+            && total_chars > 0
+            && math_chars.saturating_mul(100) / total_chars >= DENSE_MATH_MIN_PERCENT)
+}
+
+fn detect_dense_math_spans(spans: &[StyledSpan]) -> bool {
+    let mut total_chars = 0u32;
+    let mut math_chars = 0u32;
+    for span in spans {
+        let is_math_font = is_math_font_name(&span.font_name);
+        for ch in span.text.chars() {
+            if is_pdf_whitespace(ch) {
+                continue;
+            }
+            total_chars = total_chars.saturating_add(1);
+            if is_math_font || is_math_symbol(ch) {
+                math_chars = math_chars.saturating_add(1);
+            }
+        }
+    }
+    is_dense_math_counts(math_chars, total_chars)
 }
 
 fn build_initial_spans(raw: &RawPage) -> Vec<StyledSpan> {
@@ -292,11 +357,28 @@ pub fn is_text_decoration_image(image_box: BBox, text_box: BBox) -> bool {
 }
 
 pub fn filter_tiny_text(spans: &mut Vec<StyledSpan>) {
+    let mut ignored = HiddenTextAudit::default();
+    filter_tiny_text_audited(spans, false, &mut ignored);
+}
+
+fn filter_tiny_text_audited(
+    spans: &mut Vec<StyledSpan>,
+    record_audit: bool,
+    audit: &mut HiddenTextAudit,
+) {
     spans.retain(|span| {
         let tiny_by_size = span.font_size.0 < TINY_FONT_SIZE_HARD_LIMIT;
         let tiny_by_box =
             span.bbox.height().0 <= TEXT_MIN_HEIGHT && span.font_size.0 <= TEXT_MIN_FONT_SIZE;
-        !tiny_by_size && !tiny_by_box
+        let keep = !tiny_by_size && !tiny_by_box;
+        if !keep && record_audit {
+            let chars = count_non_whitespace_chars(&span.text);
+            if chars > 0 {
+                audit.tiny_chars = audit.tiny_chars.saturating_add(chars);
+                audit.dropped_spans = audit.dropped_spans.saturating_add(1);
+            }
+        }
+        keep
     });
 }
 
@@ -306,12 +388,41 @@ pub fn filter_out_of_page(
     images: &mut Vec<ImageBox>,
     line_arts: &mut Vec<BBox>,
 ) {
+    let mut ignored = HiddenTextAudit::default();
+    filter_out_of_page_audited(page_box, spans, images, line_arts, false, &mut ignored);
+}
+
+fn filter_out_of_page_audited(
+    page_box: BBox,
+    spans: &mut Vec<StyledSpan>,
+    images: &mut Vec<ImageBox>,
+    line_arts: &mut Vec<BBox>,
+    record_audit: bool,
+    audit: &mut HiddenTextAudit,
+) {
     if page_box.is_empty() {
         return;
     }
     let mut cropped = Vec::with_capacity(spans.len());
     for span in spans.drain(..) {
+        let before_chars = if record_audit {
+            count_non_whitespace_chars(&span.text)
+        } else {
+            0
+        };
+        let start_len = cropped.len();
         crop_span_to_page(page_box, span, &mut cropped);
+        if record_audit && before_chars > 0 {
+            let kept_chars: u32 = cropped[start_len..]
+                .iter()
+                .map(|s| count_non_whitespace_chars(&s.text))
+                .sum();
+            let dropped = before_chars.saturating_sub(kept_chars);
+            if dropped > 0 {
+                audit.out_of_page_chars = audit.out_of_page_chars.saturating_add(dropped);
+                audit.dropped_spans = audit.dropped_spans.saturating_add(1);
+            }
+        }
     }
     *spans = cropped;
     images.retain(|image| page_box.intersect(image.bbox).is_some());
@@ -607,19 +718,76 @@ pub fn filter_hidden_text(
     stats: &PageStats,
     remove_hidden: bool,
 ) {
+    let mut ignored = HiddenTextAudit::default();
+    filter_hidden_text_audited(spans, rects, images, stats, remove_hidden, &mut ignored);
+}
+
+fn filter_hidden_text_audited(
+    spans: &mut Vec<StyledSpan>,
+    rects: &[FilledRect],
+    images: &[ImageBox],
+    stats: &PageStats,
+    remove_hidden: bool,
+    audit: &mut HiddenTextAudit,
+) {
     let ocr_only_page = is_ocr_layered_scan(stats);
     let mut kept = Vec::with_capacity(spans.len());
     for span in spans.drain(..) {
         if span.is_hidden || ocr_only_page || span.is_whitespace_only() {
+            if remove_hidden && span.is_hidden && !ocr_only_page {
+                let chars = count_non_whitespace_chars(&span.text);
+                if chars > 0 {
+                    audit.invisible_mode_chars = audit.invisible_mode_chars.saturating_add(chars);
+                    audit.dropped_spans = audit.dropped_spans.saturating_add(1);
+                }
+            }
             if !remove_hidden || !span.is_hidden {
                 kept.push(span);
             }
             continue;
         }
+        let before_chars = if remove_hidden {
+            count_non_whitespace_chars(&span.text)
+        } else {
+            0
+        };
+        let start_len = kept.len();
         filter_single_span_visibility(span, rects, images, remove_hidden, &mut kept);
+        if remove_hidden && before_chars > 0 {
+            let kept_chars: u32 = kept[start_len..]
+                .iter()
+                .map(|s| count_non_whitespace_chars(&s.text))
+                .sum();
+            let dropped = before_chars.saturating_sub(kept_chars);
+            if dropped > 0 {
+                audit.low_contrast_chars = audit.low_contrast_chars.saturating_add(dropped);
+                audit.dropped_spans = audit.dropped_spans.saturating_add(1);
+            }
+        }
     }
     if !ocr_only_page {
+        let before_chars: u32 = if remove_hidden {
+            kept.iter()
+                .map(|s| count_non_whitespace_chars(&s.text))
+                .sum()
+        } else {
+            0
+        };
+        let before_len = kept.len();
         filter_overlaid_white_spans(&mut kept, rects, images, remove_hidden);
+        if remove_hidden && kept.len() < before_len {
+            let after_chars: u32 = kept
+                .iter()
+                .map(|s| count_non_whitespace_chars(&s.text))
+                .sum();
+            let dropped = before_chars.saturating_sub(after_chars);
+            if dropped > 0 {
+                audit.low_contrast_chars = audit.low_contrast_chars.saturating_add(dropped);
+                audit.dropped_spans = audit
+                    .dropped_spans
+                    .saturating_add((before_len - kept.len()) as u32);
+            }
+        }
     }
     *spans = kept;
 }
@@ -1212,4 +1380,23 @@ fn filter_invisible_lines(lines: &mut Vec<VectorLine>, rects: &[FilledRect]) {
                 && rect.bbox.overlaps(probe)
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_dense_math_counts;
+
+    #[test]
+    fn dense_math_counts_rejects_sparse_minus_signs_in_large_tables() {
+        assert!(!is_dense_math_counts(31, 2937));
+        assert!(!is_dense_math_counts(18, 1000));
+        assert!(!is_dense_math_counts(11, 20));
+    }
+
+    #[test]
+    fn dense_math_counts_accepts_absolute_or_ratio_thresholds() {
+        assert!(is_dense_math_counts(35, 3000));
+        assert!(is_dense_math_counts(12, 150));
+        assert!(!is_dense_math_counts(12, 160));
+    }
 }

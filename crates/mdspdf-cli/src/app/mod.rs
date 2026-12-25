@@ -12,8 +12,8 @@ use document::*;
 use docx::*;
 use mdspdf_core::{
     Budget, ConvertRequest, DirectoryOutput, DocumentConverter, ErrorCode, Failure, Format,
-    Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize, TimeoutSeconds,
-    console, display_clean_path, versions,
+    MAX_OUTPUT_BYTES, Operation, Output, OutputError, ProcessError, Rotation, SplitChunkSize,
+    TimeoutSeconds, console, display_clean_path, versions,
 };
 use pdf::run_pdf_pipeline;
 use serde_json::{Value, json};
@@ -21,9 +21,14 @@ use staging::*;
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
+
+pub(super) struct ResolvedInputs {
+    pub(super) paths: Vec<PathBuf>,
+    pub(super) originals: Vec<PathBuf>,
+}
 
 pub fn process_error(error: anyhow::Error) -> Failure {
     for cause in error.chain() {
@@ -149,13 +154,9 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     if route.operation == Operation::Doctor {
         return doctor(task_dir.path(), deadline, raw);
     }
-    let inputs = args
-        .inputs
-        .iter()
-        .map(|p| input(p))
-        .collect::<Result<Vec<_>, _>>()?;
+    let resolved_inputs = resolve_inputs(args, route, task_dir.path())?;
     let reference = args.reference_doc.as_deref().map(input).transpose()?;
-    let mut protected = inputs.clone();
+    let mut protected = resolved_inputs.paths.clone();
     protected.extend(reference.iter().cloned());
     for password in [
         &args.password_file,
@@ -185,7 +186,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
         run_document_convert(
             args,
             route,
-            &inputs[0],
+            &resolved_inputs.paths[0],
             staged.work_path(),
             reference.as_deref(),
             converter,
@@ -195,7 +196,7 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
         run_pdf_pipeline(
             args,
             route,
-            &inputs,
+            &resolved_inputs,
             &staged,
             task_dir.path(),
             pandoc.as_ref().map(|p| p as &dyn DocumentConverter),
@@ -205,6 +206,144 @@ pub fn execute(args: &Args, route: &Route, raw: &[OsString]) -> Result<Value, Fa
     deadline.check().map_err(|e| process_error(e.into()))?;
     commit_output(staged, task_dir.path(), &mut report)?;
     Ok(report)
+}
+
+const MAX_SEARCH_FILES: usize = 1000;
+
+fn resolve_inputs(args: &Args, route: &Route, task_dir: &Path) -> Result<ResolvedInputs, Failure> {
+    let raw_paths = if route.operation == Operation::Search {
+        &args.inputs[1..]
+    } else {
+        &args.inputs[..]
+    };
+    if raw_paths.len() == 1 && raw_paths[0] == Path::new("-") {
+        let staged = stage_stdin(task_dir, route.source)?;
+        let label = PathBuf::from("stdin.pdf");
+        return Ok(ResolvedInputs {
+            paths: vec![staged],
+            originals: vec![label],
+        });
+    }
+    if route.operation == Operation::Search {
+        let (paths, originals) = collect_search_inputs(raw_paths)?;
+        return Ok(ResolvedInputs { paths, originals });
+    }
+    let resolved = raw_paths
+        .iter()
+        .map(|p| input(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ResolvedInputs {
+        paths: resolved.clone(),
+        originals: resolved,
+    })
+}
+
+fn stage_stdin(task_dir: &Path, source: Option<Format>) -> Result<PathBuf, Failure> {
+    let ext = match source {
+        Some(Format::Gfm | Format::Markdown) => "md",
+        Some(Format::Html) => "html",
+        Some(Format::Docx) => "docx",
+        _ => "pdf",
+    };
+    let dest = task_dir.join(format!("stdin.{ext}"));
+    let mut out = File::create(&dest)
+        .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    let mut stdin = io::stdin().lock();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = stdin
+            .read(&mut buf)
+            .map_err(|e| Failure::from_code(ErrorCode::InvalidInput, e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > MAX_OUTPUT_BYTES {
+            return Err(Failure::from_code(
+                ErrorCode::ResourceLimit,
+                "stdin input exceeds maximum allowed size",
+            ));
+        }
+        out.write_all(&buf[..read])
+            .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    }
+    out.flush()
+        .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
+    if total == 0 {
+        return Err(Failure::from_code(
+            ErrorCode::InvalidInput,
+            "stdin input is empty",
+        ));
+    }
+    Ok(dest)
+}
+
+fn collect_search_inputs(paths: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Failure> {
+    let mut files = Vec::new();
+    for raw in paths {
+        let canonical = fs::canonicalize(raw).map_err(|e| {
+            Failure::from_code(
+                ErrorCode::PathUnreachable,
+                format!("cannot access {}: {e}", display_clean_path(raw)),
+            )
+        })?;
+        if canonical.is_file() {
+            files.push(canonical);
+        } else if canonical.is_dir() {
+            walk_pdf_dir(&canonical, &mut files)?;
+        } else {
+            return Err(Failure::from_code(
+                ErrorCode::PathUnreachable,
+                format!(
+                    "search target must be a file or directory: {}",
+                    display_clean_path(&canonical)
+                ),
+            ));
+        }
+        if files.len() > MAX_SEARCH_FILES {
+            return Err(Failure::from_code(
+                ErrorCode::ResourceLimit,
+                format!("search directory exceeds maximum of {MAX_SEARCH_FILES} PDF files"),
+            ));
+        }
+    }
+    if files.is_empty() {
+        return Err(Failure::from_code(
+            ErrorCode::PathUnreachable,
+            "no PDF files found in search targets",
+        ));
+    }
+    Ok((files.clone(), files))
+}
+
+fn walk_pdf_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Failure> {
+    let mut entries = fs::read_dir(dir)
+        .map_err(|e| Failure::from_code(ErrorCode::PathUnreachable, e.to_string()))?
+        .filter_map(Result::ok)
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if file_type.is_dir() {
+            walk_pdf_dir(&path, out)?;
+        } else if file_type.is_file() && Format::suffix(&path) == Some(Format::Pdf) {
+            out.push(path);
+            if out.len() > MAX_SEARCH_FILES {
+                return Err(Failure::from_code(
+                    ErrorCode::ResourceLimit,
+                    format!("search directory exceeds maximum of {MAX_SEARCH_FILES} PDF files"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_scope(args: &Args, route: &Route) -> Result<(), Failure> {
@@ -231,7 +370,10 @@ fn doctor(task: &Path, deadline: Budget, raw: &[OsString]) -> Result<Value, Fail
         .map_err(|e| Failure::from_code(ErrorCode::OutputWriteFailed, e.to_string()))?;
     let report = work(
         &Request::Task(Task {
-            spec: TaskSpec::Info,
+            spec: TaskSpec::Info {
+                pages: None,
+                deep: false,
+            },
             inputs: vec![sample.clone()],
             originals: vec![sample],
             output: None,
@@ -306,7 +448,10 @@ fn task_spec(
     assets_dir_name: Option<&str>,
 ) -> Result<TaskSpec, Failure> {
     Ok(match route.operation {
-        Operation::Info => TaskSpec::Info,
+        Operation::Info => TaskSpec::Info {
+            pages: args.pages.clone(),
+            deep: args.deep,
+        },
         Operation::Validate => TaskSpec::Validate,
         Operation::Merge => TaskSpec::Merge,
         Operation::ExtractPages => TaskSpec::ExtractPages {
@@ -326,7 +471,9 @@ fn task_spec(
             no_images: args.no_images,
             keep_watermarks: args.keep_watermarks,
             page_markers: args.page_markers,
+            visual_hints: args.visual_hints,
             json_index: args.json && matches!(route.target, Some(Format::Gfm | Format::Markdown)),
+            max_chars: args.resolve_max_chars()?,
             target: match route.target {
                 Some(Format::Docx) => PdfTarget::Docx,
                 Some(Format::Html) => PdfTarget::Html,
@@ -347,6 +494,7 @@ fn task_spec(
                 format: render.format,
                 dpi: render.dpi,
                 directory: render.directory,
+                crop: render.crop,
             }
         }
         Operation::ExtractText => TaskSpec::ExtractText {
@@ -355,6 +503,11 @@ fn task_spec(
             keep_watermarks: args.keep_watermarks,
             page_markers: args.page_markers,
             json_index: args.json,
+            max_chars: args.resolve_max_chars()?,
+        },
+        Operation::Search => TaskSpec::Search {
+            query: args.resolve_search_query()?,
+            pages: args.pages.clone(),
         },
         Operation::Optimize => TaskSpec::Optimize,
         Operation::Decrypt => TaskSpec::Decrypt,

@@ -14,7 +14,8 @@ On 2026-12-19, the full command set was re-tested on Windows across three models
 | --- | --- | --- |
 | `mdspdf help [COMMAND]` | Show general or per-command help (equivalent to `--help` / `COMMAND --help`) | Available |
 | `mdspdf --version` / `-V` | Print version, target triple, build commit, bundled engines, and minimum Pandoc version | Available |
-| `mdspdf info in.pdf` | Show page count, PDF version, title, author, encryption, signatures, and suspected OCR pages | Available; use `--json` for full metadata |
+| `mdspdf info in.pdf` | Show page count, PDF version, title, author, estimated tokens, outline, compact page profile, encryption, signatures, and suspected OCR pages | Available; supports `--pages`, `--outline`, `--deep`, and `--json` |
+| `mdspdf search PATTERN PATH...` | Native full-text search (regex or literal) returning page numbers, section titles, and context; supports recursive directory search | Available; aliases `grep`, `find`; supports `--ignore-case`, `-F`, `-C`, `-m`, `--pages`, and `--json` |
 | `mdspdf validate in.pdf` | Validate PDF structure | Available; alias `check` |
 | `mdspdf convert INPUT -o OUTPUT` | Convert documents by extension or `-f/-t` | Available, see Section 4 |
 | `mdspdf merge a.pdf b.pdf -o merged.pdf` | Merge multiple PDFs in input order | Available |
@@ -28,14 +29,14 @@ On 2026-12-19, the full command set was re-tested on Windows across three models
 | `mdspdf encrypt in.pdf --owner-password-file owner.txt --password-file user.txt -o locked.pdf` | Encrypt PDF using password files | Available; `--user-password-file` aliases user password file |
 | `mdspdf decrypt locked.pdf --password-file user.txt -o out.pdf` | Decrypt PDF using a valid user or owner password file | Available |
 | `mdspdf extract-images in.pdf -o images/` | Extract embedded images from a PDF; supports `--output-dir` | Available |
-| `mdspdf render in.pdf --pages 1-3 -o pages/` | Render PDF pages as PNG, JPEG, or WebP (default 200 DPI); alias `rasterize` | Supports `--json` and `--force` |
+| `mdspdf render in.pdf --pages 1-3 -o pages/` | Render PDF pages (or `--crop` regions) as PNG, JPEG, or WebP (default 200 DPI); alias `rasterize` | Supports `--crop`, `--json`, and `--force` |
 | `mdspdf baseline in.pdf -o baseline.json` | Collect extraction output and timing baseline for acceptance testing | Available; also `mdspdf in.pdf baseline.json` |
 | `mdspdf doctor --json` | Check bundled engines and system Pandoc; report PDF and conversion readiness | Available |
 | `mdspdf licenses` | List project and bundled third-party copyright, license, and NOTICE entries | Available; alias `license`; supports `--summary` and `--json` |
 | `mdspdf qpdf ARGS…` | Run allowed read-only `qpdf` checks, preserving standard streams and exit code | Available, see Section 6 |
 | `mdspdf pandoc ARGS…` | Invoke system Pandoc for allowed local conversions and template actions | Available, see Section 6 |
 
-Windows x64, Linux x86_64, and macOS arm64 all ship with statically linked PDFium, `opendataloader-rs`, and `qpdf`. Acceptance records: [M3 Acceptance (Chinese)](plan/M3验收.md), [PDFium Port Acceptance (Chinese)](PDFium移植验收.md), and [M2 Acceptance (Chinese)](plan/M2验收.md).
+Windows x64, Linux x86_64, Linux arm64, and macOS arm64 all ship with statically linked PDFium, `opendataloader-rs`, and `qpdf`. Acceptance records: [M3 Acceptance (Chinese)](plan/M3验收.md), [PDFium Port Acceptance (Chinese)](PDFium移植验收.md), and [M2 Acceptance (Chinese)](plan/M2验收.md).
 
 ## 2. Common Usage and Compatibility Rules
 
@@ -107,11 +108,16 @@ Everything after `--` is treated as a file path, including names matching subcom
 
 | Flag | Purpose and Scope | Status |
 | --- | --- | --- |
-| Positional input / `-i, --input FILE` | Single input; `merge` accepts multiple inputs in order | Available |
+| Positional input / `-i, --input FILE` / `-` | Single input (`-` reads a PDF from stdin); `merge` accepts multiple inputs in order; `search` accepts `<PATTERN> <PATH...>` (supports recursive directories) | Available |
 | `-o, --output, --out PATH` / `--output-dir DIR` | Single file or directory. Commands supporting stdout accept `-`. `split`, `extract-images`, and `render` accept `--output-dir` | Inspection, help, version, `doctor`, and `licenses` reject output paths |
 | `-f, --from FORMAT` | Source format for conversion | Available |
 | `-t, --to FORMAT` | Target format for conversion (`extract` also accepts `-t txt` / `-t plain` to write text to stdout) | Available |
-| `-p, --pages, --page SPEC` | For PDF conversion, selection, plain text, image extraction, page rendering, and rotation; supports `all` | `extract-pages` / `select` preserves order and duplicates; other commands deduplicate as a set |
+| `-p, --pages, --page SPEC` | For PDF inspection, search, conversion, selection, plain text, image extraction, page rendering, and rotation; supports `all` | `extract-pages` / `select` preserves order and duplicates; other commands deduplicate as a set |
+| `--outline` / `--deep` | `info` only; `--outline` prints a focused outline tree, `--deep` forces a full-page deep inspection on large documents | Available |
+| `--ignore-case` / `-F, --fixed-strings` / `-C, --context N` / `-m, --max-matches N` | `search` / `grep` / `find` only; defaults to 1 context line and 50 max matches | Available |
+| `--crop x,y,w,h` | `render` only; crops a region using `0..1` normalized ratios, `0%..100%`, or `pt` coordinates | Available |
+| `--max-chars N` / `--max-tokens N` | Budget guard for PDF → Markdown/TXT and `extract-text`; truncates cleanly at page boundaries with continuation hints and `next_command` | Available; mutually exclusive, unbounded by default |
+| `--visual-hints` | PDF → Markdown only; inserts standard HTML comments on scanned, dense-math, outlined-text, or encoding-anomaly page boundaries suggesting `mdspdf render` | Off by default |
 | `--every N` / `--size N` / `--pages-per-part N` / `--pages-per-file N` / `--chunk-size N` / `--parts-size N` / `--per-page` / `--single-page` | Pages per part or per-page switch for `split`; defaults to 1, `N > 0` | Available |
 | `--degrees 90/180/270` / `--angle 90/180/270` | Clockwise rotation angle for `rotate` | Available; rotates all pages when `--pages` is omitted |
 | `--docx-template auto/default/zh` | Built-in template selection for PDF → DOCX (default `auto`); user `--reference-doc` takes priority | Available |
@@ -169,7 +175,7 @@ Pages are 1-indexed and support `N`, `N-M`, `N-`, `-N`, `odd`, `even`, `last`, a
 - PDF content conversion deduplicates as a set: the same spec extracts `1,2,3,5` in source order. Plain text, image extraction, and targeted rotation follow the same set rule.
 - `split` defaults to 1 page per part (`--per-page` / `--single-page`). On a 12-page PDF, `--every 5` (or its aliases) produces 5-, 5-, and 2-page PDFs.
 
-`info` prints title, author, and key summary fields by default; `--json` adds full metadata, engine versions, and warnings. OCR pages are pages judged unreadable by the built-in engine (not strictly equivalent to physical scans). `--json` also reports `visual_only_pages` for image- or chart-heavy normal visual pages.
+`info` prints title, author, estimated tokens, and an outline summary by default; `--json` adds full metadata, `outline`, compact `page_profile`, `visual_fallbacks`, engine versions, and warnings. PDF parsing filters tiny fonts, out-of-page text, invisible render modes, and low-contrast hidden text by default; when filtered suspicious hidden text reaches the per-page threshold, `warnings` reports `hidden_text_filtered` (with page numbers, character counts, and reasons only—never echoing hidden text) to guard against indirect prompt injection. OCR pages are pages judged unreadable by the built-in engine (not strictly equivalent to physical scans). `--json` also reports `visual_only_pages` for image- or chart-heavy normal visual pages.
 
 All PDF rewrite commands reuse the same input snapshot for signature pre-flight and rewriting. Filled signatures trigger `signed_pdf`; explain to the user that signatures may be invalidated and only pass `--ignore-signatures` if they confirm. Proceeding still emits `signatures_may_be_invalidated`. Blank signature fields pass. Checks are structural only, not cryptographic certificate or digest verification.
 

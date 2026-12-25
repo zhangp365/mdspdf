@@ -21,6 +21,7 @@ pub enum Operation {
     Optimize,
     ExtractImages,
     Render,
+    Search,
 }
 
 impl Operation {
@@ -42,6 +43,7 @@ impl Operation {
             "optimize" => Some(Self::Optimize),
             "extract-images" | "extract_images" => Some(Self::ExtractImages),
             "render" | "rasterize" => Some(Self::Render),
+            "search" | "grep" | "find" => Some(Self::Search),
             _ => None,
         }
     }
@@ -64,6 +66,7 @@ impl Operation {
             Self::Optimize => "optimize",
             Self::ExtractImages => "extract-images",
             Self::Render => "render",
+            Self::Search => "search",
         }
     }
 
@@ -99,12 +102,14 @@ impl Operation {
     pub fn allows_pages(self) -> bool {
         matches!(
             self,
-            Self::Convert
+            Self::Info
+                | Self::Convert
                 | Self::ExtractPages
                 | Self::Rotate
                 | Self::ExtractText
                 | Self::ExtractImages
                 | Self::Render
+                | Self::Search
         )
     }
 
@@ -143,7 +148,7 @@ impl Operation {
     pub fn rejects_output(self) -> bool {
         matches!(
             self,
-            Self::Info | Self::Validate | Self::Doctor | Self::Licenses
+            Self::Info | Self::Validate | Self::Doctor | Self::Licenses | Self::Search
         )
     }
 
@@ -171,8 +176,14 @@ impl Operation {
             "--output-dir" | "--outdir" => {
                 matches!(self, Self::Split | Self::ExtractImages | Self::Render)
             }
-            "--format" | "--dpi" => self == Self::Render,
-            "--page-markers" => matches!(self, Self::Convert | Self::ExtractText),
+            "--format" | "--dpi" | "--crop" => self == Self::Render,
+            "--page-markers" | "--max-chars" | "--max-tokens" => {
+                matches!(self, Self::Convert | Self::ExtractText)
+            }
+            "--visual-hints" => self == Self::Convert,
+            "--outline" | "--deep" => self == Self::Info,
+            "--ignore-case" | "--case-insensitive" | "-F" | "--fixed-strings" | "-C"
+            | "--context" | "-m" | "--max-matches" => self == Self::Search,
             "-f" | "--from" | "-t" | "--to" | "--reference-doc" | "--resource-path"
             | "--docx-template" | "--no-images" => self == Self::Convert,
             "-p" | "--pages" | "--page" => self.allows_pages(),

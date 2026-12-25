@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from m3_consistency import compare_two_manifests, parse_markdown_structure
 from m3_stress import fill_filesystem
-from platforms import LINUX_X64, MACOS_ARM64, WINDOWS_X64
+from platforms import LINUX_ARM64, LINUX_X64, MACOS_ARM64, WINDOWS_X64
 from publish_release import (
     REQUIRED_ARTIFACTS,
     publish_github_release,
@@ -98,15 +98,15 @@ class M3ConsistencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dist = root / "dist"
-            for plat in (WINDOWS_X64, LINUX_X64, MACOS_ARM64):
-                fake_bin = root / f"fake-{plat.os}-{plat.executable}"
+            for plat in (WINDOWS_X64, LINUX_X64, LINUX_ARM64, MACOS_ARM64):
+                fake_bin = root / f"fake-{plat.os}-{plat.cpu}-{plat.executable}"
                 fake_bin.write_bytes(b"fake-binary-bytes")
                 archive = build_archive(fake_bin, plat, "0.9.0", dist)
                 write_build_info(fake_bin, archive, plat, "0.9.0", dist)
                 verify_archive(archive, plat, "0.9.0", run_binary=False)
             write_sha256sums(dist)
             recorded = verify_checksums_and_build_info(dist)
-            self.assertEqual(len(recorded), 3)
+            self.assertEqual(len(recorded), 4)
             sums_file = dist / "SHA256SUMS"
             sums_file.write_text("0" * 64 + "  " + next(iter(recorded)) + "\n", encoding="utf-8")
             with self.assertRaises(RuntimeError):
@@ -171,21 +171,22 @@ class M3ConsistencyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             dist = root / "dist"
-            for plat in (WINDOWS_X64, LINUX_X64, MACOS_ARM64):
-                fake_bin = root / f"bin-{plat.os}"
-                fake_bin.write_bytes(b"fake-binary-" + plat.os.encode("ascii"))
+            for plat in (WINDOWS_X64, LINUX_X64, LINUX_ARM64, MACOS_ARM64):
+                fake_bin = root / f"bin-{plat.os}-{plat.cpu}"
+                fake_bin.write_bytes(b"fake-binary-" + plat.triple.encode("ascii"))
                 archive = build_archive(fake_bin, plat, "0.9.0", dist)
                 write_build_info(fake_bin, archive, plat, "0.9.0", dist)
             (dist / "mdspdf-0.9.0-source.tar.gz").write_bytes(b"src-tar")
             (dist / "pdfium-149.0.7809.0-source.tar.xz").write_bytes(b"pdfium-tar")
             write_sha256sums(dist)
             recorded = verify_release_bundle(dist, "0.9.0", "149.0.7809.0")
-            self.assertEqual(len(recorded), 5)
+            self.assertEqual(len(recorded), 6)
             notes = root / "release-notes.md"
             write_release_notes(dist, "0.9.0", "149.0.7809.0", notes)
             text = notes.read_text(encoding="utf-8")
             for needle in (
                 "## Supported Platforms & Signing Notes",
+                "aarch64-unknown-linux-gnu",
                 "xattr -d com.apple.quarantine",
                 "pdfium-149.0.7809.0-source.tar.xz",
             ):
@@ -207,7 +208,7 @@ class M3ConsistencyTests(unittest.TestCase):
             pdfium = {
                 "targets": {
                     t: {"url": f"https://example.invalid/{t}.tgz"}
-                    for t in (WINDOWS_X64.triple, LINUX_X64.triple, MACOS_ARM64.triple)
+                    for t in (WINDOWS_X64.triple, LINUX_X64.triple, LINUX_ARM64.triple, MACOS_ARM64.triple)
                 }
             }
             for triple in pdfium["targets"]:

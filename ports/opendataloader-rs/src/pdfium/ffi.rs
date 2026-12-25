@@ -20,6 +20,7 @@ pub const FPDF_FILLMODE_NONE: c_int = 0;
 pub const FPDF_FILLMODE_ALTERNATE: c_int = 1;
 pub const FPDF_FILLMODE_WINDING: c_int = 2;
 
+pub const PDFACTION_GOTO: c_ulong = 1;
 pub const PDFACTION_URI: c_ulong = 3;
 
 pub const FPDF_ANNOT: c_int = 0x01;
@@ -348,12 +349,24 @@ unsafe extern "C" {
     pub fn FPDFLink_GetAnnotRect(link_annot: *mut c_void, rect: *mut FsRectF) -> c_int;
     pub fn FPDFLink_GetAction(link_annot: *mut c_void) -> *mut c_void;
     pub fn FPDFAction_GetType(action: *mut c_void) -> c_ulong;
+    pub fn FPDFAction_GetDest(document: *mut c_void, action: *mut c_void) -> *mut c_void;
     pub fn FPDFAction_GetURIPath(
         document: *mut c_void,
         action: *mut c_void,
         buffer: *mut c_void,
         buflen: c_ulong,
     ) -> c_ulong;
+    pub fn FPDFBookmark_GetFirstChild(document: *mut c_void, bookmark: *mut c_void) -> *mut c_void;
+    pub fn FPDFBookmark_GetNextSibling(document: *mut c_void, bookmark: *mut c_void)
+    -> *mut c_void;
+    pub fn FPDFBookmark_GetTitle(
+        bookmark: *mut c_void,
+        buffer: *mut c_void,
+        buflen: c_ulong,
+    ) -> c_ulong;
+    pub fn FPDFBookmark_GetDest(document: *mut c_void, bookmark: *mut c_void) -> *mut c_void;
+    pub fn FPDFBookmark_GetAction(bookmark: *mut c_void) -> *mut c_void;
+    pub fn FPDFDest_GetDestPageIndex(document: *mut c_void, dest: *mut c_void) -> c_int;
 
     pub fn FPDFBitmap_Create(width: c_int, height: c_int, alpha: c_int) -> *mut c_void;
     pub fn FPDFBitmap_Destroy(bitmap: *mut c_void);

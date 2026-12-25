@@ -214,6 +214,7 @@ def write_release_notes(
         "",
         "- **Windows x64** (`x86_64-pc-windows-msvc`): Windows 10/11 x64, statically linked `/MT` CRT. Binaries are currently unsigned; verify `SHA256SUMS` after download.",
         "- **Linux x86_64** (`x86_64-unknown-linux-gnu`): glibc >= 2.35 (Ubuntu 22.04+ and compatible distros). Verify `SHA256SUMS` after download.",
+        "- **Linux arm64** (`aarch64-unknown-linux-gnu`): glibc >= 2.35 (Ubuntu 22.04+ and compatible ARM64 distros). Verify `SHA256SUMS` after download.",
         "- **macOS arm64** (`aarch64-apple-darwin`): Apple Silicon, macOS >= 12.0, ad-hoc signed by the linker (not notarized). Download via `curl -LO` and verify `SHA256SUMS`; if downloaded in a browser and blocked by Gatekeeper, run `xattr -d com.apple.quarantine mdspdf`.",
         "- **Pandoc (optional external dependency)**: Required only for document format conversions and PDF-to-DOCX (Pandoc >= 3.10). Pure PDF operations run standalone without Pandoc.",
         "",

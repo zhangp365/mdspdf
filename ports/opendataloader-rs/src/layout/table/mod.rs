@@ -877,6 +877,8 @@ mod cad_guard_tests {
             chart_line_arts: Vec::new(),
             links: Vec::new(),
             replacement_char_ratio: 0.0,
+            hidden_text: crate::model::HiddenTextAudit::default(),
+            has_dense_math: false,
         };
         assert!(!is_cad_blueprint_page(&filtered));
     }

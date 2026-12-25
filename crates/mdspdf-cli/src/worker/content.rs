@@ -1,15 +1,10 @@
 use super::*;
-use mdspdf_core::{ExtractedPage, LineRange, TextPageLocation, TextPageStatus};
+use mdspdf_core::{ExtractedPage, LineRange, MaxChars, TextPageLocation, TextPageStatus};
 use std::{borrow::Cow, fmt::Write as _};
 
-/// 视觉页（纯图/图表页）在当前交付模式下的告知方式。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VisualPageNotice {
-    /// 探测类入口（如 info）：仅报告字段，不产出交付语义告警。
-    Silent,
-    /// 带切图模式：根据 Markdown 实际内联结果报告。
     WithImages,
-    /// 纯文本 / 标准输出模式：不提供页面图片。
     Omitted,
 }
 
@@ -24,42 +19,6 @@ fn visual_only_page_numbers(pages: &[mdspdf_core::ExtractedPage]) -> Vec<u32> {
 fn record_extractor_engines(report: &mut Value) {
     report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
     report["engines"]["opendataloader-rs"] = json!(versions::OPENDATALOADER_RS_VERSION);
-}
-
-pub(super) fn run_info(
-    task: &Job,
-    info: &PdfInspection,
-    extractor: &dyn TextExtractor,
-    report: &mut Value,
-    warnings: &mut Vec<Value>,
-) -> Result<()> {
-    report["pages"] = json!(info.pages);
-    report["encrypted"] = json!(info.encrypted);
-    report["pdf_version"] = json!(info.pdf_version);
-    report["metadata"] = json!(info.metadata);
-    report["signatures"] = json!(info.signatures);
-    let selected = (1..=info.pages)
-        .map(|page| PageNumber::try_from(page).expect("1-based page number"))
-        .collect::<Vec<_>>();
-    match task.extract(extractor, &selected, false) {
-        Ok(pages) => {
-            report["pages_needing_ocr"] = json!(
-                pages
-                    .iter()
-                    .filter(|p| p.needs_ocr)
-                    .map(|p| p.page)
-                    .collect::<Vec<_>>()
-            );
-            report["visual_only_pages"] = json!(visual_only_page_numbers(&pages));
-            emit_page_quality_warnings(&pages, warnings, VisualPageNotice::Silent);
-        }
-        Err(e) => {
-            report["pages_needing_ocr"] = Value::Null;
-            warnings.push(json!({"code": "scan_detection_unavailable", "message": e.to_string()}));
-        }
-    }
-    record_extractor_engines(report);
-    Ok(())
 }
 
 fn emit_page_quality_warnings(
@@ -116,6 +75,7 @@ fn emit_page_quality_warnings(
         }));
     }
     emit_visual_only_warning(pages, warnings, visual_notice);
+    explore::emit_hidden_text_warning(pages.iter().map(|p| (p.page, p.hidden_text)), warnings);
 }
 
 fn emit_visual_only_warning(
@@ -124,7 +84,6 @@ fn emit_visual_only_warning(
     notice: VisualPageNotice,
 ) {
     match notice {
-        VisualPageNotice::Silent => {}
         VisualPageNotice::WithImages => {
             let mut embedded = Vec::new();
             let mut missing = Vec::new();
@@ -222,7 +181,23 @@ pub(super) fn run_convert(
             );
         }
     }
-    let content = assemble_pages(extracted, style, notice, report);
+    let input_label = display_clean_path(&task.originals[0]);
+    let fallbacks: Vec<_> = extracted
+        .iter()
+        .filter_map(|page| explore::fallback_for_extracted_page(&input_label, page))
+        .collect();
+    if !fallbacks.is_empty() {
+        report["visual_fallbacks"] = json!(fallbacks);
+    }
+    let content = assemble_pages(
+        task,
+        &input_label,
+        info.pages,
+        extracted,
+        style,
+        notice,
+        report,
+    );
     let output = task.output.as_deref().context("missing output path")?;
     fs::write(output, content)?;
     Ok(())
@@ -231,8 +206,10 @@ pub(super) fn run_convert(
 struct OutputStyle {
     plain: bool,
     markers: bool,
+    visual_hints: bool,
     markdown_index: bool,
     text_index: bool,
+    max_chars: Option<MaxChars>,
 }
 
 impl OutputStyle {
@@ -241,23 +218,30 @@ impl OutputStyle {
             TaskSpec::ExtractText {
                 page_markers,
                 json_index,
+                max_chars,
                 ..
             } => Self {
                 plain: true,
                 markers: *page_markers,
+                visual_hints: false,
                 markdown_index: false,
                 text_index: *json_index,
+                max_chars: *max_chars,
             },
             TaskSpec::ConvertPdf {
                 target,
                 page_markers,
+                visual_hints,
                 json_index,
+                max_chars,
                 ..
             } => Self {
                 plain: matches!(target, PdfTarget::Text),
                 markers: *page_markers,
+                visual_hints: *visual_hints,
                 markdown_index: *json_index,
                 text_index: false,
+                max_chars: *max_chars,
             },
             _ => unreachable!("only content delivery tasks have an output style"),
         }
@@ -265,6 +249,9 @@ impl OutputStyle {
 }
 
 fn assemble_pages(
+    task: &Job,
+    input_label: &str,
+    total_doc_pages: u32,
     pages: Vec<ExtractedPage>,
     style: OutputStyle,
     notice: VisualPageNotice,
@@ -276,6 +263,9 @@ fn assemble_pages(
         .markdown_index
         .then(content_index::MarkdownIndex::default);
     let mut position = text::Position::default();
+    let mut truncation = style
+        .max_chars
+        .map(|limit| explore::TruncationState::new(limit, total_doc_pages));
     let track = style.text_index || style.markdown_index;
     let separator = match (style.plain, style.markers) {
         (true, false) => "\x0c",
@@ -283,70 +273,53 @@ fn assemble_pages(
         (false, _) => "\n\n",
     };
     for page in pages {
-        let delivered = can_deliver(&page, notice);
-        let body = if !delivered {
-            Cow::Borrowed("")
-        } else if style.plain {
-            Cow::Owned(text::plain_text(&page.markdown))
-        } else {
-            Cow::Borrowed(page.markdown.trim())
-        };
-        let marked = style.markers && delivered && (!style.plain || !body.is_empty());
-        if marked || !body.is_empty() {
-            if !output.is_empty() {
-                output.push_str(separator);
-                if track {
-                    position.advance(separator);
-                }
+        if truncation.as_ref().is_some_and(|state| state.truncated) {
+            if let Some(state) = truncation.as_mut() {
+                state.remaining_pages.push(page.page);
             }
-            if marked {
-                let marker_start = output.len();
-                if style.plain {
-                    let _ = writeln!(output, "=== Page {} ===", page.page);
-                } else {
-                    let _ = write!(output, "<!-- page: {} -->", page.page);
-                    if !body.is_empty() {
-                        output.push_str("\n\n");
-                    }
-                }
-                if track {
-                    position.advance(&output[marker_start..]);
-                }
-            }
+            continue;
         }
+        let delivered = can_deliver(&page, notice);
+        let mut body = extract_page_body(&page, delivered, style.plain);
+        let hint = (style.visual_hints && !style.plain)
+            .then(|| {
+                explore::fallback_for_extracted_page(input_label, &page)
+                    .map(|fb| explore::format_visual_hint_comment(&fb))
+            })
+            .flatten();
+        if let Some(state) = truncation.as_mut()
+            && !accept_page_into_budget(state, page.page, &mut body, hint.as_deref())
+        {
+            continue;
+        }
+        let marked = style.markers && delivered && (!style.plain || !body.is_empty());
+        write_page_prefix(
+            &mut output,
+            &mut position,
+            track,
+            separator,
+            style.plain,
+            page.page,
+            marked,
+            hint.as_deref(),
+            !body.is_empty(),
+        );
         let start = position;
         output.push_str(&body);
         if track {
             position.advance(&body);
         }
-        let nonempty = !body.is_empty();
-        let lines = nonempty.then_some(LineRange {
-            start_line: start.line,
-            end_line: position.line,
-        });
-        if let Some(index) = &mut markdown_index {
-            let leading = page.markdown[..page.markdown.len() - page.markdown.trim_start().len()]
-                .bytes()
-                .filter(|b| *b == b'\n')
-                .count();
-            index.record(page.page, lines, leading, page.index);
-        }
-        if let Some(text_pages) = &mut text_pages {
-            text_pages.push(TextPageLocation {
-                page: page.page,
-                start_line: lines.map(|lines| lines.start_line),
-                end_line: lines.map(|lines| lines.end_line),
-                start_column: nonempty.then_some(start.column),
-                end_column: nonempty.then_some(position.column - 1),
-                status: if page.needs_ocr {
-                    TextPageStatus::NeedsOcr
-                } else if nonempty {
-                    TextPageStatus::Ok
-                } else {
-                    TextPageStatus::Empty
-                },
-            });
-        }
+        record_page_location(
+            &page,
+            &body,
+            start,
+            position,
+            &mut markdown_index,
+            &mut text_pages,
+        );
+    }
+    if let Some(state) = truncation {
+        state.finish(task, &mut output, report);
     }
     if let Some(index) = markdown_index {
         report["index"] = json!(index.finish());
@@ -356,6 +329,123 @@ fn assemble_pages(
     }
     output.push('\n');
     output
+}
+
+fn extract_page_body<'a>(page: &'a ExtractedPage, delivered: bool, plain: bool) -> Cow<'a, str> {
+    if !delivered {
+        Cow::Borrowed("")
+    } else if plain {
+        Cow::Owned(text::plain_text(&page.markdown))
+    } else {
+        Cow::Borrowed(page.markdown.trim())
+    }
+}
+
+fn accept_page_into_budget(
+    state: &mut explore::TruncationState,
+    page: u32,
+    body: &mut Cow<'_, str>,
+    hint: Option<&str>,
+) -> bool {
+    let page_chars = body.chars().count() + hint.map_or(0, |h| h.chars().count());
+    let limit = state.max_chars.get();
+    if !state.shown_pages.is_empty() && state.used_chars.saturating_add(page_chars) > limit {
+        state.truncated = true;
+        state.remaining_pages.push(page);
+        return false;
+    }
+    if state.shown_pages.is_empty() && page_chars > limit {
+        *body = Cow::Owned(state.truncate_single_page(body, limit));
+        state.truncated = true;
+    }
+    state.used_chars = state.used_chars.saturating_add(body.chars().count());
+    state.shown_pages.push(page);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_page_prefix(
+    output: &mut String,
+    position: &mut text::Position,
+    track: bool,
+    separator: &str,
+    plain: bool,
+    page: u32,
+    marked: bool,
+    hint: Option<&str>,
+    has_body: bool,
+) {
+    if !marked && hint.is_none() && !has_body {
+        return;
+    }
+    if !output.is_empty() {
+        output.push_str(separator);
+        if track {
+            position.advance(separator);
+        }
+    }
+    if marked {
+        let marker_start = output.len();
+        if plain {
+            let _ = writeln!(output, "=== Page {page} ===");
+        } else {
+            let _ = write!(output, "<!-- page: {page} -->");
+            if hint.is_some() || has_body {
+                output.push_str("\n\n");
+            }
+        }
+        if track {
+            position.advance(&output[marker_start..]);
+        }
+    }
+    if let Some(hint_comment) = hint {
+        let hint_start = output.len();
+        output.push_str(hint_comment);
+        if has_body {
+            output.push_str("\n\n");
+        }
+        if track {
+            position.advance(&output[hint_start..]);
+        }
+    }
+}
+
+fn record_page_location(
+    page: &ExtractedPage,
+    body: &str,
+    start: text::Position,
+    position: text::Position,
+    markdown_index: &mut Option<content_index::MarkdownIndex>,
+    text_pages: &mut Option<Vec<TextPageLocation>>,
+) {
+    let nonempty = !body.is_empty();
+    let lines = nonempty.then_some(LineRange {
+        start_line: start.line,
+        end_line: position.line,
+    });
+    if let Some(index) = markdown_index {
+        let leading = page.markdown[..page.markdown.len() - page.markdown.trim_start().len()]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .count();
+        index.record(page.page, lines, leading, page.index.clone());
+    }
+    if let Some(text_pages) = text_pages {
+        text_pages.push(TextPageLocation {
+            page: page.page,
+            start_line: lines.map(|lines| lines.start_line),
+            end_line: lines.map(|lines| lines.end_line),
+            start_column: nonempty.then_some(start.column),
+            end_column: nonempty.then_some(position.column - 1),
+            status: if page.needs_ocr {
+                TextPageStatus::NeedsOcr
+            } else if nonempty {
+                TextPageStatus::Ok
+            } else {
+                TextPageStatus::Empty
+            },
+        });
+    }
 }
 
 fn media_extraction_plan(spec: &TaskSpec) -> Option<(&'static str, String)> {

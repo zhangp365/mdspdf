@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_ARTIFACTS = (
     "ci-reports-windows-x64",
     "ci-reports-linux-x64",
+    "ci-reports-linux-arm64",
     "ci-reports-macos-arm64",
 )
 PUBLISHABLE_CI_EVENTS = ("push", "workflow_dispatch")

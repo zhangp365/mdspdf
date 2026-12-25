@@ -15,8 +15,8 @@ pub mod text_utils;
 pub mod watermark;
 
 use crate::model::{
-    BBox, HeaderFooter, HyphenationMode, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage,
-    NodeId, PageIndex, RawDocument, RawPage, SelectedPageSlot,
+    BBox, HeaderFooter, HiddenTextAudit, HyphenationMode, LayoutConfig, LayoutDocument, LayoutNode,
+    LayoutPage, NodeId, PageIndex, RawDocument, RawPage, SelectedPageSlot,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -79,13 +79,29 @@ impl PageSlotMap {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct PageFilterSummary {
+    hidden_text: HiddenTextAudit,
+    has_dense_math: bool,
+}
+
 pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocument {
     let workers = resolve_worker_count(config.threads, doc.pages.len());
     let slot_map = PageSlotMap::from_raw_pages(&doc.pages);
-    let mut page_nodes = map_pages_parallel(&doc.pages, workers, |page| {
-        let filtered = filter::filter_page(page, config);
-        build_page_layout(filtered, config, page.stats.has_ocr_text_layer)
-    });
+    let (mut page_nodes, filter_summaries): (Vec<Vec<LayoutNode>>, Vec<PageFilterSummary>) =
+        map_pages_parallel(&doc.pages, workers, |page| {
+            let filtered = filter::filter_page(page, config);
+            let summary = PageFilterSummary {
+                hidden_text: filtered.hidden_text,
+                has_dense_math: filtered.has_dense_math,
+            };
+            (
+                build_page_layout(filtered, config, page.stats.has_ocr_text_layer),
+                summary,
+            )
+        })
+        .into_iter()
+        .unzip();
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
         .iter()
@@ -144,7 +160,12 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     }
     figure::absorb_overlay_labels_in_cropped_images(&doc.pages, &mut page_nodes);
     sanitize_document_references(&mut page_nodes);
-    let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
+    let pages = finalize_document_pages(
+        &doc.pages,
+        page_nodes,
+        &filter_summaries,
+        config.include_header_footer,
+    );
 
     LayoutDocument {
         page_count: doc.page_count,
@@ -280,12 +301,16 @@ fn build_document_text_statistics(
 fn finalize_document_pages(
     raw_pages: &[RawPage],
     page_nodes: Vec<Vec<LayoutNode>>,
+    summaries: &[PageFilterSummary],
     include_header_footer: bool,
 ) -> Vec<LayoutPage> {
     let mut pages: Vec<LayoutPage> = raw_pages
         .iter()
         .zip(page_nodes)
-        .map(|(raw, nodes)| finalize_layout_page(raw, nodes, include_header_footer))
+        .zip(summaries.iter().copied())
+        .map(|((raw, nodes), summary)| {
+            finalize_layout_page(raw, nodes, summary, include_header_footer)
+        })
         .collect();
     if !include_header_footer {
         let mut body_pages: Vec<Vec<LayoutNode>> = pages
@@ -312,6 +337,7 @@ pub fn analyze_page(raw: &RawPage, config: &LayoutConfig) -> LayoutPage {
 fn finalize_layout_page(
     raw: &RawPage,
     nodes: Vec<LayoutNode>,
+    summary: PageFilterSummary,
     include_header_footer: bool,
 ) -> LayoutPage {
     let stats = figure::stats_with_rendered_figure_labels(raw, &nodes);
@@ -322,6 +348,8 @@ fn finalize_layout_page(
             nodes,
             headers_footers: Vec::new(),
             stats,
+            hidden_text: summary.hidden_text,
+            has_dense_math: summary.has_dense_math,
         };
     }
     let mut body = Vec::with_capacity(nodes.len());
@@ -338,6 +366,8 @@ fn finalize_layout_page(
         nodes: body,
         headers_footers,
         stats,
+        hidden_text: summary.hidden_text,
+        has_dense_math: summary.has_dense_math,
     }
 }
 

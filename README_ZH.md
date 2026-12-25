@@ -60,7 +60,10 @@
 | --- | --- | --- |
 | **Windows x64** | Windows 10+（静态 CRT，无需 VC++ 运行库） | `mdspdf-<version>-x86_64-pc-windows-msvc.zip` |
 | **Linux x86_64** | glibc 2.35+（Ubuntu 22.04+ 及兼容发行版） | `mdspdf-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| **Linux arm64** | glibc 2.35+（Ubuntu 22.04+ ARM64 / Graviton） | `mdspdf-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | **macOS arm64** | Apple Silicon，macOS 12.0+ | `mdspdf-<version>-aarch64-apple-darwin.tar.gz` |
+
+> **npm 预构建包（Node / Bun / TypeScript 工具链）**：发布工作流通过 `xtask/npm_pack.py` 组装 `@mdspdf/cli` 及其平台 `optionalDependencies`（`@mdspdf/cli-win32-x64`、`@mdspdf/cli-linux-x64-gnu`、`@mdspdf/cli-linux-arm64-gnu`、`@mdspdf/cli-darwin-arm64`）。
 
 **AI Agent 一键安装 Prompt**（直接复制发给你的 Agent 自动完成安装）：
 
@@ -127,7 +130,7 @@ mdspdf decrypt locked.pdf --password-file user.txt -o unlocked.pdf
 - **结构化 `--json` 输出**：独占 `stdout`（诊断写 `stderr`），返回页码、标题、表格与图片坐标索引，方便按需精准读取。
 - **自愈式报错**：子命令或参数有误时返回经校验的可重试 `suggestions` 数组与语义化退出码（`0` 成功、`2` 参数/保护、`3` 文件/密码、`4` 需 OCR、`7` 部分交付、`8` 缺 Pandoc）。
 - **省 Token 工作流**：先用 `info --outline` 或 `search` 定位，再用 `--max-tokens` 和 `--visual-hints` 受控提取正文，对图表、公式或扫描页按需调用 `render --crop` 局部看图。
-- **默认安全护栏**：默认拒绝覆盖、改写前检查数字签名、拒绝明文密码参数、工作进程隔离执行、产物原子提交。
+- **默认安全护栏**：构建期禁用 V8/XFA、在沙箱化工作进程中隔离 PDF 解析（环境变量白名单 + Linux seccomp-BPF / macOS Seatbelt）、自动过滤隐藏/低对比度文本并输出 `hidden_text_filtered` 提示词注入审计告警，默认拒绝覆盖、改写前检查数字签名、拒绝明文密码参数并原子提交产物。
 - **盲测表现**：在 OpenCode、Claude Code 与 Codex CLI（各 3 模型）的 189 项新会话盲测中，**首条命令通过率 78.3%**，**一次帮助内通过率 97.4%**，**最终验证通过率 99.5%**（[详细结果](docs/test/全命令-Agent盲测-三模型复测.md)）。
 
 ## 命令文档

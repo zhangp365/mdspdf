@@ -845,6 +845,8 @@ fn cross_page_continuation_merge_deduplicates_header_across_three_pages() {
                 media_box: BBox::new(0.0, 0.0, 595.0, 842.0),
                 headers_footers: Vec::new(),
                 stats: Default::default(),
+                hidden_text: Default::default(),
+                has_dense_math: false,
             })
             .collect(),
     };

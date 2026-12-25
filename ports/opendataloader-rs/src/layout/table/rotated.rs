@@ -514,6 +514,8 @@ fn build_local_bundle(
             images: local_images,
             links: local_links,
             replacement_char_ratio: filtered.replacement_char_ratio,
+            hidden_text: filtered.hidden_text,
+            has_dense_math: filtered.has_dense_math,
         },
         orig_line_indices,
         orig_image_indices,

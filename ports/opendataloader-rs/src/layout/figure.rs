@@ -2784,6 +2784,8 @@ mod tests {
             images: Vec::new(),
             links: Vec::new(),
             replacement_char_ratio: 0.0,
+            hidden_text: crate::model::HiddenTextAudit::default(),
+            has_dense_math: false,
         }
     }
 

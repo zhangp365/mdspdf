@@ -12,7 +12,7 @@ pub use markdown::{
 };
 
 #[cfg(feature = "pdfium")]
-use model::{AssetExportConfig, ImageAssetSink};
+use model::{AssetExportConfig, DocumentProbe, ImageAssetSink};
 use model::{ExtractError, LayoutConfig, PageIndex, PdfPrimitiveSource, RawDocument};
 use std::path::Path;
 
@@ -117,4 +117,22 @@ pub fn extract_bytes_with_assets(
     sink: &mut dyn ImageAssetSink,
 ) -> Result<DocumentOutput, ExtractError> {
     pdfium::extract_bytes_with_assets(bytes, pages, layout_config, md_config, asset_config, sink)
+}
+
+#[cfg(feature = "pdfium")]
+pub fn probe_file(
+    path: &Path,
+    pages: Option<&[PageIndex]>,
+    deep: bool,
+) -> Result<DocumentProbe, ExtractError> {
+    pdfium::probe_document_file(path, pages, deep)
+}
+
+#[cfg(feature = "pdfium")]
+pub fn probe_bytes(
+    bytes: &[u8],
+    pages: Option<&[PageIndex]>,
+    deep: bool,
+) -> Result<DocumentProbe, ExtractError> {
+    pdfium::probe_document_bytes(bytes, pages, deep)
 }

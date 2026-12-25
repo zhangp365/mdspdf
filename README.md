@@ -60,7 +60,10 @@ Download the prebuilt single-file archive for your platform from [GitHub Release
 | --- | --- | --- |
 | **Windows x64** | Windows 10+ (static CRT, no VC++ redist needed) | `mdspdf-<version>-x86_64-pc-windows-msvc.zip` |
 | **Linux x86_64** | glibc 2.35+ (Ubuntu 22.04+ and compatible) | `mdspdf-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| **Linux arm64** | glibc 2.35+ (Ubuntu 22.04+ ARM64 / Graviton) | `mdspdf-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | **macOS arm64** | Apple Silicon, macOS 12.0+ | `mdspdf-<version>-aarch64-apple-darwin.tar.gz` |
+
+> **npm prebuilt packages (Node / Bun / TypeScript harnesses)**: Release workflows assemble `@mdspdf/cli` with platform `optionalDependencies` (`@mdspdf/cli-win32-x64`, `@mdspdf/cli-linux-x64-gnu`, `@mdspdf/cli-linux-arm64-gnu`, `@mdspdf/cli-darwin-arm64`) via `xtask/npm_pack.py`.
 
 **Quick install prompt for AI Agents** (copy and paste to let your Agent install automatically):
 
@@ -127,7 +130,7 @@ Put `mdspdf` on your `PATH` and tell **Claude Code**, **Codex CLI**, **OpenCode*
 - **Structured `--json` output**: Owns `stdout` exclusively (diagnostics go to `stderr`) and includes page, heading, table, and image coordinate indexes for fast targeted reads.
 - **Self-healing errors**: Unknown subcommands or flags return validated, runnable `suggestions` arrays alongside semantic exit codes (`0` ok, `2` usage/guard, `3` input/password, `4` `needs_ocr`, `7` partial, `8` missing Pandoc).
 - **Agent-friendly reading flow**: Start with `info --outline` or `search`, pull bounded Markdown with `--max-tokens` and `--visual-hints`, then call `render --crop` on charts, math, or scanned pages.
-- **Safety by default**: Refuses accidental overwrites, checks for digital signatures before rewriting, rejects plaintext password flags, runs PDF parsing in isolated workers, and commits outputs atomically.
+- **Safety by default**: Disables V8/XFA at build time, isolates PDF parsing in sandboxed workers (allowlisted env + Linux seccomp-BPF / macOS Seatbelt), filters hidden/low-contrast text with `hidden_text_filtered` prompt-injection audit warnings, refuses accidental overwrites, checks digital signatures before rewriting, rejects plaintext password flags, and commits outputs atomically.
 - **Blind-tested**: Across 189 fresh-session trials on OpenCode, Claude Code, and Codex CLI (3 models each), **78.3% passed on the first command**, **97.4% within one help call**, and **99.5% passed final verification** ([results](docs/test/全命令-Agent盲测-三模型复测.md)).
 
 ## Command Reference

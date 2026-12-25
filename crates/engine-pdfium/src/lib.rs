@@ -3,18 +3,23 @@ mod encoding;
 mod render;
 use encoding::{Completion, EncodeTask, EncodingQueue};
 use mdspdf_core::{
-    BaselineReport, ErrorCode, ExportedImageSummary, ExtractedDocument, ExtractedPage, Failure,
-    HeadingLocation, ImageExportOptions, ImageItem, ImageKind, LineRange, MarkdownIndexEntries,
-    PageNumber, TableContinuation, TableLocation, TextExtractOptions, TextExtractor, versions,
+    BaselineReport, DocumentProbeReport, ErrorCode, ExportedImageSummary, ExtractedDocument,
+    ExtractedPage, Failure, HeadingLocation, HiddenTextSummary, ImageExportOptions, ImageItem,
+    ImageKind, LineRange, MarkdownIndexEntries, OutlineNode, PageNumber, PageProfileEntry,
+    PageSearchInput, SearchFileOutcome, SearchMatcher, SearchQuery, TableContinuation,
+    TableLocation, TextExtractOptions, TextExtractor, collect_page_search_hits, section_for_page,
+    versions,
 };
 use opendataloader_rs::{
     DocumentOutput, MarkdownConfig,
     model::{
-        AssetExportConfig, AssetWriteResult, ExportImagePayload, ExportedPixelFormat, ExtractError,
-        ImageAssetSink, ImageFingerprint, LayoutConfig, OwnedExportImagePayload, PageIndex,
+        AssetExportConfig, AssetWriteResult, DocumentProbe, ExportImagePayload,
+        ExportedPixelFormat, ExtractError, HiddenTextAudit, ImageAssetSink, ImageFingerprint,
+        LayoutConfig, OwnedExportImagePayload, PageIndex,
     },
+    pdfium::{visit_search_text_bytes, visit_search_text_file},
 };
-pub use render::RenderDestination;
+pub use render::{RenderDestination, RenderOptions};
 use serde_json::json;
 use std::{
     collections::HashMap,
@@ -133,6 +138,48 @@ impl TextExtractor for PdfiumEngine {
         let started = Instant::now();
         let output = opendataloader_rs::extract_bytes(input, None)?;
         Ok(to_baseline_report(output, started.elapsed().as_millis()))
+    }
+
+    fn probe(
+        &self,
+        input: &Path,
+        pages: Option<&[PageNumber]>,
+        deep: bool,
+    ) -> Result<DocumentProbeReport> {
+        let indices = pages.map(to_page_indices);
+        let probe = opendataloader_rs::probe_file(input, indices.as_deref(), deep)?;
+        Ok(to_probe_report(probe))
+    }
+
+    fn probe_memory(
+        &self,
+        input: &[u8],
+        pages: Option<&[PageNumber]>,
+        deep: bool,
+    ) -> Result<DocumentProbeReport> {
+        let indices = pages.map(to_page_indices);
+        let probe = opendataloader_rs::probe_bytes(input, indices.as_deref(), deep)?;
+        Ok(to_probe_report(probe))
+    }
+
+    fn search(
+        &self,
+        input: &Path,
+        display_file: &str,
+        pages: Option<&[PageNumber]>,
+        query: &SearchQuery,
+    ) -> Result<SearchFileOutcome> {
+        run_search(SearchSource::File(input), display_file, pages, query)
+    }
+
+    fn search_memory(
+        &self,
+        input: &[u8],
+        display_file: &str,
+        pages: Option<&[PageNumber]>,
+        query: &SearchQuery,
+    ) -> Result<SearchFileOutcome> {
+        run_search(SearchSource::Memory(input), display_file, pages, query)
     }
 }
 
@@ -367,6 +414,8 @@ fn to_extracted_pages(output: DocumentOutput) -> Vec<ExtractedPage> {
             has_filtered_empty_output: page.has_filtered_empty_output,
             is_visual_only: page.is_visual_only,
             has_inline_image: page.has_inline_image,
+            has_dense_math: page.has_dense_math,
+            hidden_text: to_hidden_summary(page.hidden_text),
             index: page
                 .index
                 .map(|index| to_index(page.page.one_based(), index)),
@@ -429,6 +478,110 @@ fn to_index(
             })
             .collect(),
     }
+}
+
+fn to_hidden_summary(audit: HiddenTextAudit) -> HiddenTextSummary {
+    HiddenTextSummary {
+        tiny_chars: audit.tiny_chars,
+        out_of_page_chars: audit.out_of_page_chars,
+        invisible_mode_chars: audit.invisible_mode_chars,
+        low_contrast_chars: audit.low_contrast_chars,
+        dropped_spans: audit.dropped_spans,
+    }
+}
+
+fn to_outline_nodes(items: Vec<opendataloader_rs::model::OutlineItem>) -> Vec<OutlineNode> {
+    items
+        .into_iter()
+        .map(|item| OutlineNode {
+            title: item.title,
+            level: item.level,
+            page: item.page.map(PageIndex::one_based),
+        })
+        .collect()
+}
+
+fn to_probe_report(probe: DocumentProbe) -> DocumentProbeReport {
+    DocumentProbeReport {
+        page_count: probe.page_count,
+        scanned_pages: probe.scanned_pages,
+        scan_mode: probe.scan_mode.as_str().to_owned(),
+        estimated_tokens: probe.estimated_tokens,
+        outline: to_outline_nodes(probe.outline),
+        pages: probe
+            .pages
+            .into_iter()
+            .map(|page| PageProfileEntry {
+                page: page.page.one_based(),
+                char_count: page.char_count,
+                estimated_tokens: page.estimated_tokens,
+                needs_ocr: page.needs_ocr,
+                is_visual_only: page.is_visual_only,
+                has_encoding_issues: page.has_encoding_issues,
+                has_ocr_text_layer: page.has_ocr_text_layer,
+                has_vector_outlined_text: page.has_vector_outlined_text,
+                has_dense_math: page.has_dense_math,
+                has_dense_table: page.has_dense_table,
+                hidden_text: to_hidden_summary(page.hidden_text),
+            })
+            .collect(),
+    }
+}
+
+enum SearchSource<'a> {
+    File(&'a Path),
+    Memory(&'a [u8]),
+}
+
+fn run_search(
+    source: SearchSource<'_>,
+    display_file: &str,
+    pages: Option<&[PageNumber]>,
+    query: &SearchQuery,
+) -> Result<SearchFileOutcome> {
+    let matcher = SearchMatcher::compile(query)?;
+    let indices = pages.map(to_page_indices);
+    let max_matches = query.max_matches.get();
+    let context = query.context_lines.get();
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    let visit_fn = |page: PageIndex, text: &str| -> Result<bool, anyhow::Error> {
+        let remaining = max_matches.saturating_sub(matches.len());
+        if collect_page_search_hits(
+            &matcher,
+            PageSearchInput {
+                file: display_file,
+                page: page.one_based(),
+                section: None,
+                text,
+            },
+            context,
+            remaining,
+            &mut matches,
+        ) {
+            truncated = true;
+            return Ok(false);
+        }
+        Ok(true)
+    };
+    let (page_count, raw_outline) = match source {
+        SearchSource::File(path) => visit_search_text_file(path, indices.as_deref(), visit_fn)?,
+        SearchSource::Memory(bytes) => {
+            visit_search_text_bytes(bytes, indices.as_deref(), visit_fn)?
+        }
+    };
+    let outline = to_outline_nodes(raw_outline);
+    if !outline.is_empty() {
+        for hit in &mut matches {
+            hit.section = section_for_page(&outline, hit.page);
+        }
+    }
+    Ok(SearchFileOutcome {
+        file: display_file.to_owned(),
+        pages: page_count,
+        matches,
+        truncated,
+    })
 }
 
 fn to_baseline_report(output: DocumentOutput, elapsed_ms: u128) -> BaselineReport {

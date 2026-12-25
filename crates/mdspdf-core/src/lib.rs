@@ -1,5 +1,6 @@
 pub mod cancel;
 pub mod console;
+mod explore;
 mod output;
 mod pages;
 mod password;
@@ -12,6 +13,13 @@ mod traits;
 mod types;
 pub mod versions;
 
+pub use explore::{
+    ContextLines, CropBox, DEFAULT_SEARCH_CONTEXT, DEFAULT_SEARCH_MAX_MATCHES, DocumentProbeReport,
+    HiddenTextSummary, MAX_SEARCH_CONTEXT, MAX_SEARCH_MAX_MATCHES, MaxChars, MaxMatches,
+    OutlineNode, PageProfileCompact, PageProfileEntry, PageSearchInput, SearchFileOutcome,
+    SearchHit, SearchMatcher, SearchQuery, VisualFallback, collect_page_search_hits,
+    compact_page_ranges, section_for_page,
+};
 pub use output::{
     DirectoryOutput, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, Output, OutputError, create_task_dir,
     display_clean_path,

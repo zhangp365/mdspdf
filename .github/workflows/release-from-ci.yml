@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'CI run ID (leave empty to automatically pick latest successful CI run with all 3 platforms)'
+        description: 'CI run ID (leave empty to automatically pick latest successful CI run with all 4 platforms)'
         type: string
         required: false
         default: ''
@@ -39,7 +39,7 @@ jobs:
         with:
           ref: ${{ steps.resolve.outputs.head_sha }}
           path: ci-checkout
-      - name: Download 3-platform artifacts from CI run
+      - name: Download 4-platform artifacts from CI run
         uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}

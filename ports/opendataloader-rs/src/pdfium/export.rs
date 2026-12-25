@@ -1229,6 +1229,8 @@ mod tests {
                 nodes,
                 headers_footers: Vec::new(),
                 stats: PageStats::default(),
+                hidden_text: crate::model::HiddenTextAudit::default(),
+                has_dense_math: false,
             }
         };
         let doc = LayoutDocument {

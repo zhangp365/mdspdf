@@ -68,6 +68,15 @@ LINUX_X64 = Platform(
     executable="mdspdf",
     package_ext=".tar.gz",
 )
+LINUX_ARM64 = Platform(
+    triple="aarch64-unknown-linux-gnu",
+    os="linux",
+    cpu="arm64",
+    archive=_unix_archive,
+    pdfium_primary="libpdfium.a",
+    executable="mdspdf",
+    package_ext=".tar.gz",
+)
 MACOS_ARM64 = Platform(
     triple="aarch64-apple-darwin",
     os="mac",
@@ -78,7 +87,7 @@ MACOS_ARM64 = Platform(
     package_ext=".tar.gz",
 )
 
-PLATFORMS = {p.triple: p for p in (WINDOWS_X64, LINUX_X64, MACOS_ARM64)}
+PLATFORMS = {p.triple: p for p in (WINDOWS_X64, LINUX_X64, LINUX_ARM64, MACOS_ARM64)}
 
 
 def host_platform(system: str | None = None, machine: str | None = None) -> Platform:
@@ -88,6 +97,8 @@ def host_platform(system: str | None = None, machine: str | None = None) -> Plat
         return WINDOWS_X64
     if plat.startswith("linux") and arch in ("x86_64", "amd64"):
         return LINUX_X64
+    if plat.startswith("linux") and arch in ("aarch64", "arm64"):
+        return LINUX_ARM64
     if plat == "darwin" and arch in ("arm64", "aarch64"):
         return MACOS_ARM64
     raise RuntimeError(f"不支持的宿主平台：{plat} ({arch})")

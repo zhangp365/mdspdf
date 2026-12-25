@@ -5,12 +5,18 @@ mod geom;
 mod handles;
 mod links;
 mod objects;
+mod outline;
+mod probe;
 mod raster_text;
 mod render;
 mod text;
 mod watermark;
 
-pub use render::{RasterPage, RasterSource, render_pages};
+pub use probe::{
+    estimate_tokens, probe_document_bytes, probe_document_file, visit_search_text_bytes,
+    visit_search_text_file,
+};
+pub use render::{RasterPage, RasterSource, render_pages, render_pages_with_crop};
 
 use crate::{
     layout,

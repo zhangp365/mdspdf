@@ -1,5 +1,6 @@
 mod content;
 mod content_index;
+mod explore;
 mod images;
 mod pdf_ops;
 pub(crate) mod text;
@@ -8,9 +9,10 @@ use content::*;
 use engine_pdfium::PdfiumEngine;
 use engine_qpdf::QpdfEngine;
 use mdspdf_core::{
-    DecryptedPdf, ErrorCode, Failure, ImageFormat, Operation, PageNumber, PageOrder, PageSelection,
-    Password, PdfEngine, PdfInspection, PdfSource, RenderDpi, Rotation, SplitChunkSize,
-    TextExtractOptions, TextExtractor, display_clean_path, versions,
+    CropBox, DecryptedPdf, DocumentProbeReport, ErrorCode, Failure, ImageFormat, MaxChars,
+    Operation, PageNumber, PageOrder, PageSelection, Password, PdfEngine, PdfInspection, PdfSource,
+    RenderDpi, Rotation, SearchQuery, SplitChunkSize, TextExtractOptions, TextExtractor,
+    display_clean_path, versions,
 };
 use pdf_ops::*;
 use serde::{Deserialize, Serialize};
@@ -48,7 +50,12 @@ pub enum PdfTarget {
 
 #[derive(Serialize, Deserialize)]
 pub enum TaskSpec {
-    Info,
+    Info {
+        #[serde(default)]
+        pages: Option<String>,
+        #[serde(default)]
+        deep: bool,
+    },
     Validate,
     Merge,
     ExtractPages {
@@ -74,6 +81,8 @@ pub enum TaskSpec {
         keep_watermarks: bool,
         page_markers: bool,
         json_index: bool,
+        #[serde(default)]
+        max_chars: Option<MaxChars>,
     },
     ExtractImages {
         pages: Option<String>,
@@ -83,6 +92,8 @@ pub enum TaskSpec {
         format: ImageFormat,
         dpi: RenderDpi,
         directory: bool,
+        #[serde(default)]
+        crop: Option<CropBox>,
     },
     ConvertPdf {
         pages: Option<String>,
@@ -93,6 +104,15 @@ pub enum TaskSpec {
         target: PdfTarget,
         page_markers: bool,
         json_index: bool,
+        #[serde(default)]
+        max_chars: Option<MaxChars>,
+        #[serde(default)]
+        visual_hints: bool,
+    },
+    Search {
+        query: SearchQuery,
+        #[serde(default)]
+        pages: Option<String>,
     },
     Baseline,
 }
@@ -100,7 +120,7 @@ pub enum TaskSpec {
 impl TaskSpec {
     pub fn operation(&self) -> Operation {
         match self {
-            Self::Info => Operation::Info,
+            Self::Info { .. } => Operation::Info,
             Self::Validate => Operation::Validate,
             Self::Merge => Operation::Merge,
             Self::ExtractPages { .. } => Operation::ExtractPages,
@@ -113,17 +133,20 @@ impl TaskSpec {
             Self::ExtractImages { .. } => Operation::ExtractImages,
             Self::Render { .. } => Operation::Render,
             Self::ConvertPdf { .. } => Operation::Convert,
+            Self::Search { .. } => Operation::Search,
             Self::Baseline => Operation::Baseline,
         }
     }
     fn pages(&self) -> Option<&str> {
         match self {
             Self::ExtractPages { pages } => Some(pages),
-            Self::Rotate { pages, .. }
+            Self::Info { pages, .. }
+            | Self::Rotate { pages, .. }
             | Self::ExtractText { pages, .. }
             | Self::ExtractImages { pages }
             | Self::Render { pages, .. }
-            | Self::ConvertPdf { pages, .. } => pages.as_deref(),
+            | Self::ConvertPdf { pages, .. }
+            | Self::Search { pages, .. } => pages.as_deref(),
             _ => None,
         }
     }
@@ -196,12 +219,25 @@ impl Job {
     ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
         let options = TextExtractOptions {
             collect_index,
-            filter_watermarks: self.spec.filter_watermarks() || matches!(self.spec, TaskSpec::Info),
+            filter_watermarks: self.spec.filter_watermarks()
+                || matches!(self.spec, TaskSpec::Info { .. }),
         };
         if let Some(bytes) = &self.decrypted {
             extractor.extract_memory_with_options(bytes.as_ref(), pages, options)
         } else {
             extractor.extract_with_options(&self.inputs[0], pages, options)
+        }
+    }
+    fn probe(
+        &self,
+        extractor: &dyn TextExtractor,
+        pages: Option<&[PageNumber]>,
+        deep: bool,
+    ) -> Result<DocumentProbeReport> {
+        if let Some(bytes) = &self.decrypted {
+            extractor.probe_memory(bytes.as_ref(), pages, deep)
+        } else {
+            extractor.probe(&self.inputs[0], pages, deep)
         }
     }
     fn extract_with_images(
@@ -380,6 +416,20 @@ fn perform(
         password,
         decrypted: None,
     };
+    if matches!(task.spec, TaskSpec::Search { .. }) {
+        let mut report = json!({
+            "schema_version": 1,
+            "status": "ok",
+            "operation": Operation::Search.as_str(),
+            "outputs": [],
+            "engines": {"qpdf": versions::QPDF_VERSION},
+            "warnings": []
+        });
+        let mut warnings = Vec::new();
+        explore::run_search(&task, pdf, extractor, &mut report, &mut warnings)?;
+        report["warnings"] = json!(warnings);
+        return Ok(report);
+    }
     let strict = task.spec.operation().is_pdf_rewrite();
     let (inspections, mut warnings) = inspect_inputs(&task, pdf, strict)?;
     if task.spec.filter_watermarks()
@@ -389,7 +439,7 @@ fn perform(
     } else if inspections[0].encrypted
         && matches!(
             task.spec,
-            TaskSpec::Info
+            TaskSpec::Info { .. }
                 | TaskSpec::ConvertPdf { .. }
                 | TaskSpec::ExtractText { .. }
                 | TaskSpec::Render { .. }
@@ -506,7 +556,7 @@ fn dispatch(
     warnings: &mut Vec<Value>,
 ) -> Result<()> {
     match task.spec.operation() {
-        Operation::Info => run_info(task, &inspections[0], extractor, report, warnings)?,
+        Operation::Info => explore::run_info(task, &inspections[0], extractor, report, warnings)?,
         Operation::Merge => run_merge(task, inspections, pdf, report)?,
         Operation::ExtractPages => run_extract_pages(task, &inspections[0], pdf, report)?,
         Operation::Split => run_split(task, &inspections[0], pdf, report)?,
@@ -542,13 +592,12 @@ fn dispatch(
 }
 
 fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()> {
-    use engine_pdfium::RenderDestination;
-
     let TaskSpec::Render {
         pages,
         format,
         dpi,
         directory,
+        crop,
     } = &task.spec
     else {
         unreachable!("render dispatch requires a render task")
@@ -556,21 +605,27 @@ fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()
     let pages = PageSelection::parse(pages.as_deref(), info.pages, PageOrder::Set)?;
     let output = task.output.as_deref().context("missing render output")?;
     let destination = if *directory {
-        RenderDestination::Directory(output)
+        engine_pdfium::RenderDestination::Directory(output)
     } else {
-        RenderDestination::File(output)
+        engine_pdfium::RenderDestination::File(output)
     };
     let rendered = PdfiumEngine.render(
         &task.inputs[0],
         task.decrypted.as_ref().map(AsRef::as_ref),
         pages.as_slice(),
         destination,
-        *dpi,
-        *format,
+        engine_pdfium::RenderOptions {
+            dpi: *dpi,
+            format: *format,
+            crop: *crop,
+        },
     )?;
     report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
     report["format"] = json!(format);
     report["dpi"] = json!(dpi);
+    if let Some(crop) = crop {
+        report["crop"] = json!(crop);
+    }
     report["pages"] = json!(rendered);
     Ok(())
 }

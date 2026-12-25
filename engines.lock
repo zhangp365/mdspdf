@@ -42,6 +42,10 @@
       "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-linux-amd64.tar.gz",
       "sha256": "e0f8af62d0f267d22baa5bcefe6d5dda3a097ccc60de794b759fe03159923244"
     },
+    "linux_arm64_test_archive": {
+      "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-linux-arm64.tar.gz",
+      "sha256": "55413dfb0c1aec861641fe858f1f73e84848f3db497b1c0c02e62887ea76f4a4"
+    },
     "macos_arm64_test_archive": {
       "url": "https://github.com/jgm/pandoc/releases/download/3.10/pandoc-3.10-arm64-macOS.zip",
       "sha256": "d9cad01d96ae774a0dc8c8c45bb1ad3e4c5ff2cc2e24f45958f5f9b7974aee34"
@@ -84,6 +88,19 @@
       "x86_64-unknown-linux-gnu": {
         "url": "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-linux-x64-static.tgz",
         "sha256": "13908bb2d40a6e017c4c5a6a7baecc6efd7b1c30392c8a79e80072d2b48b18eb",
+        "archives": [
+          "libpdfium.a",
+          "libc++.a",
+          "libc++abi.a"
+        ],
+        "cxx_runtime": "bundled static libc++ (std::__Cr), qpdf uses static libstdc++",
+        "glibc_max": "2.35",
+        "linker": "Rust bundled LLD (CREL support required)",
+        "isolate_cxx_runtime": true
+      },
+      "aarch64-unknown-linux-gnu": {
+        "url": "https://github.com/kognitos/pdfium-static/releases/download/chromium/7809/pdfium-linux-arm64-static.tgz",
+        "sha256": "abe1c3d5b168ec2baaafc7a8fcddfda1a09417f39199c7993fd28d34d3a7f70e",
         "archives": [
           "libpdfium.a",
           "libc++.a",

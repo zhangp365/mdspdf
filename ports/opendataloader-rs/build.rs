@@ -7,6 +7,7 @@ use std::{
 enum NativeTarget {
     WindowsX64,
     LinuxX64,
+    LinuxArm64,
     MacosArm64,
 }
 
@@ -15,6 +16,7 @@ impl NativeTarget {
         match triple {
             "x86_64-pc-windows-msvc" => Self::WindowsX64,
             "x86_64-unknown-linux-gnu" => Self::LinuxX64,
+            "aarch64-unknown-linux-gnu" => Self::LinuxArm64,
             "aarch64-apple-darwin" => Self::MacosArm64,
             other => panic!("不支持的目标平台：{other}"),
         }
@@ -23,14 +25,14 @@ impl NativeTarget {
     fn static_lib(self, name: &str) -> String {
         match self {
             Self::WindowsX64 => format!("{name}.lib"),
-            Self::LinuxX64 | Self::MacosArm64 => format!("lib{name}.a"),
+            Self::LinuxX64 | Self::LinuxArm64 | Self::MacosArm64 => format!("lib{name}.a"),
         }
     }
 
     fn pdfium_archives(self) -> &'static [&'static str] {
         match self {
             Self::WindowsX64 | Self::MacosArm64 => &["pdfium"],
-            Self::LinuxX64 => &["pdfium", "c++", "c++abi"],
+            Self::LinuxX64 | Self::LinuxArm64 => &["pdfium", "c++", "c++abi"],
         }
     }
 }
@@ -78,7 +80,7 @@ fn link_system_deps(target: NativeTarget) {
                 println!("cargo:rustc-link-lib={name}");
             }
         }
-        NativeTarget::LinuxX64 => {
+        NativeTarget::LinuxX64 | NativeTarget::LinuxArm64 => {
             for name in ["pthread", "dl", "m"] {
                 println!("cargo:rustc-link-lib={name}");
             }

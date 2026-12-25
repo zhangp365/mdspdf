@@ -271,7 +271,7 @@ fn dispatch(
         return render_licenses(json, args.summary);
     }
     let report = app::execute(&args, &route, raw)?;
-    render_result(route.operation, &report, json)
+    render_result(route.operation, &args, &report, json)
 }
 
 fn render_licenses(json: bool, summary: bool) -> Result<u8, Failure> {
@@ -323,6 +323,7 @@ fn run_help(raw: &[OsString], help_index: usize) -> Result<u8, Failure> {
 
 fn render_result(
     operation: Operation,
+    args: &cli::Args,
     report: &serde_json::Value,
     json: bool,
 ) -> Result<u8, Failure> {
@@ -337,17 +338,10 @@ fn render_result(
         return Ok(code);
     }
     if operation == Operation::Info {
-        let text = format!(
-            "{} pages; PDF {}; encrypted: {}\nTitle: {}\nAuthor: {}\nPages needing OCR: {}; visual-only pages: {}; signatures: {}\n",
-            report["pages"],
-            report["pdf_version"].as_str().unwrap_or("?"),
-            report["encrypted"],
-            report["metadata"]["Title"].as_str().unwrap_or("(not set)"),
-            report["metadata"]["Author"].as_str().unwrap_or("(not set)"),
-            report["pages_needing_ocr"],
-            report["visual_only_pages"],
-            report["signatures"]
-        );
+        let text = format_info_text(report, args.outline);
+        let _ = console::write_stdout_text(&text);
+    } else if operation == Operation::Search {
+        let text = format_search_text(report);
         let _ = console::write_stdout_text(&text);
     } else if operation == Operation::Doctor {
         let pretty = serde_json::to_string_pretty(report)
@@ -362,6 +356,109 @@ fn render_result(
         let _ = console::write_stderr_text(&format!("Warning: {warning}\n"));
     }
     Ok(code)
+}
+
+fn format_info_text(report: &serde_json::Value, outline_only: bool) -> String {
+    let outline = report["outline"].as_array();
+    if outline_only {
+        return format_outline_lines(outline);
+    }
+    let mut text = format!(
+        "{} pages; PDF {}; encrypted: {}\nTitle: {}\nAuthor: {}\nPages needing OCR: {}; visual-only pages: {}; signatures: {}\n",
+        report["pages"],
+        report["pdf_version"].as_str().unwrap_or("?"),
+        report["encrypted"],
+        report["metadata"]["Title"].as_str().unwrap_or("(not set)"),
+        report["metadata"]["Author"].as_str().unwrap_or("(not set)"),
+        report["pages_needing_ocr"],
+        report["visual_only_pages"],
+        report["signatures"]
+    );
+    if let Some(tokens) = report["estimated_tokens"].as_u64() {
+        text.push_str(&format!(
+            "Estimated tokens: ~{tokens} (scan: {})\n",
+            report["scan_mode"].as_str().unwrap_or("full")
+        ));
+    }
+    if let Some(items) = outline
+        && !items.is_empty()
+    {
+        text.push_str(&format!("Outline ({} entries):\n", items.len()));
+        text.push_str(&format_outline_lines(Some(items)));
+    }
+    text
+}
+
+fn format_outline_lines(outline: Option<&Vec<serde_json::Value>>) -> String {
+    let Some(items) = outline.filter(|list| !list.is_empty()) else {
+        return "(no outline)\n".to_owned();
+    };
+    let mut out = String::new();
+    for item in items.iter().take(64) {
+        let level = item["level"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
+        let indent = "  ".repeat(level.min(8));
+        let title = item["title"].as_str().unwrap_or("");
+        if let Some(page) = item["page"].as_u64() {
+            out.push_str(&format!("{indent}- {title} (p.{page})\n"));
+        } else {
+            out.push_str(&format!("{indent}- {title}\n"));
+        }
+    }
+    if items.len() > 64 {
+        out.push_str(&format!(
+            "... ({} more outline entries; pass --json for full outline)\n",
+            items.len() - 64
+        ));
+    }
+    out
+}
+
+fn format_search_text(report: &serde_json::Value) -> String {
+    let Some(matches) = report["matches"].as_array() else {
+        return String::new();
+    };
+    if matches.is_empty() {
+        return String::new();
+    }
+    let multi = report["files_searched"].as_u64().unwrap_or(1) > 1;
+    let mut out = String::new();
+    for hit in matches {
+        let prefix = if multi {
+            format!("{}:", hit["file"].as_str().unwrap_or(""))
+        } else {
+            String::new()
+        };
+        let page = hit["page"].as_u64().unwrap_or(0);
+        let section = hit["section"]
+            .as_str()
+            .map(|s| format!(" [{s}]"))
+            .unwrap_or_default();
+        if let Some(before) = hit["context_before"].as_array() {
+            for line in before {
+                if let Some(text) = line.as_str() {
+                    out.push_str(&format!("{prefix}p.{page}- {text}\n"));
+                }
+            }
+        }
+        out.push_str(&format!(
+            "{prefix}p.{page}{section}: {}\n",
+            hit["text"].as_str().unwrap_or("")
+        ));
+        if let Some(after) = hit["context_after"].as_array() {
+            for line in after {
+                if let Some(text) = line.as_str() {
+                    out.push_str(&format!("{prefix}p.{page}- {text}\n"));
+                }
+            }
+        }
+    }
+    if report["truncated"].as_bool().unwrap_or(false) {
+        out.push_str(&format!(
+            "[Truncated at {} matches; pass -m/--max-matches N to see more]\n",
+            matches.len()
+        ));
+    }
+    out
 }
 
 fn output_summary(operation: Operation, report: &serde_json::Value) -> Option<String> {

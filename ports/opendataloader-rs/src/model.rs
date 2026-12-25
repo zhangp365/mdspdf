@@ -759,6 +759,127 @@ impl DocumentReadabilityKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HiddenTextAudit {
+    pub tiny_chars: u32,
+    pub out_of_page_chars: u32,
+    pub invisible_mode_chars: u32,
+    pub low_contrast_chars: u32,
+    pub dropped_spans: u32,
+}
+
+impl HiddenTextAudit {
+    pub const SUSPICIOUS_CHAR_THRESHOLD: u32 = 20;
+
+    pub const fn total_chars(self) -> u32 {
+        self.tiny_chars
+            .saturating_add(self.out_of_page_chars)
+            .saturating_add(self.invisible_mode_chars)
+            .saturating_add(self.low_contrast_chars)
+    }
+
+    pub const fn is_suspicious(self) -> bool {
+        self.total_chars() >= Self::SUSPICIOUS_CHAR_THRESHOLD
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.tiny_chars = self.tiny_chars.saturating_add(other.tiny_chars);
+        self.out_of_page_chars = self
+            .out_of_page_chars
+            .saturating_add(other.out_of_page_chars);
+        self.invisible_mode_chars = self
+            .invisible_mode_chars
+            .saturating_add(other.invisible_mode_chars);
+        self.low_contrast_chars = self
+            .low_contrast_chars
+            .saturating_add(other.low_contrast_chars);
+        self.dropped_spans = self.dropped_spans.saturating_add(other.dropped_spans);
+    }
+
+    pub fn reasons(self) -> Vec<&'static str> {
+        let mut list = Vec::new();
+        if self.tiny_chars > 0 {
+            list.push("tiny_font");
+        }
+        if self.out_of_page_chars > 0 {
+            list.push("out_of_page");
+        }
+        if self.invisible_mode_chars > 0 {
+            list.push("invisible_render_mode");
+        }
+        if self.low_contrast_chars > 0 {
+            list.push("low_contrast");
+        }
+        list
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineItem {
+    pub title: String,
+    pub level: u8,
+    pub page: Option<PageIndex>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeScanMode {
+    Full,
+    Fast,
+    Selected,
+}
+
+impl ProbeScanMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Fast => "fast",
+            Self::Selected => "selected",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageProfileSummary {
+    pub page: PageIndex,
+    pub char_count: u32,
+    pub cjk_char_count: u32,
+    pub estimated_tokens: u32,
+    pub needs_ocr: bool,
+    pub is_visual_only: bool,
+    pub has_encoding_issues: bool,
+    pub has_ocr_text_layer: bool,
+    pub has_vector_outlined_text: bool,
+    pub has_dense_math: bool,
+    pub has_dense_table: bool,
+    pub hidden_text: HiddenTextAudit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentProbe {
+    pub page_count: u32,
+    pub scanned_pages: u32,
+    pub scan_mode: ProbeScanMode,
+    pub estimated_tokens: u64,
+    pub outline: Vec<OutlineItem>,
+    pub pages: Vec<PageProfileSummary>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RenderCrop {
+    Normalized {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+    Points {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PageStats {
     pub total_chars: usize,
@@ -3032,6 +3153,8 @@ pub struct LayoutPage {
     pub nodes: Vec<LayoutNode>,
     pub headers_footers: Vec<HeaderFooter>,
     pub stats: PageStats,
+    pub hidden_text: HiddenTextAudit,
+    pub has_dense_math: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
