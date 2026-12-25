@@ -240,10 +240,7 @@ fn dispatch(
         })?;
         return advanced::execute(raw, index, cmd, json);
     }
-    let mut normalized = raw.to_vec();
-    if let Some((index, _)) = explicit {
-        normalized.remove(index);
-    }
+    let normalized = cli::normalize_for_parse(raw, explicit);
     let mut args = cli::Args::parse_args(&normalized)
         .map_err(|error| cli::parse_error(error, raw, explicit_cmd))?;
     if args.help {

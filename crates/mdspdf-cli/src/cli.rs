@@ -15,7 +15,7 @@ pub const HELP: &str = r#"mdspdf: Agent-oriented PDF CLI
 
 Examples:
   mdspdf info report.pdf [--deep] [--outline] [--json]
-  mdspdf search "revenue" report.pdf [-C 2] [--ignore-case] [--json]
+  mdspdf search "revenue" report.pdf [-i] [-C 2] [--json]
   mdspdf report.pdf -o report.md [--json] [--page-markers] [--max-tokens N]
   mdspdf render report.pdf --pages 16 -o page16.png --dpi 300 [--crop 0,0.5,1,0.5]
   mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
@@ -30,11 +30,11 @@ Commands: info, search, convert, render, extract-text, extract-images, extract, 
 Help: mdspdf help [COMMAND] or mdspdf COMMAND --help (also: qpdf --help, pandoc --help, --version)
 
 Common: -i FILE (or `-` stdin), -o FILE|DIR, -p/--pages N-M,odd,even,last,all, --json, --force, --timeout-seconds N (default: 60), --password-file FILE
-Info/Search: --outline, --deep; --ignore-case, -F, -C N, -m N
+Info/Search: --outline, --deep; -i/--ignore-case, -F, -C N, -m N
 Convert: -f/-t FORMAT (PDF -> GFM/MD/HTML/TXT/DOCX), --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --allow-partial, --visual-hints
   --page-markers: insert page labels (`<!-- page: N -->` in MD, `=== Page N ===` in text) and label MD image links
   --json: extract-text outputs page/line map; PDF->MD outputs page/heading/table/image index (stdout reserved for JSON)
-Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); -o DIR merges non-conflicting pages
+Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); single page accepts -o file.png, -o DIR merges non-conflicting pages
 PDF ops: split --every N; rotate --degrees 90|180|270; encrypt --user-password-file/--owner-password-file; signed PDFs require --ignore-signatures
 Exit codes: 0 ok | 1 internal | 2 invalid args | 3 input/password | 4 OCR required | 5 engine/IO | 6 timeout/limit | 7 partial | 8 missing dep | 130 interrupted
 "#;
@@ -168,10 +168,10 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --page 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 --format png -o pages/\nmdspdf extract in.pdf --images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp specified with -t or --format render whole pages. --images (alias: --embedded) and -t images extract embedded images."
         }
         Some(ExplicitCommand::Operation(Operation::Render)) => {
-            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--crop 0,0.5,1,0.5] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use a directory for multiple pages. --crop accepts x,y,w,h as 0..1 fractions, 0%..100%, or pt coordinates. Each page is limited to 8192 pixels per side and 40 megapixels."
+            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--crop 0,0.5,1,0.5] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use -o file.png for a single page/crop, or -o DIR/ for multiple pages (merges non-conflicting files). --crop accepts x,y,w,h as 0..1 fractions, 0%..100%, or pt coordinates. Each page is limited to 8192 pixels per side and 40 megapixels."
         }
         Some(ExplicitCommand::Operation(Operation::Search)) => {
-            "mdspdf search <PATTERN> in.pdf [more.pdf | dir/] [--pages 1-20] [--ignore-case] [-F/--fixed-strings] [-C 2] [-m 50] [--json]\nAliases: grep, find. Searches PDF text streams using regex or fixed strings, returning page numbers, outline sections, and context lines."
+            "mdspdf search <PATTERN> in.pdf [more.pdf | dir/] [--pages 1-20] [-i/--ignore-case] [-F/--fixed-strings] [-C 2] [-m 50] [--json]\nAliases: grep, find. Searches PDF text streams using regex or fixed strings, returning page numbers, outline sections, and context lines."
         }
         Some(ExplicitCommand::Operation(Operation::Info)) => {
             "mdspdf info in.pdf [--pages 1-20] [--outline] [--deep] [--json]\nShows page count, PDF version, title, author, estimated tokens, outline, page profile, encryption, OCR pages, and signatures; pass --json for full structured output."
@@ -324,7 +324,7 @@ fn option_name(arg: &OsStr) -> &[u8] {
 }
 
 // Yield arguments before `--`, skipping separate values of recognized options.
-fn argument_indices(raw: &[OsString]) -> impl Iterator<Item = usize> {
+fn argument_indices_inner(raw: &[OsString], short_i_is_flag: bool) -> impl Iterator<Item = usize> {
     let mut next = 1;
     std::iter::from_fn(move || {
         let index = next;
@@ -334,13 +334,118 @@ fn argument_indices(raw: &[OsString]) -> impl Iterator<Item = usize> {
         }
         next += 1;
         if arg.to_str().is_some_and(|text| {
-            VALUE_OPTIONS.contains(&text) || RAW_PASSWORD_OPTIONS.contains(&text)
+            !(short_i_is_flag && text == "-i")
+                && (VALUE_OPTIONS.contains(&text) || RAW_PASSWORD_OPTIONS.contains(&text))
         }) && raw.get(next).is_some_and(|value| value != "--")
         {
             next += 1;
         }
         Some(index)
     })
+}
+
+fn argument_indices(raw: &[OsString]) -> impl Iterator<Item = usize> {
+    argument_indices_inner(raw, false)
+}
+
+fn rewrite_search_short_i(arg: &OsStr) -> Option<Vec<OsString>> {
+    if arg == "-i" {
+        return Some(vec![OsString::from("--ignore-case")]);
+    }
+    let text = arg.to_str()?;
+    let short = text.strip_prefix('-')?;
+    if short.is_empty() || short.starts_with('-') {
+        return None;
+    }
+    let bytes = short.as_bytes();
+    let mut found_i = false;
+    let mut rest = String::with_capacity(short.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'i' => {
+                found_i = true;
+                idx += 1;
+            }
+            b'F' | b'h' | b'V' => {
+                rest.push(bytes[idx] as char);
+                idx += 1;
+            }
+            b'o' | b'f' | b't' | b'p' | b'C' | b'm' => {
+                rest.push_str(&short[idx..]);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if !found_i {
+        return None;
+    }
+    let mut out = vec![OsString::from("--ignore-case")];
+    if !rest.is_empty() {
+        out.push(OsString::from(format!("-{rest}")));
+    }
+    Some(out)
+}
+
+pub fn normalize_for_parse(
+    raw: &[OsString],
+    explicit: Option<(usize, ExplicitCommand)>,
+) -> Vec<OsString> {
+    let mut normalized = raw.to_vec();
+    let is_search = matches!(
+        explicit,
+        Some((_, ExplicitCommand::Operation(Operation::Search)))
+    );
+    if let Some((index, _)) = explicit {
+        normalized.remove(index);
+    }
+    if !is_search {
+        return normalized;
+    }
+    let mut out = Vec::with_capacity(normalized.len());
+    if let Some(first) = normalized.first() {
+        out.push(first.clone());
+    }
+    let mut idx = 1;
+    let mut after_double_dash = false;
+    while idx < normalized.len() {
+        let arg = &normalized[idx];
+        if after_double_dash {
+            out.push(arg.clone());
+            idx += 1;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            out.push(arg.clone());
+            idx += 1;
+            continue;
+        }
+        if let Some(rewritten) = rewrite_search_short_i(arg) {
+            let last_takes_value = rewritten
+                .last()
+                .and_then(|flag| flag.to_str())
+                .is_some_and(|text| VALUE_OPTIONS.contains(&text));
+            out.extend(rewritten);
+            idx += 1;
+            if last_takes_value && normalized.get(idx).is_some_and(|value| value != "--") {
+                out.push(normalized[idx].clone());
+                idx += 1;
+            }
+            continue;
+        }
+        out.push(arg.clone());
+        idx += 1;
+        if arg.to_str().is_some_and(|text| {
+            text != "-i" && (VALUE_OPTIONS.contains(&text) || RAW_PASSWORD_OPTIONS.contains(&text))
+        }) && normalized.get(idx).is_some_and(|value| value != "--")
+        {
+            out.push(normalized[idx].clone());
+            idx += 1;
+        }
+    }
+    out
 }
 
 impl Args {
@@ -480,7 +585,11 @@ fn parse_explicit_word(word: &str) -> Option<ExplicitCommand> {
 }
 
 pub fn requested_json(raw: &[OsString]) -> bool {
-    argument_indices(raw).any(|i| raw[i] == "--json")
+    let short_i_is_flag = matches!(
+        explicit(raw),
+        Some((_, ExplicitCommand::Operation(Operation::Search)))
+    );
+    argument_indices_inner(raw, short_i_is_flag).any(|i| raw[i] == "--json")
 }
 
 fn operation_example(operation: Operation) -> &'static str {
@@ -507,7 +616,7 @@ fn operation_example(operation: Operation) -> &'static str {
         Operation::Doctor => "Example: mdspdf doctor --json",
         Operation::Licenses => "Example: mdspdf licenses [--summary] [--json]",
         Operation::Render => "Example: mdspdf render report.pdf --pages 1-3 -o pages/ --dpi 200",
-        Operation::Search => "Example: mdspdf search \"revenue\" report.pdf --ignore-case -C 2",
+        Operation::Search => "Example: mdspdf search \"revenue\" report.pdf -i -C 2",
     }
 }
 
@@ -1323,17 +1432,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 fn verify_retry_command(retry_raw: &[OsString]) -> bool {
-    let mut normalized = retry_raw.to_vec();
     let command = explicit(retry_raw);
-    if let Some((index, cmd)) = command {
-        if !matches!(
+    if let Some((_, cmd)) = command
+        && !matches!(
             cmd,
             ExplicitCommand::Operation(_) | ExplicitCommand::Extract
-        ) {
-            return false;
-        }
-        normalized.remove(index);
+        )
+    {
+        return false;
     }
+    let normalized = normalize_for_parse(retry_raw, command);
     let cmd = command.map(|(_, cmd)| cmd);
     if reject_raw_password_args(retry_raw, cmd).is_err() {
         return false;
@@ -1749,11 +1857,8 @@ mod tests {
             .chain(words.iter().copied())
             .map(OsString::from)
             .collect::<Vec<_>>();
-        let mut normalized = raw.clone();
         let command = explicit(&raw);
-        if let Some((i, _)) = &command {
-            normalized.remove(*i);
-        }
+        let normalized = normalize_for_parse(&raw, command);
         let cmd = command.map(|(_, cmd)| cmd);
         reject_raw_password_args(&raw, cmd)?;
         let mut args =
@@ -2114,6 +2219,22 @@ mod tests {
             "-o".into(),
             "--json".into(),
         ]));
+        assert!(requested_json(&[
+            "mdspdf".into(),
+            "search".into(),
+            "revenue".into(),
+            "a.pdf".into(),
+            "-i".into(),
+            "--json".into(),
+        ]));
+        assert_eq!(
+            selected(&["search", "REVENUE", "a.pdf", "-i", "-C", "2"]).unwrap(),
+            Operation::Search
+        );
+        assert_eq!(
+            selected(&["search", "-iF", "REVENUE", "a.pdf"]).unwrap(),
+            Operation::Search
+        );
     }
 
     #[test]

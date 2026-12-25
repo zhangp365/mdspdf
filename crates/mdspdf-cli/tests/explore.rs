@@ -196,6 +196,31 @@ fn search_supports_regex_sections_context_limits_and_directories() {
     assert_eq!(limited["total_matches"], 1);
     assert_eq!(limited["truncated"], true);
 
+    let short_i = report(
+        &[
+            OsStr::new("search"),
+            OsStr::new("REVENUE"),
+            first.as_os_str(),
+            OsStr::new("-i"),
+            OsStr::new("-C"),
+            OsStr::new("1"),
+        ],
+        0,
+    );
+    assert_eq!(short_i["operation"], "search");
+    assert_eq!(short_i["total_matches"], 2);
+
+    let combined_if = report(
+        &[
+            OsStr::new("search"),
+            OsStr::new("-iF"),
+            OsStr::new("REVENUE"),
+            first.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(combined_if["total_matches"], 2);
+
     let batch = report(
         &[
             OsStr::new("search"),
