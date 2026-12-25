@@ -94,7 +94,7 @@ fn image_formats_and_page_selection_route_through_pdfium() {
         out.as_os_str(),
     ];
     let result = report(&args, 0);
-    assert_eq!(result["dpi"], 200);
+    assert_eq!(result["dpi"], 150);
     for (i, n) in [1, 3, 4].into_iter().enumerate() {
         let page = &result["pages"][i];
         assert_eq!(page["page"], n);

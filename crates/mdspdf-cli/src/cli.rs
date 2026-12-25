@@ -17,7 +17,7 @@ Examples:
   mdspdf info report.pdf [--deep] [--outline] [--json]
   mdspdf search "revenue" report.pdf [-i] [-C 2] [--json]
   mdspdf report.pdf -o report.md [--json] [--page-markers] [--max-tokens N]
-  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300 [--crop 0,0.5,1,0.5]
+  mdspdf render report.pdf --pages 16 -o page16.png [--dpi 150] [--crop 0,0.5,1,0.5]
   mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
   mdspdf extract-images report.pdf -o images/
   mdspdf merge a.pdf b.pdf -o merged.pdf
@@ -34,7 +34,7 @@ Info/Search: --outline, --deep; -i/--ignore-case, -F, -C N, -m N
 Convert: -f/-t FORMAT (PDF -> GFM/MD/HTML/TXT/DOCX), --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --allow-partial, --visual-hints
   --page-markers: insert page labels (`<!-- page: N -->` in MD, `=== Page N ===` in text) and label MD image links
   --json: extract-text outputs page/line map; PDF->MD outputs page/heading/table/image index (stdout reserved for JSON)
-Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); single page accepts -o file.png, -o DIR merges non-conflicting pages
+Render: --dpi 72..600 (default: 150; 250-300 for dense tables/crops), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); single page accepts -o file.png, -o DIR merges non-conflicting pages
 PDF ops: split --every N; rotate --degrees 90|180|270; encrypt --user-password-file/--owner-password-file; signed PDFs require --ignore-signatures
 Exit codes: 0 ok | 1 internal | 2 invalid args | 3 input/password | 4 OCR required | 5 engine/IO | 6 timeout/limit | 7 partial | 8 missing dep | 130 interrupted
 "#;
@@ -615,7 +615,7 @@ fn operation_example(operation: Operation) -> &'static str {
         Operation::Baseline => "Example: mdspdf baseline in.pdf -o baseline.json",
         Operation::Doctor => "Example: mdspdf doctor --json",
         Operation::Licenses => "Example: mdspdf licenses [--summary] [--json]",
-        Operation::Render => "Example: mdspdf render report.pdf --pages 1-3 -o pages/ --dpi 200",
+        Operation::Render => "Example: mdspdf render report.pdf --pages 1-3 -o pages/ --dpi 150",
         Operation::Search => "Example: mdspdf search \"revenue\" report.pdf -i -C 2",
     }
 }

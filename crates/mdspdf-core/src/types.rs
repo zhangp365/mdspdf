@@ -240,7 +240,7 @@ pub struct RenderDpi(u16);
 
 impl Default for RenderDpi {
     fn default() -> Self {
-        Self(200)
+        Self(150)
     }
 }
 
