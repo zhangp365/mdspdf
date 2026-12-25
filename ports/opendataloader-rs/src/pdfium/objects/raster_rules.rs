@@ -689,6 +689,7 @@ fn collect_verified_grid_lines(
             continue;
         };
         if has_structured_text_in_grid(grid_box, visible_texts)
+            && !has_prose_crossing_vertical_rules(&bboxes, &v_indices, grid_box, visible_texts)
             && !is_raster_diagram_grid(candidate.grid.as_ref(), grid_box, visible_texts)
         {
             accepted_lines.extend(group.iter().map(|&i| candidate.lines[i]));
@@ -696,6 +697,35 @@ fn collect_verified_grid_lines(
         }
     }
     (accepted_lines, grid_boxes)
+}
+
+fn has_prose_crossing_vertical_rules(
+    bboxes: &[BBox],
+    v_indices: &[usize],
+    grid_box: BBox,
+    visible_texts: &[&TextSpan],
+) -> bool {
+    let expanded = padded_bbox(grid_box, 3.0);
+    visible_texts.iter().any(|span| {
+        if !expanded.contains_center_of(span.bbox)
+            || span.text.chars().filter(|c| c.is_alphabetic()).count() < 6
+            || span.bbox.width().0 <= span.font_size.0 * 3.0
+        {
+            return false;
+        }
+        let cy = span.bbox.center().1.0;
+        let margin = span.font_size.0.max(6.0);
+        let min_rule_height = span.font_size.0 * 2.0;
+        v_indices.iter().any(|&vi| {
+            let vb = bboxes[vi];
+            let vx = vb.center().0.0;
+            vb.height().0 >= min_rule_height
+                && vb.bottom.0 <= cy
+                && cy <= vb.top.0
+                && span.bbox.left.0 + margin < vx
+                && vx < span.bbox.right.0 - margin
+        })
+    })
 }
 
 fn union_find_root(parent: &mut [usize], mut x: usize) -> usize {

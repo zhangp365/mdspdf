@@ -2,6 +2,15 @@
 
 **English** | [简体中文](CHANGELOG_ZH.md) · [Back to README](README.md)
 
+## [0.9.6](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.6) · 2026-12-25
+
+- **Full-text search, outlines, and AI Agent workflows.** Add native `search` (`grep`/`find`) with regex/literal matching, `-i`/`--ignore-case`, context lines, section attribution, and directory traversal; expand `info` with `--outline`, `--deep`, token estimates, and page profiles; add `--max-tokens`/`--max-chars` page-boundary truncation, `--visual-hints`, `stdin` (`-`) input, and hidden/low-contrast text prompt-injection filtering with `hidden_text_filtered` warnings.
+- **More flexible page rendering.** Add `--crop` (fractions, percentages, or points) and `--rotate 90|180|270`, lower default render DPI from 200 to 150 for VLM token efficiency, support direct single-page file output (`-o page.png`), auto-create parent directories, and merge non-conflicting output directories.
+- **Watermark stripping and higher extraction accuracy.** Automatically strip structured and visual watermarks (with `--keep-watermarks` opt-out); improve rasterized table recovery, cross-page table/pseudocode merging, borderless glossary tables, figure/caption association, multi-column reading order, fullwidth ASCII normalization, and Adobe Symbol / Founder PUA mappings.
+- **Linux ARM64 releases, npm packaging, and docs.** Add `aarch64-unknown-linux-gnu` release builds, `@mdspdf/cli` npm prebuilt package assembly (`xtask/npm_pack.py`), hardened Windows job termination, and split bilingual command reference and changelog documentation.
+
+[Full commit diff since 0.9.5](https://github.com/zhangp365/mdspdf/compare/v0.9.5...v0.9.6)
+
 ## [0.9.5](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.5)
 
 - **Page rendering and extraction indexes.** Render selected PDF pages as PNG, JPEG, or WebP, and emit structured content indexes (pages, headings, tables, images) during extraction.

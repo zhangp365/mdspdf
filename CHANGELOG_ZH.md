@@ -2,6 +2,15 @@
 
 [English](CHANGELOG.md) | **简体中文** · [返回 README](README_ZH.md)
 
+## [0.9.6](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.6) · 2026-12-25
+
+- **新增全文搜索、目录探测与 AI Agent 省 Token 工作流。** 新增原生 `search`（别名 `grep`/`find`），支持正则/字面量匹配、`-i`/`--ignore-case`、上下文行、章节归属与目录递归；扩展 `info` 支持 `--outline`、`--deep`、Token 估算与页面画像；新增 `--max-tokens`/`--max-chars` 按页边界截断、`--visual-hints`、`stdin`（`-`）管道输入，以及隐藏/低对比度文本提示词注入过滤与 `hidden_text_filtered` 审计告警。
+- **增强页面渲染能力。** 新增 `--crop`（支持小数比例、百分比或 pt 坐标）与 `--rotate 90|180|270`；默认渲染 DPI 从 200 调整为 150 以提升 VLM Token 效率；支持单页直接输出文件（`-o page.png`）、自动创建输出父目录以及非冲突目录合并写入。
+- **自动去水印并全面提升版面与文字提取精度。** 支持自动过滤结构化与视觉水印（可用 `--keep-watermarks` 关闭）；改进栅格表格线恢复、跨页表格与伪代码块合并、无框双栏术语表识别、图文标题关联、多栏阅读顺序、全角 ASCII 归一化及 Adobe Symbol / 方正 PUA 字形映射。
+- **新增 Linux ARM64 发行、npm 预构建打包与双语文档拆分。** 新增 `aarch64-unknown-linux-gnu` 平台构建与 `@mdspdf/cli` npm 预构建打包（`xtask/npm_pack.py`），改进 Windows 作业对象进程终止处理，并重构中英文 README 及独立的命令参考与更新日志文档。
+
+[查看相对于 0.9.5 的完整提交记录](https://github.com/zhangp365/mdspdf/compare/v0.9.5...v0.9.6)
+
 ## [0.9.5](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.5)
 
 - **支持整页导图和提取索引。** 可将选定页面导出为 PNG、JPEG 或 WebP，并在提取时生成内容索引。

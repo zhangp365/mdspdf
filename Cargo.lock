@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "engine-pandoc"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "mdspdf-core",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "engine-pdfium"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "image-webp",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "engine-qpdf"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "cc",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "mdspdf-cli"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "mdspdf-core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "anyhow",
  "libc",
