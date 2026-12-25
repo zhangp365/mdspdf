@@ -32,6 +32,25 @@ if ! command -v cargo >/dev/null; then
     curl -fsSL https://sh.rustup.rs -o /tmp/mdspdf-rustup.sh
     sh /tmp/mdspdf-rustup.sh -y --profile minimal --default-toolchain 1.96.1
 fi
+if [ "${TRIPLE}" = "aarch64-unknown-linux-gnu" ]; then
+    rustc --version
+    RUST_BIN="$(rustc --print sysroot)/lib/rustlib/${TRIPLE}/bin"
+    if [ -x "${RUST_BIN}/gcc-ld/ld.lld" ]; then
+        RUST_GCC_LD="${RUST_BIN}/gcc-ld"
+    elif [ -x "${RUST_BIN}/rust-lld" ]; then
+        RUST_GCC_LD="/tmp/mdspdf-gcc-ld"
+        mkdir -p "${RUST_GCC_LD}"
+        cat > "${RUST_GCC_LD}/ld.lld" <<EOF
+#!/bin/sh
+exec "${RUST_BIN}/rust-lld" -flavor gnu "\$@"
+EOF
+        chmod +x "${RUST_GCC_LD}/ld.lld"
+    else
+        echo "Missing Rust bundled LLD in ${RUST_BIN}" >&2
+        exit 1
+    fi
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-static-libstdc++ -C link-arg=-static-libgcc -C link-arg=-B${RUST_GCC_LD} -C link-arg=-fuse-ld=lld"
+fi
 PANDOC_KEY="$PANDOC_KEY" python3 - <<'PY'
 import hashlib, json, os, pathlib, urllib.request
 dep = json.loads(pathlib.Path('engines.lock').read_text())['pandoc'][os.environ['PANDOC_KEY']]

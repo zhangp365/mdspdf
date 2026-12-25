@@ -85,6 +85,9 @@ fn link_system_deps(target: NativeTarget) {
                 println!("cargo:rustc-link-lib={name}");
             }
             link_gcc_eh();
+            if target == NativeTarget::LinuxArm64 {
+                link_rust_lld();
+            }
         }
         NativeTarget::MacosArm64 => {
             println!("cargo:rustc-link-lib=c++");
@@ -164,4 +167,38 @@ fn link_gcc_eh() {
         archive.parent().unwrap().display()
     );
     println!("cargo:rustc-link-lib=static=gcc_eh");
+}
+
+fn link_rust_lld() {
+    println!("cargo:rerun-if-env-changed=CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS");
+    println!("cargo:rerun-if-env-changed=RUSTFLAGS");
+    let has_lld_flag = [
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+        "RUSTFLAGS",
+    ]
+    .into_iter()
+    .filter_map(|key| env::var(key).ok())
+    .any(|val| val.contains("-fuse-ld="));
+    if has_lld_flag {
+        return;
+    }
+    let Ok(host) = env::var("HOST") else {
+        return;
+    };
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let Ok(output) = std::process::Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let gcc_ld = sysroot.join("lib/rustlib").join(host).join("bin/gcc-ld");
+    if gcc_ld.join("ld.lld").is_file() {
+        println!("cargo:rustc-link-arg=-B{}", gcc_ld.display());
+        println!("cargo:rustc-link-arg=-fuse-ld=lld");
+    }
 }

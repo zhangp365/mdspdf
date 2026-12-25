@@ -14,6 +14,41 @@ fn main() {
         .expect("missing repository root");
     emit_build_metadata(repo_root);
     emit_embedded_licenses(repo_root);
+    emit_linux_arm64_lld();
+}
+
+fn emit_linux_arm64_lld() {
+    println!("cargo:rerun-if-env-changed=CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS");
+    println!("cargo:rerun-if-env-changed=RUSTFLAGS");
+    if env::var("TARGET").as_deref() != Ok("aarch64-unknown-linux-gnu") {
+        return;
+    }
+    let has_lld_flag = [
+        "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+        "RUSTFLAGS",
+    ]
+    .into_iter()
+    .filter_map(|key| env::var(key).ok())
+    .any(|val| val.contains("-fuse-ld="));
+    if has_lld_flag {
+        return;
+    }
+    let Ok(host) = env::var("HOST") else {
+        return;
+    };
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let Ok(output) = Command::new(rustc).args(["--print", "sysroot"]).output() else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let gcc_ld = sysroot.join("lib/rustlib").join(host).join("bin/gcc-ld");
+    if gcc_ld.join("ld.lld").is_file() {
+        println!("cargo:rustc-link-arg=-B{}", gcc_ld.display());
+        println!("cargo:rustc-link-arg=-fuse-ld=lld");
+    }
 }
 
 fn emit_build_metadata(repo_root: &Path) {
