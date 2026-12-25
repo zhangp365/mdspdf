@@ -282,6 +282,32 @@ impl DirectoryOutput {
         })
     }
 
+    pub fn prepare_merge(destination: &Path, force: bool) -> Result<Self, OutputError> {
+        if destination.try_exists()? {
+            let meta = fs::symlink_metadata(destination)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(OutputError::InvalidDestination(
+                    "output directory path already exists and is not a regular directory",
+                ));
+            }
+        }
+        let parent = resolve_parent(destination)?;
+        let dir_name = destination
+            .file_name()
+            .ok_or(OutputError::InvalidDestination(
+                "missing output directory name",
+            ))?;
+        let resolved = parent.join(dir_name);
+        let staged = tempfile::Builder::new()
+            .prefix(&staging_prefix('d'))
+            .tempdir_in(parent)?;
+        Ok(Self {
+            staged,
+            destination: resolved,
+            force,
+        })
+    }
+
     pub fn path(&self) -> &Path {
         self.staged.path()
     }
@@ -316,6 +342,53 @@ impl DirectoryOutput {
 
     pub fn commit(self) -> Result<PathBuf, OutputError> {
         self.commit_validated(|_| Ok(()))
+    }
+
+    /// Merge staged files into `destination`, creating the directory if absent.
+    /// When `destination` already exists, non-conflicting files are added in place;
+    /// existing targets fail with `OutputExists` unless `force` is set.
+    pub fn commit_merge(self, file_names: &[&str]) -> Result<PathBuf, OutputError> {
+        Self::verify_quota(self.staged.path())?;
+        if !self.destination.try_exists()? {
+            rename_directory_noreplace(self.staged.path(), &self.destination)?;
+            let _ = self.staged.keep();
+            return Ok(self.destination);
+        }
+        let meta = fs::symlink_metadata(&self.destination)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(OutputError::InvalidDestination(
+                "output directory path already exists and is not a regular directory",
+            ));
+        }
+        for &name in file_names {
+            let mut components = Path::new(name).components();
+            if !matches!(
+                (components.next(), components.next()),
+                (Some(std::path::Component::Normal(_)), None)
+            ) {
+                return Err(OutputError::InvalidDestination(
+                    "invalid output file name in directory merge",
+                ));
+            }
+            let target = self.destination.join(name);
+            if target.try_exists()? {
+                if !self.force {
+                    return Err(OutputError::OutputExists(target));
+                }
+                let target_meta = fs::symlink_metadata(&target)?;
+                if target_meta.file_type().is_symlink() || !target_meta.is_file() {
+                    return Err(OutputError::InvalidDestination(
+                        "output target already exists and is not a regular file",
+                    ));
+                }
+            }
+        }
+        for &name in file_names {
+            let source = self.staged.path().join(name);
+            let target = self.destination.join(name);
+            move_staged_file(&source, &target, self.force)?;
+        }
+        Ok(self.destination)
     }
 
     /// Validate the previous output after moving it aside and before publishing the replacement.
@@ -361,6 +434,25 @@ impl DirectoryOutput {
         let _ = self.staged.keep();
         Ok(self.destination)
     }
+}
+
+#[cfg(windows)]
+fn move_staged_file(source: &Path, target: &Path, force: bool) -> Result<(), OutputError> {
+    if force && target.try_exists()? {
+        retry_transient_lock(|| fs::remove_file(target))?;
+    }
+    retry_transient_lock(|| fs::rename(source, target))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_staged_file(source: &Path, target: &Path, force: bool) -> Result<(), OutputError> {
+    if force {
+        fs::rename(source, target)?;
+    } else {
+        rename_directory_noreplace(source, target)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

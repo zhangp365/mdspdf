@@ -484,10 +484,10 @@ pub fn collect_page_search_hits(
     if remaining == 0 {
         return true;
     }
-    let lines: Vec<&str> = input
+    let lines: Vec<String> = input
         .text
         .lines()
-        .map(str::trim)
+        .map(clean_search_line)
         .filter(|line| !line.is_empty())
         .collect();
     let mut added = 0usize;
@@ -505,21 +505,53 @@ pub fn collect_page_search_hits(
             page: input.page,
             section: input.section.map(str::to_owned),
             line: idx + 1,
-            text: (*line).to_owned(),
-            context_before: lines[start..idx].iter().map(|s| (*s).to_owned()).collect(),
-            context_after: lines[idx + 1..end]
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            text: line.clone(),
+            context_before: lines[start..idx].to_vec(),
+            context_after: lines[idx + 1..end].to_vec(),
         });
         added += 1;
     }
     false
 }
 
+fn clean_search_line(line: &str) -> String {
+    line.chars()
+        .filter(|&c| !matches!(c, '\u{FFFE}' | '\u{FFFF}' | '\u{00AD}' | '\u{FEFF}' | '\0'))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_strips_soft_hyphens_and_noncharacters() {
+        let query = SearchQuery {
+            pattern: "approximately".into(),
+            fixed_strings: true,
+            ignore_case: true,
+            context_lines: ContextLines::new(1).unwrap(),
+            max_matches: MaxMatches::new(5).unwrap(),
+        };
+        let matcher = SearchMatcher::compile(&query).unwrap();
+        let mut hits = Vec::new();
+        collect_page_search_hits(
+            &matcher,
+            PageSearchInput {
+                file: "paper.pdf",
+                page: 8,
+                section: None,
+                text: "before\napproxi\u{FFFE}mately near-field\u{00AD} region\nafter",
+            },
+            1,
+            5,
+            &mut hits,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "approximately near-field region");
+    }
 
     #[test]
     fn parses_normalized_percent_and_point_crop_boxes() {

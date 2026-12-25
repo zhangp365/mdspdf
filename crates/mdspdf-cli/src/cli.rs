@@ -14,60 +14,29 @@ use std::{
 pub const HELP: &str = r#"mdspdf: Agent-oriented PDF CLI
 
 Examples:
-  mdspdf info report.pdf
-  mdspdf report.pdf -o report.docx
-  mdspdf report.pdf -o report.md --json
+  mdspdf info report.pdf [--deep] [--outline] [--json]
+  mdspdf search "revenue" report.pdf [-C 2] [--ignore-case] [--json]
+  mdspdf report.pdf -o report.md [--json] [--page-markers] [--max-tokens N]
+  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300 [--crop 0,0.5,1,0.5]
+  mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
+  mdspdf extract-images report.pdf -o images/
   mdspdf merge a.pdf b.pdf -o merged.pdf
-  mdspdf select -i report.pdf -p 5,1-3,1 -o excerpt.pdf
-  mdspdf split report.pdf -o parts/
+  mdspdf select report.pdf -p 5,1-3,1 -o excerpt.pdf
   mdspdf split report.pdf --every 5 -o parts/
   mdspdf rotate report.pdf --degrees 90 -o rotated.pdf
   mdspdf encrypt report.pdf --user-password-file user.txt --owner-password-file owner.txt -o locked.pdf
-  mdspdf extract-text report.pdf --pages 2-4 -o out.txt --json
-  mdspdf extract-images report.pdf -o images/
-  mdspdf render report.pdf --pages 16 -o page16.png --dpi 300 [--crop 0,0.5,1,0.5]
-  mdspdf search "revenue" report.pdf [-C 2] [--ignore-case] [--json]
-  mdspdf extract report.pdf --pages 16,19-20 -t webp -o pages/
-  mdspdf extract report.pdf -t images -o images/
-  mdspdf baseline report.pdf -o baseline.json
-  mdspdf report.pdf baseline.json
-  mdspdf extract report.pdf --pages 2-4 -o out.txt
 
-Commands: info, search (aliases: grep, find), validate (alias: check), convert, merge, extract (auto-routes by output), extract-pages (alias: select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (alias: rasterize), baseline (generate extraction baseline JSON), doctor, licenses (alias: license, supports --summary)
-Help: mdspdf help [COMMAND] or mdspdf COMMAND --help
-Advanced entrypoints: qpdf --help, pandoc --help; Version: --version
+Commands: info, search, convert, render, extract-text, extract-images, extract, select, merge, split, rotate, optimize, encrypt, decrypt, validate, baseline, doctor, licenses
+Help: mdspdf help [COMMAND] or mdspdf COMMAND --help (also: qpdf --help, pandoc --help, --version)
 
-Input: positional argument, -i/--input FILE, or `-` for stdin PDF; Output: -o/--output/--out FILE (split, extract-images, and render also accept --output-dir DIR)
-Conversion accepts `mdspdf source.pdf report.md`; explicit single-input write commands (extract, select, split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render, baseline) accept `<COMMAND> <INPUT> <OUTPUT>`.
-Trailing positional output for merge is only recognized when the path does not yet exist.
-Common options: --json, --force, --timeout-seconds N (default: 60), --password-file FILE
-PDF: -p/--pages/--page N-M,odd,even,last,all; Info: --outline, --deep; Search: --ignore-case, -F/--fixed-strings, -C/--context N, -m/--max-matches N
-Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
-Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
-Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
-Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --visual-hints
-When converting a PDF file to Markdown, HTML, or DOCX, pages needing OCR are embedded in page order as full-page images when readable text exists in the selection; --no-images skips image extraction and creates no image asset directory.
---allow-partial: skip undeliverable OCR pages during PDF conversion or extract-text (requires -o FILE).
---page-markers: insert page labels in extracted text or Markdown converted from PDF. For Markdown, this also labels image links.
---visual-hints: insert standard HTML comments on pages needing visual inspection (scanned, dense math, outlined text, encoding issues) with a ready-to-run `mdspdf render` command.
-With --json, extract-text reports page and line coordinates, and PDF to Markdown reports a page, heading, table, and image index.
-Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp (default: png for directories), --crop x,y,w,h (0..1, 0%..100%, or pt).
---json exclusively owns stdout; use -o FILE for documents; binary stdout requires explicit `-o -` with redirection.
-
-Exit codes:
-    0  Success (including extract-text --allow-partial with readable output)
-    1  Internal error
-    2  Invalid arguments, format, or output path
-    3  Input, PDF structure, or password error
-    4  OCR required; no output written
-    5  Engine failure or output write failure
-    6  Timeout or resource limit exceeded
-    7  Partial PDF conversion; readable content written, see skipped_pages
-    8  Missing or incompatible dependency
-  130  Interrupted by user
-
-Conversion: PDF -> GFM / Markdown / HTML / TXT / DOCX; conversions among MD, DOCX, HTML, and plain text.
-Paths requiring Pandoc need Pandoc 3.10+ on PATH.
+Common: -i FILE (or `-` stdin), -o FILE|DIR, -p/--pages N-M,odd,even,last,all, --json, --force, --timeout-seconds N (default: 60), --password-file FILE
+Info/Search: --outline, --deep; --ignore-case, -F, -C N, -m N
+Convert: -f/-t FORMAT (PDF -> GFM/MD/HTML/TXT/DOCX), --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --allow-partial, --visual-hints
+  --page-markers: insert page labels (`<!-- page: N -->` in MD, `=== Page N ===` in text) and label MD image links
+  --json: extract-text outputs page/line map; PDF->MD outputs page/heading/table/image index (stdout reserved for JSON)
+Render: --dpi 72..600 (default: 200), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); -o DIR merges non-conflicting pages
+PDF ops: split --every N; rotate --degrees 90|180|270; encrypt --user-password-file/--owner-password-file; signed PDFs require --ignore-signatures
+Exit codes: 0 ok | 1 internal | 2 invalid args | 3 input/password | 4 OCR required | 5 engine/IO | 6 timeout/limit | 7 partial | 8 missing dep | 130 interrupted
 "#;
 
 const AVAILABLE_COMMANDS: &str = "info, search (grep, find), validate (check), convert, merge, extract, extract-pages (select), split, rotate, optimize, encrypt, decrypt, extract-text, extract-images, render (rasterize), baseline, doctor, licenses (license), qpdf, pandoc";

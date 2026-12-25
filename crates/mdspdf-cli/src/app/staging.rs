@@ -48,10 +48,12 @@ pub(super) fn prepare_staged_output(
         let path = args.output.as_deref().ok_or_else(|| {
             Failure::from_code(ErrorCode::InvalidArguments, "missing output directory")
         })?;
-        if route.operation == Operation::Render && args.force {
-            check_render_overwrite(path, protected)?;
-        }
-        Some(DirectoryOutput::prepare_with_force(path, args.force).map_err(map_prepare_error)?)
+        let prepared = if route.operation == Operation::Render {
+            DirectoryOutput::prepare_merge(path, args.force)
+        } else {
+            DirectoryOutput::prepare_with_force(path, args.force)
+        };
+        Some(prepared.map_err(map_prepare_error)?)
     } else {
         None
     };
@@ -72,48 +74,6 @@ pub(super) fn prepare_staged_output(
         to_stdout,
         assets_dir_name,
     })
-}
-
-fn check_render_overwrite(path: &Path, protected: &[PathBuf]) -> Result<(), Failure> {
-    let path_error =
-        |error: io::Error| Failure::from_code(ErrorCode::PathUnreachable, error.to_string());
-    if !path.try_exists().map_err(path_error)? || !path.is_dir() {
-        return Ok(());
-    }
-    let canonical = path.canonicalize().map_err(path_error)?;
-    if protected.iter().any(|input| input.starts_with(&canonical)) {
-        return Err(Failure::from_code(
-            ErrorCode::InvalidArguments,
-            "render directory contains an input file",
-        ));
-    }
-    verify_render_directory(path).map_err(map_prepare_error)
-}
-
-fn verify_render_directory(path: &Path) -> Result<(), OutputError> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err(OutputError::InvalidDestination(
-            "render output must be a regular directory",
-        ));
-    }
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let rendered_image = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("page-"))
-            .and_then(|name| name.split_once('.'))
-            .is_some_and(|(page, ext)| {
-                page.len() >= 4
-                    && page.bytes().all(|b| b.is_ascii_digit())
-                    && mdspdf_core::ImageFormat::parse(ext).is_some()
-            });
-        if !entry.file_type()?.is_file() || !rendered_image {
-            return Err(OutputError::OutputExists(path.to_path_buf()));
-        }
-    }
-    Ok(())
 }
 
 fn markdown_assets_dir_name(destination: &Path) -> String {
@@ -218,7 +178,7 @@ pub(super) fn commit_output(
             })
             .collect::<Result<Vec<_>, _>>()?;
         let path = if render {
-            dir_output.commit_validated(verify_render_directory)
+            dir_output.commit_merge(&names)
         } else {
             dir_output.commit()
         }
@@ -287,6 +247,12 @@ pub(super) fn map_prepare_error(err: OutputError) -> Failure {
 
 pub(super) fn map_commit_error(err: OutputError) -> Failure {
     match err {
+        OutputError::OutputExists(_) => {
+            Failure::from_code(ErrorCode::OutputExists, err.to_string())
+        }
+        OutputError::InvalidDestination(_) => {
+            Failure::from_code(ErrorCode::InvalidArguments, err.to_string())
+        }
         OutputError::OutputTooLarge(_) | OutputError::TooManyFiles(_) => {
             Failure::from_code(ErrorCode::ResourceLimit, err.to_string())
         }

@@ -1769,11 +1769,13 @@ fn blind_revision_removes_skill_and_keeps_strict_option_errors() {
     assert!(help.status.success());
     let help_text = String::from_utf8(help.stdout).unwrap();
     for needle in [
-        "--degrees/--angle",
+        "mdspdf search",
+        "mdspdf render",
+        "--crop",
+        "--page-markers",
         "--user-password-file",
         "--owner-password-file",
         "licenses",
-        "check",
     ] {
         assert!(help_text.contains(needle), "missing {needle} in help");
     }

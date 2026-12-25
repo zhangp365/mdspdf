@@ -108,8 +108,22 @@ fn image_formats_and_page_selection_route_through_pdfium() {
     overwrite.push("--force".as_ref());
     report(&overwrite, 0);
     fs::write(out.join("keep.txt"), "keep").unwrap();
-    assert_eq!(report(&overwrite, 2)["error"]["code"], "output_exists");
-    assert!(out.join("keep.txt").is_file());
+    report(&overwrite, 0);
+    assert_eq!(fs::read_to_string(out.join("keep.txt")).unwrap(), "keep");
+    let append = [
+        "extract".as_ref(),
+        input.as_os_str(),
+        "--pages".as_ref(),
+        "2".as_ref(),
+        "--format".as_ref(),
+        "png".as_ref(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ];
+    report(&append, 0);
+    assert!(out.join("page-0002.png").is_file());
+    assert!(out.join("page-0001.png").is_file());
+    assert_eq!(fs::read_to_string(out.join("keep.txt")).unwrap(), "keep");
 }
 
 #[test]
@@ -186,6 +200,59 @@ fn render_rejects_conflicts_and_oversize_without_publishing_outputs() {
             .contains("page 2")
     );
     assert!(!directory.exists());
+
+    // Render into an existing empty directory and append non-conflicting pages
+    let merge_dir = dir.path().join("rendered_pages");
+    std::fs::create_dir(&merge_dir).unwrap();
+    let p1 = report(
+        &[
+            "render".as_ref(),
+            input.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+            "--dpi".as_ref(),
+            "72".as_ref(),
+            "-o".as_ref(),
+            merge_dir.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(p1["status"], "ok");
+    assert!(merge_dir.join("page-0001.png").is_file());
+
+    // Re-rendering the same page without --force is rejected
+    let conflict = report(
+        &[
+            "render".as_ref(),
+            input.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+            "--dpi".as_ref(),
+            "72".as_ref(),
+            "-o".as_ref(),
+            merge_dir.as_os_str(),
+        ],
+        2,
+    );
+    assert_eq!(conflict["error"]["code"], "output_exists");
+
+    // Re-rendering with --force overwrites the conflicting page cleanly
+    let forced = report(
+        &[
+            "render".as_ref(),
+            input.as_os_str(),
+            "-p".as_ref(),
+            "1".as_ref(),
+            "--dpi".as_ref(),
+            "72".as_ref(),
+            "--force".as_ref(),
+            "-o".as_ref(),
+            merge_dir.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(forced["status"], "ok");
+    assert!(merge_dir.join("page-0001.png").is_file());
 }
 
 #[test]
