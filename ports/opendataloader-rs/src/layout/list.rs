@@ -136,7 +136,7 @@ fn collect_page_text_node(node: &LayoutNode, idx: usize, out: &mut Vec<PageTextL
                 out.push(entry);
             }
         }
-        LayoutNode::Paragraph(para) => {
+        LayoutNode::Paragraph(para) if !para.is_code_block => {
             for line in &para.lines {
                 if let Some(entry) = PageTextLine::from_line(line, idx) {
                     out.push(entry);
@@ -600,10 +600,19 @@ fn split_at_breaks_in_pages(
         let Some(slot) = resolve_slot(slot_map, below.page, is_table_cell) else {
             continue;
         };
+        let page_nodes = &pages[slot.index()];
         let text = cache
             .entry(slot)
-            .or_insert_with(|| PageText::from_nodes(&pages[slot.index()]));
-        if is_break_between_pair(text, bullets, above, below) {
+            .or_insert_with(|| PageText::from_nodes(page_nodes));
+        let separated_by_table = !is_table_cell
+            && page_nodes.iter().any(|node| match node {
+                LayoutNode::Table(table) if !table.is_text_block() => {
+                    let cy = table.bbox.center().1.0;
+                    cy < above.line.bbox.bottom.0 && cy > below.line.bbox.top.0
+                }
+                _ => false,
+            });
+        if separated_by_table || is_break_between_pair(text, bullets, above, below) {
             parts.push(TextListInterval::new(
                 infos[start..i].to_vec(),
                 interval.numbering_style,
@@ -1331,7 +1340,7 @@ pub fn process_lists_from_text_nodes(contents: Vec<LayoutNode>) -> Vec<LayoutNod
 
     for (idx, node) in contents.iter().enumerate() {
         let para = match node {
-            LayoutNode::Paragraph(p) => p,
+            LayoutNode::Paragraph(p) if !p.is_code_block => p,
             LayoutNode::Heading(h) => &h.paragraph,
             _ => continue,
         };

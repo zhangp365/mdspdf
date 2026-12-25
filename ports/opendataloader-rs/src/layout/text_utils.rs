@@ -1324,6 +1324,25 @@ fn escape_commonmark_block_marker(text: &str) -> Option<String> {
     None
 }
 
+pub fn alpha_blend_over(fg: Rgba, bg: Rgba) -> Rgba {
+    if fg.a == 255 {
+        return fg;
+    }
+    let a = f32::from(fg.a) / 255.0;
+    let inv = 1.0 - a;
+    let blend = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * inv).round() as u8;
+    Rgba {
+        r: blend(fg.r, bg.r),
+        g: blend(fg.g, bg.g),
+        b: blend(fg.b, bg.b),
+        a: 255,
+    }
+}
+
+pub fn contrast_ratio_over(fg: Rgba, bg: Rgba) -> f32 {
+    contrast_ratio(alpha_blend_over(fg, bg), bg)
+}
+
 pub fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
     let l1 = relative_luminance(a);
     let l2 = relative_luminance(b);

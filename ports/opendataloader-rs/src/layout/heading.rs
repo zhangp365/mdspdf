@@ -277,7 +277,7 @@ fn collect_node_statistics(
                 *non_table_chars += lines_non_ws_chars(std::slice::from_ref(line));
                 stats.add_lines(std::slice::from_ref(line));
             }
-            LayoutNode::Paragraph(para) => {
+            LayoutNode::Paragraph(para) if !para.is_code_block => {
                 *non_table_chars += lines_non_ws_chars(&para.lines);
                 stats.add_lines(&para.lines);
             }
@@ -387,7 +387,7 @@ fn collect_candidates(contents: &[LayoutNode]) -> Vec<HeadingCandidate> {
     let mut candidates = Vec::new();
     for (idx, node) in contents.iter().enumerate() {
         match node {
-            LayoutNode::Paragraph(para) if !para.is_space_only() => {
+            LayoutNode::Paragraph(para) if !para.is_space_only() && !para.is_code_block => {
                 candidates.push(HeadingCandidate {
                     source: CandidateSource::Paragraph(idx),
                     paragraph: para.clone(),

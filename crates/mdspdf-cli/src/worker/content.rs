@@ -189,6 +189,7 @@ pub(super) fn run_convert(
                 collect_index: style.markdown_index,
                 collect_images: style.markdown_index,
                 label_images: style.markers,
+                filter_watermarks: task.spec.filter_watermarks(),
             };
             let doc = task
                 .extract_with_images(extractor, pages, &options)

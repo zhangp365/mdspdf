@@ -265,6 +265,7 @@ unsafe extern "C" {
     pub fn FPDFPage_GetObject(page: *mut c_void, index: c_int) -> *mut c_void;
     pub fn FPDFPageObj_GetType(page_object: *mut c_void) -> c_int;
     pub fn FPDFPageObj_GetIsActive(page_object: *mut c_void, active: *mut c_int) -> c_int;
+    pub fn FPDFPageObj_SetIsActive(page_object: *mut c_void, active: c_int) -> c_int;
     pub fn FPDFPageObj_GetBounds(
         page_object: *mut c_void,
         left: *mut f32,

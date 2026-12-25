@@ -12,6 +12,7 @@ pub mod reading_order;
 mod rotation;
 pub mod table;
 pub mod text_utils;
+pub mod watermark;
 
 use crate::model::{
     BBox, HeaderFooter, HyphenationMode, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage,
@@ -95,6 +96,9 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         header_footer::remove_repeated_underscore_dividers(&mut page_nodes);
     }
     header_footer::process_headers_and_footers_with_slots(&mut page_nodes, &page_boxes, &slot_map);
+    if config.filter_watermarks {
+        watermark::filter_repeated_body_watermarks(&mut page_nodes, &page_boxes);
+    }
     list::process_lists_with_slots(&mut page_nodes, &slot_map, false);
 
     let mut page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
@@ -127,15 +131,18 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
+    figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
     table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     if config.merge_continuation_tables {
         table::bordered::merge_neighbor_tables(&mut page_nodes);
     }
+    merge_continuation_code_blocks(&mut page_nodes);
     apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
-    figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
     if config.detect_vector_figures {
+        figure::merge_composite_page_images(&doc.pages, &page_boxes, &mut page_nodes, &mut next_id);
         figure::ensure_visual_page_figures(&doc.pages, &page_boxes, &mut page_nodes, &mut next_id);
     }
+    figure::absorb_overlay_labels_in_cropped_images(&doc.pages, &mut page_nodes);
     sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(&doc.pages, page_nodes, config.include_header_footer);
 
@@ -143,6 +150,56 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         page_count: doc.page_count,
         pages,
         has_encoding_issues: doc.has_encoding_issues,
+    }
+}
+
+fn merge_continuation_code_blocks(page_nodes: &mut [Vec<LayoutNode>]) {
+    if page_nodes.len() < 2 {
+        return;
+    }
+    let mut page_idx = 0usize;
+    while page_idx + 1 < page_nodes.len() {
+        let Some(prev_idx) = page_nodes[page_idx]
+            .iter()
+            .rposition(|n| !matches!(n, LayoutNode::HeaderFooter(_)))
+        else {
+            page_idx += 1;
+            continue;
+        };
+        let Some(next_idx) = page_nodes[page_idx + 1]
+            .iter()
+            .position(|n| !matches!(n, LayoutNode::HeaderFooter(_)))
+        else {
+            page_idx += 1;
+            continue;
+        };
+        let can_merge = matches!(
+            (&page_nodes[page_idx][prev_idx], &page_nodes[page_idx + 1][next_idx]),
+            (LayoutNode::Paragraph(prev), LayoutNode::Paragraph(next))
+                if prev.is_code_block
+                    && next.is_code_block
+                    && (prev.bbox.horizontal_overlap(next.bbox) > 0.0
+                        || (prev.bbox.left.0 - next.bbox.left.0).abs() <= 40.0)
+                    && (prev.font_size().0 - next.font_size().0).abs()
+                        <= (prev.font_size().0.max(next.font_size().0) * 0.35).max(2.5)
+        );
+        if !can_merge {
+            page_idx += 1;
+            continue;
+        }
+        let LayoutNode::Paragraph(next_para) = page_nodes[page_idx + 1].remove(next_idx) else {
+            page_idx += 1;
+            continue;
+        };
+        if let LayoutNode::Paragraph(prev_para) = &mut page_nodes[page_idx][prev_idx] {
+            prev_para.push_lines(next_para.lines);
+        }
+        if page_nodes[page_idx + 1]
+            .iter()
+            .any(|n| !matches!(n, LayoutNode::HeaderFooter(_)))
+        {
+            page_idx += 1;
+        }
     }
 }
 

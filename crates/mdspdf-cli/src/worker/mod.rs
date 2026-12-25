@@ -10,7 +10,7 @@ use engine_qpdf::QpdfEngine;
 use mdspdf_core::{
     DecryptedPdf, ErrorCode, Failure, ImageFormat, Operation, PageNumber, PageOrder, PageSelection,
     Password, PdfEngine, PdfInspection, PdfSource, RenderDpi, Rotation, SplitChunkSize,
-    TextExtractor, display_clean_path, versions,
+    TextExtractOptions, TextExtractor, display_clean_path, versions,
 };
 use pdf_ops::*;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,8 @@ pub enum TaskSpec {
     ExtractText {
         pages: Option<String>,
         allow_partial: bool,
+        #[serde(default)]
+        keep_watermarks: bool,
         page_markers: bool,
         json_index: bool,
     },
@@ -86,6 +88,8 @@ pub enum TaskSpec {
         pages: Option<String>,
         allow_partial: bool,
         no_images: bool,
+        #[serde(default)]
+        keep_watermarks: bool,
         target: PdfTarget,
         page_markers: bool,
         json_index: bool,
@@ -135,6 +139,18 @@ impl TaskSpec {
             }
         )
     }
+    fn filter_watermarks(&self) -> bool {
+        matches!(
+            self,
+            Self::ExtractText {
+                keep_watermarks: false,
+                ..
+            } | Self::ConvertPdf {
+                keep_watermarks: false,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -178,10 +194,14 @@ impl Job {
         pages: &[PageNumber],
         collect_index: bool,
     ) -> Result<Vec<mdspdf_core::ExtractedPage>> {
+        let options = TextExtractOptions {
+            collect_index,
+            filter_watermarks: self.spec.filter_watermarks() || matches!(self.spec, TaskSpec::Info),
+        };
         if let Some(bytes) = &self.decrypted {
-            extractor.extract_memory_configured(bytes.as_ref(), pages, collect_index)
+            extractor.extract_memory_with_options(bytes.as_ref(), pages, options)
         } else {
-            extractor.extract_configured(&self.inputs[0], pages, collect_index)
+            extractor.extract_with_options(&self.inputs[0], pages, options)
         }
     }
     fn extract_with_images(
@@ -362,7 +382,11 @@ fn perform(
     };
     let strict = task.spec.operation().is_pdf_rewrite();
     let (inspections, mut warnings) = inspect_inputs(&task, pdf, strict)?;
-    if inspections[0].encrypted
+    if task.spec.filter_watermarks()
+        && let Some(stripped) = pdf.strip_watermarks_to_memory(task.source(0))?
+    {
+        task.decrypted = Some(stripped);
+    } else if inspections[0].encrypted
         && matches!(
             task.spec,
             TaskSpec::Info

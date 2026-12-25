@@ -52,6 +52,17 @@ unsafe extern "C" {
         capacity: u64,
         error_length: *mut u64,
     ) -> i32;
+    fn mdspdf_qpdf_strip_watermarks_memory(
+        path: *const u8,
+        length: u64,
+        password: *const std::ffi::c_char,
+        result: *mut *mut u8,
+        result_length: *mut u64,
+        stripped: *mut u8,
+        error: *mut u8,
+        capacity: u64,
+        error_length: *mut u64,
+    ) -> i32;
     fn mdspdf_qpdf_free(buffer: *mut u8);
     fn mdspdf_qpdf_check(
         json: *const u8,
@@ -169,6 +180,32 @@ impl PdfEngine for QpdfEngine {
         .map_err(|e| password_error(e, input.password))?;
         let bytes = owned_buffer(result, size)?;
         Ok(DecryptedPdf(Zeroizing::new(bytes.to_vec())))
+    }
+    fn strip_watermarks_to_memory(&self, input: PdfSource<'_>) -> Result<Option<DecryptedPdf>> {
+        let path = utf8_path(input.path)?;
+        let password = password_bytes(input.password);
+        let mut result = std::ptr::null_mut();
+        let mut size = 0;
+        let mut stripped = 0;
+        call(|error, capacity, length| unsafe {
+            mdspdf_qpdf_strip_watermarks_memory(
+                path.as_ptr(),
+                path.len() as u64,
+                password_ptr(&password),
+                &mut result,
+                &mut size,
+                &mut stripped,
+                error,
+                capacity,
+                length,
+            )
+        })
+        .map_err(|e| password_error(e, input.password))?;
+        if stripped == 0 {
+            return Ok(None);
+        }
+        let bytes = owned_buffer(result, size)?;
+        Ok(Some(DecryptedPdf(Zeroizing::new(bytes.to_vec()))))
     }
     fn check(&self, config: &Value) -> Result<i32> {
         check(config)

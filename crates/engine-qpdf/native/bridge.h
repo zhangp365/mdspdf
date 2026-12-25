@@ -14,6 +14,9 @@ int32_t mdspdf_qpdf_inspect(const uint8_t* path, uint64_t length,
 int32_t mdspdf_qpdf_decrypt_memory(const uint8_t* path, uint64_t length, const char* password,
     uint8_t** result, uint64_t* result_length,
     uint8_t* error, uint64_t capacity, uint64_t* error_length) noexcept;
+int32_t mdspdf_qpdf_strip_watermarks_memory(const uint8_t* path, uint64_t length, const char* password,
+    uint8_t** result, uint64_t* result_length, uint8_t* stripped_out,
+    uint8_t* error, uint64_t capacity, uint64_t* error_length) noexcept;
 int32_t mdspdf_qpdf_extract_images(const uint8_t* config, uint64_t length, const char* password,
     uint8_t** result, uint64_t* result_length,
     uint8_t* error, uint64_t capacity, uint64_t* error_length) noexcept;

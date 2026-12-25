@@ -82,13 +82,7 @@ pub fn extract_file_with_config(
     layout_config: &LayoutConfig,
     md_config: &MarkdownConfig,
 ) -> Result<DocumentOutput, ExtractError> {
-    extract_file_with_source(
-        &pdfium::PdfiumExtractor,
-        path,
-        pages,
-        layout_config,
-        md_config,
-    )
+    pdfium::extract_file_with_config(path, pages, layout_config, md_config)
 }
 
 #[cfg(feature = "pdfium")]
@@ -98,13 +92,7 @@ pub fn extract_bytes_with_config(
     layout_config: &LayoutConfig,
     md_config: &MarkdownConfig,
 ) -> Result<DocumentOutput, ExtractError> {
-    extract_bytes_with_source(
-        &pdfium::PdfiumExtractor,
-        bytes,
-        pages,
-        layout_config,
-        md_config,
-    )
+    pdfium::extract_bytes_with_config(bytes, pages, layout_config, md_config)
 }
 
 #[cfg(feature = "pdfium")]

@@ -1,5 +1,6 @@
 use super::text_utils::{
     are_close, are_close_eps, are_same_baseline, are_same_style, contrast_ratio,
+    contrast_ratio_over,
 };
 use crate::model::{
     BBox, FillGeometry, FillRule, FilledRect, ImageBox, LayoutConfig, LinkAnnot, PageIndex,
@@ -80,6 +81,9 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         &raw.stats,
         config.filter_hidden_text,
     );
+    if config.filter_watermarks {
+        filter_watermark_spans(&mut spans);
+    }
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
     let chart_line_arts = line_arts.clone();
@@ -1044,22 +1048,100 @@ fn winding_delta(pt: (Pt, Pt), a: (Pt, Pt), b: (Pt, Pt)) -> i32 {
 
 fn has_visible_contrast(span: &StyledSpan, bg: Rgba) -> bool {
     match span.render_mode {
-        TextRenderMode::Stroke | TextRenderMode::StrokeClip => span
-            .stroke_color
-            .is_some_and(|c| !c.is_transparent() && contrast_ratio(c, bg) >= MIN_CONTRAST_RATIO),
+        TextRenderMode::Stroke | TextRenderMode::StrokeClip => span.stroke_color.is_some_and(|c| {
+            !c.is_transparent() && contrast_ratio_over(c, bg) >= MIN_CONTRAST_RATIO
+        }),
         TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip => {
             let fill_ok = !span.fill_color.is_transparent()
-                && contrast_ratio(span.fill_color, bg) >= MIN_CONTRAST_RATIO;
+                && contrast_ratio_over(span.fill_color, bg) >= MIN_CONTRAST_RATIO;
             let stroke_ok = span.stroke_color.is_some_and(|c| {
-                !c.is_transparent() && contrast_ratio(c, bg) >= MIN_CONTRAST_RATIO
+                !c.is_transparent() && contrast_ratio_over(c, bg) >= MIN_CONTRAST_RATIO
             });
             fill_ok || stroke_ok
         }
         _ => {
             !span.fill_color.is_transparent()
-                && contrast_ratio(span.fill_color, bg) >= MIN_CONTRAST_RATIO
+                && contrast_ratio_over(span.fill_color, bg) >= MIN_CONTRAST_RATIO
         }
     }
+}
+
+fn filter_watermark_spans(spans: &mut Vec<StyledSpan>) {
+    if spans.is_empty() {
+        return;
+    }
+    let horizontal_boxes: Vec<BBox> = spans
+        .iter()
+        .filter(|span| {
+            !span.is_hidden
+                && !span.text.trim().is_empty()
+                && angle_from_axis(span.rotation.0) < 10.0
+                && effective_span_color(span).a > 120
+        })
+        .map(|span| span.bbox)
+        .collect();
+    spans.retain(|span| !is_watermark_span(span, &horizontal_boxes));
+}
+
+fn is_watermark_span(span: &StyledSpan, horizontal_boxes: &[BBox]) -> bool {
+    if span.text.trim().is_empty() {
+        return false;
+    }
+    let color = effective_span_color(span);
+    let contrast = contrast_ratio_over(color, Rgba::WHITE);
+    let diagonal = angle_from_axis(span.rotation.0) >= 10.0;
+    if diagonal {
+        if color.a <= 100 {
+            return true;
+        }
+        let max_extent = span.bbox.width().0.max(span.bbox.height().0);
+        if contrast < 1.65 && (span.font_size.0 >= 18.0 || max_extent >= 60.0) {
+            return true;
+        }
+        if span.font_size.0 >= 30.0 && overlaps_multiple_lines(span.bbox, horizontal_boxes) {
+            return true;
+        }
+        return false;
+    }
+    color.a > 0
+        && color.a <= 65
+        && span.font_size.0 >= 24.0
+        && horizontal_boxes
+            .iter()
+            .any(|other| span.bbox.overlaps(*other))
+}
+
+fn effective_span_color(span: &StyledSpan) -> Rgba {
+    match span.render_mode {
+        TextRenderMode::Stroke | TextRenderMode::StrokeClip => {
+            span.stroke_color.unwrap_or(span.fill_color)
+        }
+        _ => span.fill_color,
+    }
+}
+
+fn angle_from_axis(deg: f32) -> f32 {
+    let rem = deg.rem_euclid(90.0);
+    rem.min(90.0 - rem)
+}
+
+fn overlaps_multiple_lines(bbox: BBox, horizontal_boxes: &[BBox]) -> bool {
+    let mut hits = 0usize;
+    let mut last_y: Option<f32> = None;
+    for other in horizontal_boxes {
+        if !bbox.overlaps(*other) {
+            continue;
+        }
+        let cy = other.center().1.0;
+        if last_y.is_none_or(|prev| (prev - cy).abs() > 4.0) {
+            hits += 1;
+            last_y = Some(cy);
+            if hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn measure_replacement_char_ratio(spans: &[StyledSpan]) -> f32 {

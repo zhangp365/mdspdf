@@ -1710,6 +1710,7 @@ pub struct Paragraph {
     pub has_start_line: bool,
     pub has_end_line: bool,
     pub is_hidden: bool,
+    pub is_code_block: bool,
     pub level: Option<SemanticLevel>,
     pub hyphenation: HyphenationMode,
 }
@@ -1728,6 +1729,7 @@ impl Paragraph {
             has_start_line: false,
             has_end_line: false,
             is_hidden,
+            is_code_block: false,
             level: None,
             hyphenation: HyphenationMode::default(),
         }
@@ -1740,6 +1742,12 @@ impl Paragraph {
         for line in iter {
             paragraph.push_line(line);
         }
+        Some(paragraph)
+    }
+
+    pub fn from_code_lines(lines: Vec<TextLine>) -> Option<Self> {
+        let mut paragraph = Self::from_lines(lines)?;
+        paragraph.is_code_block = true;
         Some(paragraph)
     }
 
@@ -3038,6 +3046,7 @@ pub struct LayoutConfig {
     pub filter_tiny_text: bool,
     pub filter_out_of_page: bool,
     pub filter_hidden_text: bool,
+    pub filter_watermarks: bool,
     pub filter_backgrounds: bool,
     pub detect_strikethrough: bool,
     pub include_links: bool,
@@ -3059,6 +3068,7 @@ impl Default for LayoutConfig {
             filter_tiny_text: true,
             filter_out_of_page: true,
             filter_hidden_text: true,
+            filter_watermarks: true,
             filter_backgrounds: true,
             detect_strikethrough: true,
             include_links: true,

@@ -2870,7 +2870,7 @@ fn build_borderless_with_schema(
         return None;
     }
     if precision == BorderlessPrecision::HighPrecision
-        && !has_strong_borderless_table_evidence(active_block, &cols, block_bbox, rects)
+        && !has_strong_borderless_table_evidence(active_block, &cols, block_bbox, page_width, rects)
     {
         return None;
     }
@@ -3009,6 +3009,7 @@ fn has_strong_borderless_table_evidence(
     bands: &[RowBand],
     cols: &[ColInterval],
     block_bbox: BBox,
+    page_width: f32,
     rects: &[FilledRect],
 ) -> bool {
     if bands.len() < 3 || cols.len() < 2 {
@@ -3040,7 +3041,63 @@ fn has_strong_borderless_table_evidence(
     if has_shading && (data_cols >= 1 || (cols.len() >= 3 && !has_prose_wall_column(bands, cols))) {
         return true;
     }
-    false
+    has_glossary_pair_records(bands, cols, page_width)
+}
+
+fn has_glossary_pair_records(bands: &[RowBand], cols: &[ColInterval], page_width: f32) -> bool {
+    if cols.len() != 2 || bands.len() < 3 || !has_column_alignment(bands, cols) {
+        return false;
+    }
+    let gap = cols[1].left - cols[0].right;
+    if gap < 16.0
+        || cols[0].width() > (page_width * 0.25).min(130.0)
+        || cols[0].width() >= cols[1].width()
+    {
+        return false;
+    }
+    let mut valid_rows = 0usize;
+    let mut left_chars = 0usize;
+    let mut right_chars = 0usize;
+    for band in bands {
+        if band.runs.len() != 2 {
+            continue;
+        }
+        let left = band.runs[0].text.trim();
+        let right = band.runs[1].text.trim();
+        if is_glossary_term_cell(left) && is_glossary_definition_cell(right) {
+            valid_rows += 1;
+            left_chars += left.chars().count();
+            right_chars += right.chars().count();
+        }
+    }
+    valid_rows >= 3 && valid_rows * 5 >= bands.len() * 4 && right_chars > left_chars
+}
+
+fn is_glossary_term_cell(text: &str) -> bool {
+    let chars = text.chars().count();
+    if chars == 0 || chars > 24 || text.split_whitespace().count() > 3 {
+        return false;
+    }
+    if looks_numeric_cell(text)
+        || text.ends_with(['.', '?', '!', '。', '？', '！', ':', '：'])
+        || text.starts_with(['•', '·', '-', '–', '—', '*'])
+        || text
+            .split_whitespace()
+            .next()
+            .is_some_and(list_labels::is_list_marker_token)
+    {
+        return false;
+    }
+    text.chars().any(char::is_alphabetic)
+}
+
+fn is_glossary_definition_cell(text: &str) -> bool {
+    let chars = text.chars().count();
+    chars >= 3
+        && !looks_numeric_cell(text)
+        && !text.contains("...")
+        && !text.contains(". . .")
+        && text.chars().any(char::is_alphabetic)
 }
 
 fn has_contact_register_records(bands: &[RowBand], cols: &[ColInterval]) -> bool {
@@ -4837,7 +4894,11 @@ fn looks_like_two_col_prose(
     if !has_horizontal_rules && prose_0 && prose_1 && avg_chars_0 >= 12.0 && avg_chars_1 >= 12.0 {
         return true;
     }
-    if !has_horizontal_rules && bands.len() <= 3 && !has_tabular_two_col_signal(bands, cols) {
+    if !has_horizontal_rules
+        && bands.len() <= 3
+        && !has_tabular_two_col_signal(bands, cols)
+        && !has_glossary_pair_records(bands, cols, page_width)
+    {
         return true;
     }
     false

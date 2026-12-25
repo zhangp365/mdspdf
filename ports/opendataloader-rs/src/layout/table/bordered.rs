@@ -2,15 +2,18 @@ use super::{TableBordersCollection, find_table_cells_for_bbox, is_diagonal_water
 use crate::layout::{heading, line, list, paragraph};
 use crate::model::{
     BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
-    NodeId, PageIndex, Rgba, StyledSpan, Table, TableCell, TableCellKind, TablePageSegment,
-    TableRow, TextLine, VectorLine, is_pdf_whitespace,
+    NodeId, PageIndex, Paragraph, Rgba, StyledSpan, Table, TableCell, TableCellKind,
+    TablePageSegment, TableRow, TextLine, VectorLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
 const LINE_ART_PERCENT: f32 = 0.9;
 const MAX_NESTED_TABLE_DEPTH: usize = 10;
-const NEIGHBOUR_TABLE_WIDTH_EPS: f32 = 2.0;
-const NEIGHBOUR_TABLE_COL_X_EPS: f32 = 3.0;
+const NEIGHBOUR_TABLE_WIDTH_EPS: f32 = 6.0;
+const NEIGHBOUR_TABLE_WIDTH_RATIO: f32 = 0.025;
+const NEIGHBOUR_TABLE_COL_W_EPS: f32 = 8.0;
+const NEIGHBOUR_TABLE_COL_W_RATIO: f32 = 0.16;
+const NEIGHBOUR_TABLE_COL_X_EPS: f32 = 10.0;
 const DOUBLE_RULE_Y_TOL: f32 = 2.5;
 const HEADER_SHADE_MIN_COVERAGE: f32 = 0.5;
 const MAX_HEADER_ROWS_SCAN: usize = 3;
@@ -401,6 +404,18 @@ fn finalize_single_table(
         allow_col_subdivide,
     );
     table = normalized;
+    if depth == 0
+        && table.is_one_cell_table()
+        && !table.is_borderless
+        && cell_items.len() == 1
+        && let Some(code_para) = try_build_framed_code_block(&cell_items[0], table.bbox, ctx)
+    {
+        if let Some(cell) = table.cells.get_mut(0) {
+            cell.contents = vec![LayoutNode::Paragraph(code_para)];
+        }
+        table.is_text_block = true;
+        return table;
+    }
     for (cell_idx, items) in cell_items.into_iter().enumerate() {
         if let Some(cell) = table.cells.get_mut(cell_idx) {
             cell.contents = process_table_cell_content(
@@ -420,6 +435,170 @@ fn finalize_single_table(
         detect_header_rows(&mut table, double_rule_ys, ctx.rects);
     }
     table
+}
+
+fn try_build_framed_code_block(
+    items: &[TableInputItem],
+    frame_bbox: BBox,
+    ctx: &TableProcessContext<'_>,
+) -> Option<Paragraph> {
+    if items
+        .iter()
+        .any(|item| matches!(item, TableInputItem::Image(_)))
+    {
+        return None;
+    }
+    let mut spans = Vec::new();
+    let mut lines = Vec::new();
+    let mut line_arts = Vec::new();
+    for item in items {
+        match item {
+            TableInputItem::Span(s) => spans.push(s.clone()),
+            TableInputItem::TextLine(l) => lines.push(l.clone()),
+            TableInputItem::LineArt(b) => line_arts.push(*b),
+            TableInputItem::Image(_) | TableInputItem::Line(_) => {}
+        }
+    }
+    if !spans.is_empty() {
+        let mut built = line::process_text_lines(ctx.page, spans, &line_arts, &[], ctx.config);
+        built.extend(lines);
+        lines = built;
+    }
+    lines.retain(|l| !l.is_whitespace_only());
+    if lines.len() < 3 {
+        return None;
+    }
+    lines.sort_by(|a, b| {
+        b.bbox
+            .center()
+            .1
+            .0
+            .total_cmp(&a.bbox.center().1.0)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+    });
+    if !looks_like_framed_code_lines(&lines, frame_bbox) {
+        return None;
+    }
+    Paragraph::from_code_lines(lines)
+}
+
+fn looks_like_framed_code_lines(lines: &[TextLine], frame_bbox: BBox) -> bool {
+    let total = lines.len();
+    let mut code_lines = 0usize;
+    let mut strong_code_lines = 0usize;
+    let mut prose_lines = 0usize;
+    let frame_w = frame_bbox.width().0.max(1.0);
+    for line in lines {
+        let raw = line.text();
+        let trimmed = raw.trim();
+        let (is_code, is_strong) = classify_code_line(line, trimmed);
+        if is_code {
+            code_lines += 1;
+        }
+        if is_strong {
+            strong_code_lines += 1;
+        }
+        if !is_strong && is_prose_sentence_line(trimmed, line.bbox.width().0, frame_w) {
+            prose_lines += 1;
+        }
+    }
+    strong_code_lines >= 2 && code_lines * 100 >= total * 60 && prose_lines * 100 <= total * 20
+}
+
+fn classify_code_line(line: &TextLine, trimmed: &str) -> (bool, bool) {
+    if line.is_monospace()
+        || has_function_call_syntax(trimmed)
+        || has_hex_literal(trimmed)
+        || has_code_operator_or_punct(trimmed)
+        || has_underscore_ident(trimmed)
+        || has_assignment_syntax(trimmed)
+    {
+        return (true, true);
+    }
+    if is_pseudocode_control_line(trimmed) {
+        return (true, false);
+    }
+    (false, false)
+}
+
+fn has_function_call_syntax(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'(' && idx > 0 {
+            let prev = bytes[idx - 1];
+            if (prev.is_ascii_alphanumeric() || prev == b'_')
+                && (bytes[idx + 1..].contains(&b')') || bytes[idx + 1..].contains(&b','))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_hex_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes
+        .windows(3)
+        .any(|w| w[0] == b'0' && matches!(w[1], b'x' | b'X') && w[2].is_ascii_hexdigit())
+}
+
+fn has_code_operator_or_punct(text: &str) -> bool {
+    ["==", "!=", "<=", ">=", ":=", "->", "=>", "::", "//", "/*"]
+        .iter()
+        .any(|op| text.contains(op))
+        || text.ends_with([';', '{', '}'])
+}
+
+fn has_underscore_ident(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| {
+            tok.len() >= 3
+                && tok.contains('_')
+                && tok.chars().any(|c| c.is_ascii_alphabetic())
+                && !tok.starts_with('_')
+                && !tok.ends_with('_')
+        })
+}
+
+fn has_assignment_syntax(text: &str) -> bool {
+    let Some((lhs, rhs)) = text.split_once('=') else {
+        return false;
+    };
+    let lhs = lhs.trim();
+    let rhs = rhs.trim();
+    !lhs.is_empty()
+        && !rhs.is_empty()
+        && !rhs.starts_with('=')
+        && lhs.split_whitespace().count() == 1
+        && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && lhs.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+fn is_pseudocode_control_line(text: &str) -> bool {
+    let upper = text.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "START" | "BEGIN" | "END" | "ELSE" | "ENDIF" | "END IF" | "LOOP" | "STOP"
+    ) {
+        return true;
+    }
+    let first_word = upper.split_whitespace().next().unwrap_or("");
+    matches!(
+        first_word,
+        "IF" | "ELSE" | "ELIF" | "WHILE" | "FOR" | "RETURN" | "STEP"
+    )
+}
+
+fn is_prose_sentence_line(trimmed: &str, line_w: f32, frame_w: f32) -> bool {
+    let words = trimmed.split_whitespace().count();
+    let chars = trimmed.chars().count();
+    if words >= 8 && chars >= 45 && line_w >= frame_w * 0.72 {
+        return true;
+    }
+    trimmed.ends_with(['.', '?', '!', '。', '？', '！'])
+        && words >= 6
+        && !trimmed.to_ascii_lowercase().starts_with("step ")
 }
 
 fn is_single_column_prose_frame(table: &Table) -> bool {
@@ -2907,13 +3086,16 @@ fn is_continuation_table_pair(
     let curr_is_header = table_first_row_is_schema_header(curr);
     let first_rows_match = rows_match_header_block(prev, 0, curr, 0, 1);
     let has_repeated_header = first_rows_match && (prev_is_header || curr_is_header);
-    if curr_is_header && !first_rows_match {
+    let pos_ok = is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
+    if curr_is_header
+        && !first_rows_match
+        && !(pos_ok && is_likely_continuation_first_row(prev, curr))
+    {
         return false;
     }
     if has_marker {
         return true;
     }
-    let pos_ok = is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
     if has_repeated_header {
         if prev_page_box.is_some() && curr_page_box.is_some() {
             return pos_ok;
@@ -2921,6 +3103,46 @@ fn is_continuation_table_pair(
         return pos_ok || curr.bbox.top.0 >= prev.bbox.top.0 - 1.0;
     }
     pos_ok
+}
+
+fn is_likely_continuation_first_row(prev: &Table, curr: &Table) -> bool {
+    if curr.row_count() == 0 || prev.row_count() < 2 {
+        return false;
+    }
+    let first_col_empty = curr
+        .cell_at(0, 0)
+        .is_some_and(|cell| cell.text().trim().is_empty());
+    let row_has_text = (0..curr.col_count()).any(|col| {
+        curr.cell_at(0, col)
+            .is_some_and(|cell| !cell.text().trim().is_empty())
+    });
+    if first_col_empty && row_has_text {
+        return true;
+    }
+    if row_has_numeric_cell(curr, 0) && !row_has_numeric_cell(prev, 0) {
+        return true;
+    }
+    if curr.rows.first().is_some_and(|row| row.is_header_row) {
+        return false;
+    }
+    (0..curr.col_count()).any(|col| {
+        curr.cell_at(0, col).is_some_and(|cell| {
+            let text = cell.text();
+            is_continuation_data_token(text.trim())
+        })
+    })
+}
+
+fn is_continuation_data_token(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("0x")
+        || is_numeric_value(text)
+        || matches!(text, "√" | "✓" | "×" | "✔")
+        || text.chars().any(|c| c.is_ascii_digit())
+            && (text.contains('*') || text.contains('×') || text.contains('.'))
 }
 
 fn table_has_any_text(table: &Table) -> bool {
@@ -2991,21 +3213,25 @@ fn tables_match_column_geometry(prev: &Table, curr: &Table) -> bool {
     if prev.col_count() == 0 || prev.col_count() != curr.col_count() {
         return false;
     }
-    if (prev.bbox.width().0 - curr.bbox.width().0).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+    let prev_w = prev.bbox.width().0;
+    let total_tol = NEIGHBOUR_TABLE_WIDTH_EPS.max(prev_w * NEIGHBOUR_TABLE_WIDTH_RATIO);
+    if (prev_w - curr.bbox.width().0).abs() > total_tol {
         return false;
     }
+    let col_x_tol = NEIGHBOUR_TABLE_COL_X_EPS.max(prev_w * NEIGHBOUR_TABLE_WIDTH_RATIO);
     if prev.x_coords.len() == prev.col_count() + 1 && curr.x_coords.len() == curr.col_count() + 1 {
         let base1 = prev.x_coords[0];
         let base2 = curr.x_coords[0];
         for col in 0..prev.col_count() {
             let w1 = prev.x_coords[col + 1] - prev.x_coords[col];
             let w2 = curr.x_coords[col + 1] - curr.x_coords[col];
-            if (w1 - w2).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+            let col_w_tol = NEIGHBOUR_TABLE_COL_W_EPS.max(w1.min(w2) * NEIGHBOUR_TABLE_COL_W_RATIO);
+            if (w1 - w2).abs() > col_w_tol {
                 return false;
             }
             let rel1 = prev.x_coords[col] - base1;
             let rel2 = curr.x_coords[col] - base2;
-            if (rel1 - rel2).abs() > NEIGHBOUR_TABLE_COL_X_EPS {
+            if (rel1 - rel2).abs() > col_x_tol {
                 return false;
             }
         }
@@ -3015,7 +3241,10 @@ fn tables_match_column_geometry(prev: &Table, curr: &Table) -> bool {
         let (Some(c1), Some(c2)) = (prev.cell_at(0, col), curr.cell_at(0, col)) else {
             return false;
         };
-        if (c1.bbox.width().0 - c2.bbox.width().0).abs() > NEIGHBOUR_TABLE_WIDTH_EPS {
+        let w1 = c1.bbox.width().0;
+        let w2 = c2.bbox.width().0;
+        let col_w_tol = NEIGHBOUR_TABLE_COL_W_EPS.max(w1.min(w2) * NEIGHBOUR_TABLE_COL_W_RATIO);
+        if (w1 - w2).abs() > col_w_tol {
             return false;
         }
     }
@@ -3118,7 +3347,10 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     if head.page_segments.is_empty() {
         head.page_segments.push(head.to_single_page_segment());
     }
-    let skip_rows = repeated_header_prefix_rows(head, &curr);
+    let mut skip_rows = repeated_header_prefix_rows(head, &curr);
+    if skip_rows == 0 && try_merge_split_first_row(head, &mut curr) {
+        skip_rows = 1;
+    }
     let body_has_row_headers = head_body_has_row_headers(head);
     let row_offset = head.row_count();
     let curr_segments = extract_kept_segments(&curr, skip_rows, row_offset);
@@ -3167,6 +3399,117 @@ fn ensure_table_coords(table: &mut Table) {
     {
         table.recalculate_coords_from_cells();
     }
+}
+
+fn try_merge_split_first_row(head: &mut Table, curr: &mut Table) -> bool {
+    if !can_merge_split_first_row(head, curr) {
+        return false;
+    }
+    let last_row = head.row_count() - 1;
+    let col_count = head.col_count();
+    for col in 0..col_count {
+        let Some(curr_cell_id) = curr.rows[0].cell_ids.get(col).copied() else {
+            continue;
+        };
+        let curr_contents = std::mem::take(&mut curr.cells[curr_cell_id.index()].contents);
+        if curr_contents.is_empty() {
+            continue;
+        }
+        let Some(head_cell_id) = head.rows[last_row].cell_ids.get(col).copied() else {
+            continue;
+        };
+        append_cell_contents(
+            &mut head.cells[head_cell_id.index()].contents,
+            curr_contents,
+        );
+    }
+    true
+}
+
+fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
+    let col_count = head.col_count();
+    if col_count < 3 || head.row_count() == 0 || curr.row_count() == 0 {
+        return false;
+    }
+    let last_row = head.row_count() - 1;
+    if head.rows[last_row].is_header_row {
+        return false;
+    }
+    let Some(first_col_cell) = curr.cell_at(0, 0) else {
+        return false;
+    };
+    if !first_col_cell.text().trim().is_empty() {
+        return false;
+    }
+    let mut non_empty_cols = 0usize;
+    let mut has_prose_continuation = false;
+    for col in 0..col_count {
+        let Some(c_cell) = curr.cell_at(0, col) else {
+            return false;
+        };
+        if c_cell.row != 0 || c_cell.row_span > 1 || c_cell.col_span > 1 {
+            return false;
+        }
+        let c_text = c_cell.text();
+        let c_trimmed = c_text.trim();
+        if c_trimmed.is_empty() {
+            continue;
+        }
+        non_empty_cols += 1;
+        if is_atomic_row_marker(c_trimmed) {
+            return false;
+        }
+        let Some(h_cell) = head.cell_at(last_row, col) else {
+            return false;
+        };
+        if h_cell.row != last_row || h_cell.row_span > 1 || h_cell.col_span > 1 {
+            return false;
+        }
+        let h_text = h_cell.text();
+        let h_trimmed = h_text.trim();
+        if h_trimmed.is_empty() {
+            return false;
+        }
+        if is_continuation_text_pair(h_trimmed, c_trimmed) {
+            has_prose_continuation = true;
+        }
+    }
+    non_empty_cols >= 1 && non_empty_cols <= col_count / 2 && has_prose_continuation
+}
+
+fn is_atomic_row_marker(text: &str) -> bool {
+    matches!(text, "√" | "✓" | "✔" | "×" | "-" | "—")
+        || text.eq_ignore_ascii_case("yes")
+        || text.eq_ignore_ascii_case("no")
+        || text.eq_ignore_ascii_case("n/a")
+}
+
+fn is_continuation_text_pair(head_text: &str, curr_text: &str) -> bool {
+    if curr_text.chars().count() >= 16 {
+        return true;
+    }
+    if curr_text
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_lowercase() || matches!(ch, ',' | ';' | ')' | '，' | '；' | '）'))
+    {
+        return true;
+    }
+    head_text.chars().count() >= 20 && !head_text.ends_with('.') && !head_text.ends_with('。')
+}
+
+fn append_cell_contents(target: &mut Vec<LayoutNode>, incoming: Vec<LayoutNode>) {
+    let mut iter = incoming.into_iter();
+    if let Some(first) = iter.next() {
+        match (target.last_mut(), first) {
+            (Some(LayoutNode::Paragraph(dst)), LayoutNode::Paragraph(src)) => {
+                dst.bbox = dst.bbox.union(src.bbox);
+                dst.lines.extend(src.lines);
+            }
+            (_, other) => target.push(other),
+        }
+    }
+    target.extend(iter);
 }
 
 fn extract_kept_segments(

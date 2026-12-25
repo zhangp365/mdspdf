@@ -38,6 +38,7 @@ impl NativeTarget {
 fn main() {
     println!("cargo:rerun-if-changed=native/bridge.cc");
     println!("cargo:rerun-if-changed=native/images.hh");
+    println!("cargo:rerun-if-changed=native/watermarks.hh");
     println!("cargo:rerun-if-changed=native/bridge.h");
     println!("cargo:rerun-if-env-changed=MDSPDF_NATIVE_DIR");
     let triple = env::var("TARGET").unwrap();

@@ -3,6 +3,7 @@ use super::{
     geom::PageGeometry,
     handles::{Bitmap, Document, Page},
     objects::{PageImageHandle, collect_page_image_handles},
+    watermark,
 };
 use crate::model::{
     AssetExportConfig, BBox, DocumentReadabilityKind, ExportedPixelFormat, ExtractError,
@@ -82,6 +83,7 @@ pub(super) fn export_document_assets(
     readability: DocumentReadabilityKind,
     layout_doc: &mut LayoutDocument,
     config: &AssetExportConfig,
+    filter_watermarks: bool,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     debug_assert_eq!(raw_pages.len(), layout_doc.pages.len());
@@ -107,6 +109,9 @@ pub(super) fn export_document_assets(
         let raw_index = i32::try_from(page.index.zero_based())
             .map_err(|_| ExtractError::Operation("page index overflow"))?;
         let pdf_page = Page::load(document, raw_index)?;
+        if filter_watermarks {
+            watermark::disable_visual_watermarks(&pdf_page);
+        }
         let geometry = PageGeometry::read(&pdf_page);
         if preserve_ocr_page {
             // 仅在图像成功落盘后替换版面，避免把零碎文本或局部配图视为整页交付。
@@ -462,6 +467,19 @@ fn is_decorative_strip(img: ImageBox) -> bool {
     min_px > 0.0 && min_px < 24.0 && max_px / min_px > 20.0
 }
 
+fn is_raster_sub_crop(handle: &PageImageHandle, img: ImageBox) -> bool {
+    if img.fingerprint.is_some() {
+        return false;
+    }
+    let (mut raw_w, mut raw_h) = (0u32, 0u32);
+    if unsafe { ffi::FPDFImageObj_GetImagePixelSize(handle.obj, &mut raw_w, &mut raw_h) } == 0 {
+        return false;
+    }
+    let raw_px = u64::from(raw_w) * u64::from(raw_h);
+    let img_px = u64::from(img.pixel_width) * u64::from(img.pixel_height);
+    raw_px > 0 && img_px * 10 < raw_px * 9
+}
+
 #[allow(clippy::too_many_arguments)]
 fn export_image_node(
     document: &Document<'_>,
@@ -501,6 +519,24 @@ fn export_image_node(
     else {
         return Ok(());
     };
+    if is_raster_sub_crop(handle, img) {
+        let Some(image) = render_page_crop(
+            pdf_page,
+            geometry,
+            img.bbox,
+            config,
+            config.max_image_pixels,
+        )?
+        else {
+            return Ok(());
+        };
+        if is_visually_blank_image(image.format, &image.data) {
+            sink.record_skipped(page_index, "blank_image");
+            return Ok(());
+        }
+        node.asset_file = Some(write_exported_image(sink, page_index, image, false)?);
+        return Ok(());
+    }
     let upright_unclipped = is_upright_unclipped(geometry, handle, img.has_transparency);
     let colorspace = read_image_colorspace(pdf_page, handle.obj);
     if let Some(file_name) =

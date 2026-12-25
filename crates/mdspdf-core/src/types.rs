@@ -183,7 +183,9 @@ impl Operation {
             "--degrees" | "--angle" => self == Self::Rotate,
             "--force" => self.allows_force(),
             "--ignore-signatures" => self.is_pdf_rewrite(),
-            "--allow-partial" => matches!(self, Self::Convert | Self::ExtractText),
+            "--allow-partial" | "--keep-watermarks" => {
+                matches!(self, Self::Convert | Self::ExtractText)
+            }
             "--summary" => self == Self::Licenses,
             _ => false,
         }

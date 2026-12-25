@@ -8,6 +8,7 @@ mod objects;
 mod raster_text;
 mod render;
 mod text;
+mod watermark;
 
 pub use render::{RasterPage, RasterSource, render_pages};
 
@@ -82,7 +83,7 @@ impl PdfPrimitiveSource for PdfiumExtractor {
     ) -> Result<RawDocument, ExtractError> {
         let library = LibrarySession::acquire();
         let document = Document::load_file(&library, path)?;
-        extract_document(&document, pages).map(|(raw, _)| raw)
+        extract_document(&document, pages, true).map(|(raw, _)| raw)
     }
 
     fn extract_bytes(
@@ -92,8 +93,34 @@ impl PdfPrimitiveSource for PdfiumExtractor {
     ) -> Result<RawDocument, ExtractError> {
         let library = LibrarySession::acquire();
         let document = Document::load(&library, bytes)?;
-        extract_document(&document, pages).map(|(raw, _)| raw)
+        extract_document(&document, pages, true).map(|(raw, _)| raw)
     }
+}
+
+pub fn extract_file_with_config(
+    path: &Path,
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+) -> Result<DocumentOutput, ExtractError> {
+    let library = LibrarySession::acquire();
+    let document = Document::load_file(&library, path)?;
+    let (raw, _) = extract_document(&document, pages, layout_config.filter_watermarks)?;
+    let layout_doc = layout::analyze_document(&raw, layout_config);
+    Ok(render_document(&layout_doc, md_config))
+}
+
+pub fn extract_bytes_with_config(
+    bytes: &[u8],
+    pages: Option<&[PageIndex]>,
+    layout_config: &LayoutConfig,
+    md_config: &MarkdownConfig,
+) -> Result<DocumentOutput, ExtractError> {
+    let library = LibrarySession::acquire();
+    let document = Document::load(&library, bytes)?;
+    let (raw, _) = extract_document(&document, pages, layout_config.filter_watermarks)?;
+    let layout_doc = layout::analyze_document(&raw, layout_config);
+    Ok(render_document(&layout_doc, md_config))
 }
 
 pub fn extract_file_with_assets(
@@ -144,7 +171,7 @@ fn analyze_export_and_render(
     asset_config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<DocumentOutput, ExtractError> {
-    let (raw, readability) = extract_document(document, pages)?;
+    let (raw, readability) = extract_document(document, pages, layout_config.filter_watermarks)?;
     let mut layout_doc = layout::analyze_document(&raw, layout_config);
     export::export_document_assets(
         document,
@@ -152,6 +179,7 @@ fn analyze_export_and_render(
         readability,
         &mut layout_doc,
         asset_config,
+        layout_config.filter_watermarks,
         sink,
     )?;
     if !md_config.collect_images && !md_config.label_images {
@@ -178,6 +206,7 @@ fn analyze_export_and_render(
 fn extract_document(
     document: &Document<'_>,
     pages: Option<&[PageIndex]>,
+    filter_watermarks: bool,
 ) -> Result<(RawDocument, DocumentReadabilityKind), ExtractError> {
     let page_count = document.page_count()?;
     let selected = resolve_pages(page_count, pages)?;
@@ -185,7 +214,7 @@ fn extract_document(
     let mut extracted = Vec::with_capacity(selected.len());
     let mut doc_encoding_issues = false;
     for index in selected {
-        let page = extract_single_page(document, form_env.as_ref(), index)?;
+        let page = extract_single_page(document, form_env.as_ref(), index, filter_watermarks)?;
         doc_encoding_issues |= page.stats.has_encoding_issues;
         extracted.push(page);
     }
@@ -247,10 +276,14 @@ fn extract_single_page(
     document: &Document<'_>,
     form_env: Option<&FormFillEnv<'_>>,
     index: PageIndex,
+    filter_watermarks: bool,
 ) -> Result<RawPage, ExtractError> {
     let raw_index = i32::try_from(index.zero_based())
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
     let mut page = Page::load(document, raw_index)?;
+    if filter_watermarks {
+        watermark::disable_visual_watermarks(&page);
+    }
     let geometry = PageGeometry::read(&page);
     let page_links = links::extract_links(document, &page, &geometry);
     let page_annots = annots::inspect_page_annotations(&page, form_env, &geometry);
@@ -268,6 +301,9 @@ fn extract_single_page(
         if flatten_rc == ffi::FLATTEN_SUCCESS {
             drop(page);
             page = Page::load(document, raw_index)?;
+            if filter_watermarks {
+                watermark::disable_visual_watermarks(&page);
+            }
         }
         text_page = TextPage::load(&page)?;
     }
@@ -282,10 +318,15 @@ fn extract_single_page(
     );
     annots::append_annotation_spans(&page_annots.entries, &mut texts, &mut char_counts);
     objects::vector_marks::append_table_marks(&extracted_objects.vector_marks, &mut texts);
-    objects::raster_rules::append_with_text(
+    let is_ocr_layered = char_counts.visible_non_whitespace_chars == 0
+        && char_counts.invisible_non_whitespace_chars > 0;
+    objects::raster_rules::apply_with_text(
         &extracted_objects.raster_rules,
         &texts,
+        geometry.effective_box(),
+        is_ocr_layered,
         &mut extracted_objects.lines,
+        &mut extracted_objects.images,
     );
     let stats = evaluate_page_content_with_annotations(
         geometry.effective_box(),

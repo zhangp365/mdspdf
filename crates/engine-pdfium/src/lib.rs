@@ -5,7 +5,7 @@ use encoding::{Completion, EncodeTask, EncodingQueue};
 use mdspdf_core::{
     BaselineReport, ErrorCode, ExportedImageSummary, ExtractedDocument, ExtractedPage, Failure,
     HeadingLocation, ImageExportOptions, ImageItem, ImageKind, LineRange, MarkdownIndexEntries,
-    PageNumber, TableContinuation, TableLocation, TextExtractor, versions,
+    PageNumber, TableContinuation, TableLocation, TextExtractOptions, TextExtractor, versions,
 };
 use opendataloader_rs::{
     DocumentOutput, MarkdownConfig,
@@ -29,38 +29,44 @@ const ENGINE_LABEL: &str = "pdfium 149.0.7809.0 + opendataloader-rs 0.1.0";
 pub struct PdfiumEngine;
 
 impl TextExtractor for PdfiumEngine {
-    fn extract_configured(
+    fn extract_with_options(
         &self,
         input: &Path,
         pages: &[PageNumber],
-        collect_index: bool,
+        options: TextExtractOptions,
     ) -> Result<Vec<ExtractedPage>> {
         let indices = to_page_indices(pages);
         let output = opendataloader_rs::extract_file_with_config(
             input,
             Some(&indices),
-            &LayoutConfig::default(),
+            &LayoutConfig {
+                filter_watermarks: options.filter_watermarks,
+                ..LayoutConfig::default()
+            },
             &MarkdownConfig {
-                collect_index,
+                collect_index: options.collect_index,
                 ..MarkdownConfig::default()
             },
         )?;
         Ok(to_extracted_pages(output))
     }
 
-    fn extract_memory_configured(
+    fn extract_memory_with_options(
         &self,
         input: &[u8],
         pages: &[PageNumber],
-        collect_index: bool,
+        options: TextExtractOptions,
     ) -> Result<Vec<ExtractedPage>> {
         let indices = to_page_indices(pages);
         let output = opendataloader_rs::extract_bytes_with_config(
             input,
             Some(&indices),
-            &LayoutConfig::default(),
+            &LayoutConfig {
+                filter_watermarks: options.filter_watermarks,
+                ..LayoutConfig::default()
+            },
             &MarkdownConfig {
-                collect_index,
+                collect_index: options.collect_index,
                 ..MarkdownConfig::default()
             },
         )?;
@@ -136,6 +142,7 @@ fn image_export_configs(
     let layout_cfg = LayoutConfig {
         detect_vector_figures: true,
         filter_repeated_logos: true,
+        filter_watermarks: options.filter_watermarks,
         ..LayoutConfig::default()
     };
     let md_cfg = MarkdownConfig {

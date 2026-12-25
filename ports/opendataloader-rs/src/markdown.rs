@@ -718,7 +718,7 @@ impl<'a> MarkdownRenderer<'a> {
         let LayoutNode::Paragraph(first) = &nodes[start] else {
             return None;
         };
-        if !is_monospace_paragraph_candidate(first) {
+        if first.is_code_block || !is_monospace_paragraph_candidate(first) {
             return None;
         }
         let mut end = start + 1;
@@ -867,7 +867,7 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn write_paragraph(&mut self, para: &Paragraph) -> bool {
-        if self.table_nesting == 0 && is_monospace_code_lines(&para.lines) {
+        if self.table_nesting == 0 && (para.is_code_block || is_monospace_code_lines(&para.lines)) {
             let fenced = render_fenced_code_block(&para.lines);
             if fenced.is_empty() {
                 return false;
@@ -1241,12 +1241,19 @@ fn render_fenced_code_block(lines: &[TextLine]) -> String {
         .iter()
         .map(|l| l.bbox.left.0)
         .fold(f32::INFINITY, f32::min);
+    let mut font_sizes: Vec<f32> = non_empty
+        .iter()
+        .map(|l| l.font_size.0)
+        .filter(|&fs| fs > 0.0)
+        .collect();
+    font_sizes.sort_by(f32::total_cmp);
+    let base_font_size = font_sizes.get(font_sizes.len() / 2).copied().unwrap_or(9.0);
+    let char_w = (base_font_size * 0.6).max(3.0);
     let mut rendered_lines = Vec::with_capacity(non_empty.len());
     let mut max_backticks = 0usize;
     for line in &non_empty {
         let raw = line.text().replace('\u{0000}', "");
         let trimmed_end = raw.trim_end_matches(is_pdf_whitespace);
-        let char_w = (line.font_size.0 * 0.6).max(3.0);
         let delta = (line.bbox.left.0 - min_left).max(0.0);
         let indent_spaces = if delta >= char_w * 0.75 {
             ((delta / char_w).round() as usize).min(32)

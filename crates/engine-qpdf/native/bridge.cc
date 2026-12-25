@@ -332,3 +332,4 @@ extern "C" int32_t mdspdf_qpdf_decrypt_memory(
 }
 
 #include "images.hh"
+#include "watermarks.hh"

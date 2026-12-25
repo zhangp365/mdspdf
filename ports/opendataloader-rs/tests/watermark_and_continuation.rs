@@ -1,0 +1,703 @@
+use opendataloader_rs::{
+    layout,
+    markdown::{MarkdownConfig, render_document},
+    model::{
+        BBox, FontFlags, FontSize, ImageBox, ImageSlot, LayoutConfig, LayoutNode, LineOrientation,
+        PageIndex, PageStats, PaintOrder, Pt, RawDocument, RawPage, Rgba, RotationDeg,
+        TextRenderMode, TextSpan, VectorLine,
+    },
+};
+
+fn make_span(text: &str, bbox: BBox, font_size: f32, rotation: f32, fill_color: Rgba) -> TextSpan {
+    TextSpan {
+        text: text.to_owned(),
+        bbox,
+        loose_bbox: bbox,
+        origin: (bbox.left, bbox.bottom),
+        font_name: "Helvetica".to_owned(),
+        raw_font_size: FontSize(font_size),
+        font_size: FontSize(font_size),
+        font_weight: Some(400),
+        font_flags: FontFlags::from_raw(0),
+        is_bold: false,
+        is_italic: false,
+        fill_color,
+        stroke_color: None,
+        render_mode: TextRenderMode::Fill,
+        rotation: RotationDeg::normalized(rotation),
+        paint_order: PaintOrder::new(1),
+        has_unicode_map_error: false,
+        is_generated: false,
+        char_count: text.chars().count(),
+        symbol_ends: Vec::new(),
+        glyph_boxes: Vec::new(),
+        followed_by_space: false,
+        ends_with_pdf_hyphen: false,
+    }
+}
+
+fn empty_page(
+    index: u32,
+    texts: Vec<TextSpan>,
+    lines: Vec<VectorLine>,
+    images: Vec<ImageBox>,
+) -> RawPage {
+    RawPage {
+        index: PageIndex::from_zero_based(index),
+        media_box: BBox::new(0.0, 0.0, 595.0, 842.0),
+        crop_box: None,
+        rotation: RotationDeg::normalized(0.0),
+        texts,
+        lines,
+        rects: Vec::new(),
+        line_arts: Vec::new(),
+        images,
+        links: Vec::new(),
+        stats: PageStats::default(),
+    }
+}
+
+fn table_grid_lines(xs: &[f32], ys: &[f32]) -> Vec<VectorLine> {
+    let mut lines = Vec::new();
+    let x0 = *xs.first().unwrap();
+    let x1 = *xs.last().unwrap();
+    let y0 = *ys.first().unwrap();
+    let y1 = *ys.last().unwrap();
+    for &y in ys {
+        lines.push(VectorLine {
+            start: (Pt(x0), Pt(y)),
+            end: (Pt(x1), Pt(y)),
+            thickness: Pt(1.0),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        });
+    }
+    for &x in xs {
+        lines.push(VectorLine {
+            start: (Pt(x), Pt(y0)),
+            end: (Pt(x), Pt(y1)),
+            thickness: Pt(1.0),
+            orientation: LineOrientation::Vertical,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        });
+    }
+    lines
+}
+
+#[test]
+fn diagonal_low_alpha_watermark_is_filtered_and_opt_out_works() {
+    let body = make_span(
+        "Normal body text",
+        BBox::new(72.0, 700.0, 220.0, 714.0),
+        12.0,
+        0.0,
+        Rgba::BLACK,
+    );
+    let wm = make_span(
+        "GOODISPLAY",
+        BBox::new(120.0, 260.0, 480.0, 620.0),
+        72.0,
+        45.0,
+        Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 23,
+        },
+    );
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, vec![body, wm], Vec::new(), Vec::new())],
+        has_encoding_issues: false,
+    };
+
+    let filtered = layout::analyze_document(&doc, &LayoutConfig::default());
+    let text_filtered: String = filtered.pages[0]
+        .nodes
+        .iter()
+        .map(LayoutNode::text)
+        .collect();
+    assert!(text_filtered.contains("Normal body text"));
+    assert!(!text_filtered.contains("GOODISPLAY"));
+
+    let kept_cfg = LayoutConfig {
+        filter_watermarks: false,
+        ..LayoutConfig::default()
+    };
+    let kept = layout::analyze_document(&doc, &kept_cfg);
+    let text_kept: String = kept.pages[0].nodes.iter().map(LayoutNode::text).collect();
+    assert!(text_kept.contains("GOODISPLAY"));
+}
+
+#[test]
+fn repeated_body_watermark_across_pages_is_filtered() {
+    let faint = Rgba {
+        r: 210,
+        g: 210,
+        b: 210,
+        a: 255,
+    };
+    let paragraphs = [
+        "Introduction to wireless electronic shelf labels.",
+        "Hardware pin definitions and SPI timing overview.",
+        "Communication protocol frames and error handling.",
+    ];
+    let pages: Vec<RawPage> = paragraphs
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let body = make_span(
+                text,
+                BBox::new(72.0, 680.0, 420.0, 694.0),
+                12.0,
+                0.0,
+                Rgba::BLACK,
+            );
+            let wm = make_span(
+                "CONFIDENTIAL",
+                BBox::new(200.0, 400.0, 390.0, 436.0),
+                32.0,
+                0.0,
+                faint,
+            );
+            empty_page(i as u32, vec![body, wm], Vec::new(), Vec::new())
+        })
+        .collect();
+    let doc = RawDocument {
+        page_count: 3,
+        pages,
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    for (page, expected) in analyzed.pages.iter().zip(paragraphs) {
+        let joined: String = page.nodes.iter().map(LayoutNode::text).collect();
+        assert!(!joined.contains("CONFIDENTIAL"));
+        assert!(joined.contains(expected));
+    }
+}
+
+#[test]
+fn fractional_page_number_footer_is_detected() {
+    let paragraphs = [
+        "First page body explains scope and terminology.",
+        "Second page body describes electrical limits.",
+        "Third page body details APDU command framing.",
+    ];
+    let pages: Vec<RawPage> = paragraphs
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let body = make_span(
+                text,
+                BBox::new(72.0, 640.0, 420.0, 654.0),
+                12.0,
+                0.0,
+                Rgba::BLACK,
+            );
+            let footer = make_span(
+                &format!("www.example.com {}/53 Manual", i + 10),
+                BBox::new(72.0, 36.0, 520.0, 48.0),
+                10.0,
+                0.0,
+                Rgba::BLACK,
+            );
+            empty_page(i as u32, vec![body, footer], Vec::new(), Vec::new())
+        })
+        .collect();
+    let doc = RawDocument {
+        page_count: 3,
+        pages,
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    for (page, expected) in analyzed.pages.iter().zip(paragraphs) {
+        let body_text: String = page.nodes.iter().map(LayoutNode::text).collect();
+        assert!(!body_text.contains("/53"));
+        assert!(body_text.contains(expected));
+    }
+}
+
+#[test]
+fn cross_page_table_merges_with_width_drift_and_joins_split_row() {
+    let xs1 = [52.0, 100.0, 148.0, 280.0, 546.0];
+    let ys1 = [40.0, 110.0, 180.0, 250.0];
+    let p1_texts = vec![
+        make_span(
+            "Tag",
+            BBox::new(58.0, 210.0, 88.0, 224.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Len",
+            BBox::new(106.0, 210.0, 134.0, 224.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Value",
+            BBox::new(156.0, 210.0, 200.0, 224.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Description",
+            BBox::new(290.0, 210.0, 380.0, 224.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0xA0",
+            BBox::new(58.0, 140.0, 90.0, 154.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0x06",
+            BBox::new(106.0, 140.0, 138.0, 154.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Init",
+            BBox::new(156.0, 140.0, 180.0, 154.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Configure display parameters",
+            BBox::new(290.0, 140.0, 480.0, 154.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0xA4",
+            BBox::new(58.0, 70.0, 90.0, 84.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0x01",
+            BBox::new(106.0, 70.0, 138.0, 84.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "BUSY Wait",
+            BBox::new(156.0, 70.0, 220.0, 84.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Hardware operations Note:",
+            BBox::new(290.0, 70.0, 480.0, 84.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+
+    let xs2 = [50.0, 96.0, 144.0, 280.0, 546.0];
+    let ys2 = [640.0, 710.0, 780.0];
+    let p2_texts = vec![
+        make_span(
+            "multiple operations should be encapsulated separately.",
+            BBox::new(290.0, 740.0, 530.0, 754.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0xA5",
+            BBox::new(58.0, 670.0, 90.0, 684.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "0x02",
+            BBox::new(106.0, 670.0, 138.0, 684.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Delay",
+            BBox::new(156.0, 670.0, 200.0, 684.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Delay time in milliseconds",
+            BBox::new(290.0, 670.0, 480.0, 684.0),
+            11.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+
+    let doc = RawDocument {
+        page_count: 2,
+        pages: vec![
+            empty_page(0, p1_texts, table_grid_lines(&xs1, &ys1), Vec::new()),
+            empty_page(1, p2_texts, table_grid_lines(&xs2, &ys2), Vec::new()),
+        ],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let tables: Vec<_> = analyzed
+        .pages
+        .iter()
+        .flat_map(|p| &p.nodes)
+        .filter_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].row_count(), 4);
+    let row_a4_desc = tables[0].cell_at(2, 3).unwrap().text();
+    assert!(row_a4_desc.contains("Hardware operations Note:"));
+    assert!(row_a4_desc.contains("multiple operations should be encapsulated separately."));
+}
+
+#[test]
+fn composite_tiled_images_cluster_into_single_figure_and_keep_distant_logo() {
+    let make_img = |slot: u32, bbox: BBox| ImageBox {
+        bbox,
+        pixel_width: 200,
+        pixel_height: 200,
+        area_ratio: bbox.area() / (595.0 * 842.0),
+        has_transparency: false,
+        paint_order: PaintOrder::new(slot + 1),
+        object_slot: Some(ImageSlot::new(slot)),
+        fingerprint: None,
+    };
+    let images = vec![
+        make_img(0, BBox::new(10.0, 400.0, 300.0, 800.0)),
+        make_img(1, BBox::new(301.0, 400.0, 580.0, 800.0)),
+        make_img(2, BBox::new(50.0, 40.0, 150.0, 100.0)),
+    ];
+    let title = make_span(
+        "Product Manual",
+        BBox::new(80.0, 200.0, 320.0, 230.0),
+        24.0,
+        0.0,
+        Rgba::BLACK,
+    );
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, vec![title], Vec::new(), images)],
+        has_encoding_issues: false,
+    };
+    let cfg = LayoutConfig {
+        detect_vector_figures: true,
+        ..LayoutConfig::default()
+    };
+    let analyzed = layout::analyze_document(&doc, &cfg);
+    let figures = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::LineArt(art) if art.is_figure))
+        .count();
+    let remaining_images = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::Image(_)))
+        .count();
+    assert_eq!(figures, 1);
+    assert_eq!(remaining_images, 1);
+}
+
+#[test]
+fn framed_pseudocode_renders_as_indented_fenced_code_and_merges_across_pages() {
+    let p1_frame = table_grid_lines(&[120.0, 480.0], &[60.0, 320.0]);
+    let p1_texts = vec![
+        make_span(
+            "START",
+            BBox::new(130.0, 290.0, 165.0, 300.0),
+            9.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "step 1. hard reset",
+            BBox::new(130.0, 270.0, 210.0, 280.0),
+            9.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "RST_1",
+            BBox::new(152.0, 250.0, 182.0, 260.0),
+            9.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "DELAY_MS(10)",
+            BBox::new(152.0, 230.0, 220.0, 240.0),
+            9.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "SEND(0x74, 0x54)",
+            BBox::new(152.0, 210.0, 235.0, 220.0),
+            9.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+    let p2_frame = table_grid_lines(&[120.0, 480.0], &[700.0, 780.0]);
+    let p2_texts = vec![
+        make_span(
+            "SEND(0x4E, 0x01)",
+            BBox::new(152.0, 755.0, 235.0, 763.0),
+            7.2,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "SEND(0x4F, 0xF9, 0x00)",
+            BBox::new(152.0, 738.0, 255.0, 746.0),
+            7.2,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "END",
+            BBox::new(130.0, 720.0, 152.0, 728.0),
+            7.2,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+    let doc = RawDocument {
+        page_count: 2,
+        pages: vec![
+            empty_page(0, p1_texts, p1_frame, Vec::new()),
+            empty_page(1, p2_texts, p2_frame, Vec::new()),
+        ],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert_eq!(md.matches("```").count(), 2);
+    assert!(md.contains("START\nstep 1. hard reset\n    RST_1\n    DELAY_MS(10)"));
+    assert!(md.contains("    SEND(0x4E, 0x01)\n    SEND(0x4F, 0xF9, 0x00)\nEND"));
+}
+
+#[test]
+fn borderless_two_column_glossary_becomes_tables_without_merging_headings() {
+    let texts = vec![
+        make_span(
+            "3.2 Notation",
+            BBox::new(86.0, 510.0, 150.0, 522.0),
+            11.2,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "NVM",
+            BBox::new(86.0, 474.0, 108.0, 485.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "NonVolatile Memory",
+            BBox::new(175.0, 473.0, 268.0, 484.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Byte",
+            BBox::new(86.0, 456.0, 106.0, 468.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Byte, represents 1 byte",
+            BBox::new(175.0, 456.0, 281.0, 468.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Word",
+            BBox::new(86.0, 442.0, 110.0, 454.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Word, represents 4 bytes.",
+            BBox::new(175.0, 442.0, 292.0, 454.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "RND",
+            BBox::new(86.0, 427.0, 108.0, 439.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Random",
+            BBox::new(175.0, 426.0, 214.0, 437.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "3.3 Abbreviations",
+            BBox::new(86.0, 328.0, 173.0, 341.0),
+            11.2,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "APDU",
+            BBox::new(85.0, 292.0, 113.0, 304.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Application Protocol Data Unit",
+            BBox::new(163.0, 290.0, 301.0, 302.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "API",
+            BBox::new(85.0, 276.0, 101.0, 288.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Application Program Interface",
+            BBox::new(163.0, 275.0, 299.0, 286.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "PIN",
+            BBox::new(86.0, 261.0, 103.0, 273.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Personal Identification Number",
+            BBox::new(163.0, 259.0, 305.0, 271.0),
+            10.4,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, texts, Vec::new(), Vec::new())],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let tables = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::Table(_)))
+        .count();
+    let lists = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::List(_)))
+        .count();
+    assert_eq!(tables, 2);
+    assert_eq!(lists, 0);
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(md.contains("|NVM|NonVolatile Memory|"));
+    assert!(md.contains("|APDU|Application Protocol Data Unit|"));
+}
+
+#[test]
+fn cropped_figure_absorbs_internal_overlay_labels_and_keeps_outer_prose() {
+    let crop = ImageBox {
+        bbox: BBox::new(120.0, 140.0, 480.0, 515.0),
+        pixel_width: 720,
+        pixel_height: 750,
+        area_ratio: (360.0 * 375.0) / (595.0 * 842.0),
+        has_transparency: false,
+        paint_order: PaintOrder::new(1),
+        object_slot: Some(ImageSlot::new(0)),
+        fingerprint: None,
+    };
+    let texts = vec![
+        make_span(
+            "The compression diagram is shown below.",
+            BBox::new(86.0, 525.0, 340.0, 537.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "Start",
+            BBox::new(330.0, 500.0, 355.0, 510.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "End",
+            BBox::new(334.0, 148.0, 352.0, 158.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+        make_span(
+            "The host sends packets in chunks of 250 bytes.",
+            BBox::new(86.0, 110.0, 390.0, 122.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ),
+    ];
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, texts, Vec::new(), vec![crop])],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let joined: String = analyzed.pages[0]
+        .nodes
+        .iter()
+        .map(LayoutNode::text)
+        .collect();
+    assert!(joined.contains("The compression diagram is shown below."));
+    assert!(joined.contains("The host sends packets in chunks of 250 bytes."));
+    assert!(!joined.contains("Start"));
+    assert!(!joined.contains("End"));
+}

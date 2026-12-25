@@ -36,7 +36,7 @@ pub use sandbox::{SandboxStatus, WorkerPolicy, apply_worker_sandbox, is_allowed_
 pub use source::PdfSource;
 pub use traits::{
     BaselineReport, ConvertRequest, DocumentConverter, ExportedImageSummary, ExtractedDocument,
-    ExtractedPage, ImageExportOptions, PdfEngine, TextExtractor,
+    ExtractedPage, ImageExportOptions, PdfEngine, TextExtractOptions, TextExtractor,
 };
 pub use types::{
     ErrorCode, Format, ImageFormat, Operation, PdfInspection, PdfMetadata, RenderDpi,

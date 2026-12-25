@@ -410,6 +410,275 @@ pub(crate) fn ensure_visual_page_figures(
     }
 }
 
+const COMPOSITE_IMAGE_GAP_PT: f32 = 2.0;
+const COMPOSITE_MIN_EDGE_OVERLAP_RATIO: f32 = 0.30;
+const COMPOSITE_MIN_IMAGE_SIDE_PT: f32 = 10.0;
+
+pub(crate) fn merge_composite_page_images(
+    raw_pages: &[RawPage],
+    page_boxes: &[Option<BBox>],
+    page_nodes: &mut [Vec<LayoutNode>],
+    next_id: &mut usize,
+) {
+    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
+        let Some(raw) = raw_pages.get(idx) else {
+            continue;
+        };
+        if raw.stats.needs_ocr || raw.stats.is_visual_only {
+            continue;
+        }
+        let page_box = page_boxes
+            .get(idx)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| visual_page_box(raw));
+        merge_single_page_composite_images(raw.index, page_box, nodes, next_id);
+    }
+}
+
+fn merge_single_page_composite_images(
+    page: PageIndex,
+    page_box: BBox,
+    nodes: &mut Vec<LayoutNode>,
+    next_id: &mut usize,
+) {
+    let page_area = page_box.area().max(1.0);
+    let candidates: Vec<(usize, BBox)> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| match node {
+            LayoutNode::Image(img)
+                if img.image.bbox.width().0 >= COMPOSITE_MIN_IMAGE_SIDE_PT
+                    && img.image.bbox.height().0 >= COMPOSITE_MIN_IMAGE_SIDE_PT
+                    && img.image.bbox.area() <= page_area * 0.85 =>
+            {
+                Some((idx, img.image.bbox))
+            }
+            _ => None,
+        })
+        .collect();
+    if candidates.len() < 2 {
+        return;
+    }
+    let clusters = cluster_adjacent_images(&candidates);
+    let mut remove_node_indices = vec![false; nodes.len()];
+    let mut insertions: Vec<(usize, BBox)> = Vec::new();
+    for cluster in clusters {
+        if cluster.len() < 2 {
+            continue;
+        }
+        let Some(union_box) = cluster
+            .iter()
+            .map(|&ci| candidates[ci].1)
+            .reduce(BBox::union)
+        else {
+            continue;
+        };
+        let crop = union_box.intersect(page_box).unwrap_or(union_box);
+        if crop.width().0 < MIN_VISUAL_FIGURE_SIDE_PT
+            || crop.height().0 < MIN_VISUAL_FIGURE_SIDE_PT
+            || composite_swallows_body_content(crop, nodes)
+        {
+            continue;
+        }
+        let first_idx = cluster
+            .iter()
+            .map(|&ci| candidates[ci].0)
+            .min()
+            .unwrap_or(0);
+        for &ci in &cluster {
+            remove_node_indices[candidates[ci].0] = true;
+        }
+        let expanded = BBox::new(
+            crop.left.0 - COMPOSITE_IMAGE_GAP_PT,
+            crop.bottom.0 - COMPOSITE_IMAGE_GAP_PT,
+            crop.right.0 + COMPOSITE_IMAGE_GAP_PT,
+            crop.top.0 + COMPOSITE_IMAGE_GAP_PT,
+        );
+        for (node_idx, node) in nodes.iter().enumerate() {
+            if let LayoutNode::Image(img) = node
+                && expanded.contains_center_of(img.image.bbox)
+                && img.image.bbox.area() <= crop.area() * 0.95
+            {
+                remove_node_indices[node_idx] = true;
+            }
+        }
+        insertions.push((first_idx, crop));
+    }
+    if insertions.is_empty() {
+        return;
+    }
+    insertions.sort_by_key(|(pos, _)| *pos);
+    let mut next_ins = 0usize;
+    let mut rebuilt = Vec::with_capacity(nodes.len());
+    for (idx, node) in std::mem::take(nodes).into_iter().enumerate() {
+        while next_ins < insertions.len() && insertions[next_ins].0 == idx {
+            let bbox = insertions[next_ins].1;
+            rebuilt.push(LayoutNode::LineArt(LineArtNode {
+                id: Some(NodeId(*next_id)),
+                page,
+                bbox,
+                rules: Vec::new(),
+                is_figure: true,
+                alt_text: None,
+                asset_file: None,
+            }));
+            *next_id += 1;
+            next_ins += 1;
+        }
+        if !remove_node_indices[idx] {
+            rebuilt.push(node);
+        }
+    }
+    *nodes = rebuilt;
+}
+
+fn cluster_adjacent_images(candidates: &[(usize, BBox)]) -> Vec<Vec<usize>> {
+    let n = candidates.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if images_are_tiled_or_overlapping(candidates[i].1, candidates[j].1) {
+                let mut ra = i;
+                while parent[ra] != ra {
+                    parent[ra] = parent[parent[ra]];
+                    ra = parent[ra];
+                }
+                let mut rb = j;
+                while parent[rb] != rb {
+                    parent[rb] = parent[parent[rb]];
+                    rb = parent[rb];
+                }
+                if ra != rb {
+                    parent[rb] = ra;
+                }
+            }
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let mut r = i;
+        while parent[r] != r {
+            r = parent[r];
+        }
+        groups[r].push(i);
+    }
+    groups.into_iter().filter(|g| !g.is_empty()).collect()
+}
+
+fn images_are_tiled_or_overlapping(a: BBox, b: BBox) -> bool {
+    if a.overlap_area(b) > 0.0 {
+        return true;
+    }
+    let dx = (a.left.0.max(b.left.0) - a.right.0.min(b.right.0)).max(0.0);
+    let dy = (a.bottom.0.max(b.bottom.0) - a.top.0.min(b.top.0)).max(0.0);
+    if dx > COMPOSITE_IMAGE_GAP_PT || dy > COMPOSITE_IMAGE_GAP_PT {
+        return false;
+    }
+    let overlap_x = (a.right.0.min(b.right.0) - a.left.0.max(b.left.0)).max(0.0);
+    let overlap_y = (a.top.0.min(b.top.0) - a.bottom.0.max(b.bottom.0)).max(0.0);
+    let min_w = a.width().0.min(b.width().0).max(1.0);
+    let min_h = a.height().0.min(b.height().0).max(1.0);
+    let vertical_edge_match =
+        dx <= COMPOSITE_IMAGE_GAP_PT && overlap_y >= min_h * COMPOSITE_MIN_EDGE_OVERLAP_RATIO;
+    let horizontal_edge_match =
+        dy <= COMPOSITE_IMAGE_GAP_PT && overlap_x >= min_w * COMPOSITE_MIN_EDGE_OVERLAP_RATIO;
+    vertical_edge_match || horizontal_edge_match
+}
+
+fn composite_swallows_body_content(crop: BBox, nodes: &[LayoutNode]) -> bool {
+    for node in nodes {
+        match node {
+            LayoutNode::Table(table) if !table.is_text_block() => {
+                if crop.overlap_area(table.bbox) > table.bbox.area() * 0.10 {
+                    return true;
+                }
+            }
+            LayoutNode::Paragraph(para) => {
+                if crop.contains_center_of(para.bbox)
+                    && (para.lines.len() >= 2 || para.text().trim().chars().count() >= 40)
+                {
+                    return true;
+                }
+            }
+            LayoutNode::List(list) if crop.contains_center_of(list.bbox) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(crate) fn absorb_overlay_labels_in_cropped_images(
+    raw_pages: &[RawPage],
+    page_nodes: &mut [Vec<LayoutNode>],
+) {
+    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
+        if raw_pages.get(idx).is_some_and(|raw| {
+            raw.stats.has_ocr_text_layer || raw.stats.needs_ocr || raw.stats.is_visual_only
+        }) {
+            continue;
+        }
+        let crop_boxes: Vec<BBox> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                LayoutNode::Image(img)
+                    if img.image.fingerprint.is_none()
+                        && img.image.object_slot.is_some()
+                        && img.image.area_ratio < 0.75
+                        && img.image.bbox.width().0 >= 60.0
+                        && img.image.bbox.height().0 >= 60.0 =>
+                {
+                    Some(img.image.bbox)
+                }
+                _ => None,
+            })
+            .collect();
+        if crop_boxes.is_empty() {
+            continue;
+        }
+        nodes.retain(|node| !is_overlay_label_inside_crops(node, &crop_boxes));
+    }
+}
+
+fn is_overlay_label_inside_crops(node: &LayoutNode, crop_boxes: &[BBox]) -> bool {
+    let (bbox, line_count, char_count) = match node {
+        LayoutNode::Paragraph(para) if !para.is_code_block => {
+            let chars = para
+                .text()
+                .chars()
+                .filter(|c| !is_pdf_whitespace(*c))
+                .count();
+            (para.bbox, para.lines.len(), chars)
+        }
+        LayoutNode::Heading(heading) => {
+            let chars = heading
+                .paragraph
+                .text()
+                .chars()
+                .filter(|c| !is_pdf_whitespace(*c))
+                .count();
+            (heading.bbox(), heading.paragraph.lines.len(), chars)
+        }
+        LayoutNode::TextLine(line) => {
+            let chars = line
+                .text()
+                .chars()
+                .filter(|c| !is_pdf_whitespace(*c))
+                .count();
+            (line.bbox, 1, chars)
+        }
+        _ => return false,
+    };
+    if line_count > 3 || char_count == 0 || char_count > 120 {
+        return false;
+    }
+    crop_boxes
+        .iter()
+        .any(|&crop| crop.contains_center_of(bbox) && bbox.intersection_percent(crop) >= 0.85)
+}
+
 fn visual_page_box(raw: &RawPage) -> BBox {
     let frame = QuarterTurnFrame::for_page(raw);
     frame.forward_bbox(raw.effective_box())

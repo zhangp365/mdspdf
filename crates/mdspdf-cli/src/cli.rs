@@ -42,7 +42,7 @@ Common options: --json, --force, --timeout-seconds N (default: 60), --password-f
 PDF: -p/--pages/--page N-M,odd,even,last,all; Split: --every/--size/--pages-per-part/--pages-per-file/--chunk-size/--parts-size N or --per-page/--single-page; Rotate: --degrees/--angle 90|180|270 (clockwise)
 Encryption: --password-file/--user-password-file FILE, --owner-password-file FILE
 Before rewriting signed PDFs, inform the user of the impact and pass --ignore-signatures if approved.
-Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images
+Conversion: -f/--from FORMAT, -t/--to FORMAT, --reference-doc FILE, --resource-path DIR, --docx-template auto|default|zh, --no-images, --keep-watermarks
 When converting a PDF file to Markdown, HTML, or DOCX, pages needing OCR are embedded in page order as full-page images when readable text exists in the selection; --no-images skips image extraction and creates no image asset directory.
 --allow-partial: skip undeliverable OCR pages during PDF conversion or extract-text (requires -o FILE).
 --page-markers: insert page labels in extracted text or Markdown converted from PDF. For Markdown, this also labels image links.
@@ -191,7 +191,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf info in.pdf [--json]\nShows page count, PDF version, title, author, encryption, OCR pages, and signatures by default; pass --json for full metadata."
         }
         Some(ExplicitCommand::Operation(Operation::Convert)) => {
-            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--allow-partial] [--json] [--page-markers]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nFor PDF to Markdown, --json reports page, heading, table, and image locations. --page-markers labels Markdown pages and images."
+            "mdspdf convert in.pdf -o out.md [--pages 1-3] [--no-images] [--keep-watermarks] [--allow-partial] [--json] [--page-markers]\nmdspdf source.pdf report.md\nmdspdf convert notes.md -o notes.docx [--reference-doc style.docx]\nFor PDF to Markdown, --json reports page, heading, table, and image locations. --page-markers labels Markdown pages and images."
         }
         Some(ExplicitCommand::Operation(Operation::Merge)) => {
             "mdspdf merge first.pdf second.pdf -o merged.pdf\nmdspdf first.pdf second.pdf -o merged.pdf\nmdspdf merge first.pdf second.pdf merged.pdf\nPreserves input order; trailing positional output must be a non-existent PDF path (use -o explicitly for existing targets)."
@@ -300,6 +300,8 @@ pub struct Args {
     pub allow_partial: bool,
     #[arg(long)]
     pub no_images: bool,
+    #[arg(long)]
+    pub keep_watermarks: bool,
     #[arg(long, default_value="60", value_parser=clap::value_parser!(u64).range(1..=86400))]
     pub timeout_seconds: u64,
     #[arg(long, short = 'h')]
@@ -1392,6 +1394,12 @@ fn validate_flags(
             "--allow-partial is only supported for conversion/extract-text with an output file",
         ));
     }
+    if args.keep_watermarks && !matches!(operation, Operation::Convert | Operation::ExtractText) {
+        return Err(op_fail(
+            operation,
+            "--keep-watermarks is only supported for conversion/extract-text",
+        ));
+    }
     if args.per_page && operation != Operation::Split {
         return Err(op_fail(
             operation,
@@ -1501,6 +1509,12 @@ fn validate_convert(
     }
     if args.no_images && source != Format::Pdf {
         return Err(op_fail(op, "--no-images is only supported for PDF inputs"));
+    }
+    if args.keep_watermarks && source != Format::Pdf {
+        return Err(op_fail(
+            op,
+            "--keep-watermarks is only supported for PDF inputs",
+        ));
     }
     if args.page_markers
         && (source != Format::Pdf || !matches!(target, Format::Gfm | Format::Markdown))

@@ -635,6 +635,9 @@ fn has_reference_number_or_date(text: &str) -> bool {
     let mut has_year = false;
     for word in text.split_whitespace() {
         let word = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if is_page_fraction_token(word) {
+            continue;
+        }
         let bytes = word.as_bytes();
         if bytes.windows(3).any(|seq| {
             seq[0].is_ascii_digit() && matches!(seq[1], b'-' | b'/') && seq[2].is_ascii_digit()
@@ -649,6 +652,26 @@ fn has_reference_number_or_date(text: &str) -> bool {
         has_year |= bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit);
     }
     has_month && has_year
+}
+
+fn is_page_fraction_token(word: &str) -> bool {
+    let Some((num_str, den_str)) = word.split_once('/') else {
+        return false;
+    };
+    if den_str.contains('/')
+        || num_str.is_empty()
+        || den_str.is_empty()
+        || num_str.len() > 4
+        || den_str.len() > 4
+        || !num_str.bytes().all(|b| b.is_ascii_digit())
+        || !den_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    match (num_str.parse::<u32>(), den_str.parse::<u32>()) {
+        (Ok(num), Ok(den)) => num >= 1 && den >= 2 && num <= den,
+        _ => false,
+    }
 }
 
 fn same_vertical_band(a: BBox, b: BBox) -> bool {

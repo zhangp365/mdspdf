@@ -324,6 +324,7 @@ fn task_spec(
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
             no_images: args.no_images,
+            keep_watermarks: args.keep_watermarks,
             page_markers: args.page_markers,
             json_index: args.json && matches!(route.target, Some(Format::Gfm | Format::Markdown)),
             target: match route.target {
@@ -351,6 +352,7 @@ fn task_spec(
         Operation::ExtractText => TaskSpec::ExtractText {
             pages: args.pages.clone(),
             allow_partial: args.allow_partial,
+            keep_watermarks: args.keep_watermarks,
             page_markers: args.page_markers,
             json_index: args.json,
         },

@@ -43,6 +43,21 @@ pub struct ExtractedDocument {
     pub images: ExportedImageSummary,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TextExtractOptions {
+    pub collect_index: bool,
+    pub filter_watermarks: bool,
+}
+
+impl Default for TextExtractOptions {
+    fn default() -> Self {
+        Self {
+            collect_index: false,
+            filter_watermarks: true,
+        }
+    }
+}
+
 pub struct ImageExportOptions<'a> {
     pub output_dir: &'a Path,
     pub link_prefix: &'a str,
@@ -51,6 +66,7 @@ pub struct ImageExportOptions<'a> {
     pub collect_index: bool,
     pub collect_images: bool,
     pub label_images: bool,
+    pub filter_watermarks: bool,
 }
 
 impl<'a> ImageExportOptions<'a> {
@@ -68,6 +84,7 @@ impl<'a> ImageExportOptions<'a> {
             collect_index: false,
             collect_images: false,
             label_images: false,
+            filter_watermarks: true,
         }
     }
 }
@@ -125,6 +142,9 @@ pub trait PdfEngine {
         max_pixels: u64,
     ) -> Result<serde_json::Value>;
     fn decrypt_to_memory(&self, input: PdfSource<'_>) -> Result<DecryptedPdf>;
+    fn strip_watermarks_to_memory(&self, _input: PdfSource<'_>) -> Result<Option<DecryptedPdf>> {
+        Ok(None)
+    }
     fn check(&self, config: &serde_json::Value) -> Result<i32>;
     fn page_count(&self, path: &Path) -> Result<u32>;
 }
@@ -141,12 +161,42 @@ pub trait TextExtractor {
         input: &Path,
         pages: &[PageNumber],
         collect_index: bool,
-    ) -> Result<Vec<ExtractedPage>>;
+    ) -> Result<Vec<ExtractedPage>> {
+        self.extract_with_options(
+            input,
+            pages,
+            TextExtractOptions {
+                collect_index,
+                ..TextExtractOptions::default()
+            },
+        )
+    }
     fn extract_memory_configured(
         &self,
         input: &[u8],
         pages: &[PageNumber],
         collect_index: bool,
+    ) -> Result<Vec<ExtractedPage>> {
+        self.extract_memory_with_options(
+            input,
+            pages,
+            TextExtractOptions {
+                collect_index,
+                ..TextExtractOptions::default()
+            },
+        )
+    }
+    fn extract_with_options(
+        &self,
+        input: &Path,
+        pages: &[PageNumber],
+        options: TextExtractOptions,
+    ) -> Result<Vec<ExtractedPage>>;
+    fn extract_memory_with_options(
+        &self,
+        input: &[u8],
+        pages: &[PageNumber],
+        options: TextExtractOptions,
     ) -> Result<Vec<ExtractedPage>>;
     fn extract_with_images(
         &self,

@@ -1919,6 +1919,14 @@ fn can_append_to_span(open: &OpenSpan, sample: &CharSample, style: &CachedObjSty
     if along < -em * 0.35 {
         return false;
     }
+    if cos_a.abs().min(sin_a.abs()) > 0.15 {
+        let max_along = if open.pending_spaces == 1 {
+            em * 1.9
+        } else {
+            em * 1.45
+        };
+        return along <= max_along;
+    }
     let gap = directional_gap(open.last_bbox, sample.bbox, cos_a, sin_a);
     let max_gap = if open.pending_spaces == 1 {
         em * 0.65
