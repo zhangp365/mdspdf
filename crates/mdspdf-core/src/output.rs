@@ -203,6 +203,7 @@ fn resolve_parent(destination: &Path) -> Result<PathBuf, OutputError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
     Ok(fs::canonicalize(parent)?)
 }
 

@@ -4,7 +4,7 @@ use clap::{
 };
 use mdspdf_core::{
     ContextLines, CropBox, ErrorCode, Failure, Format, ImageFormat, MaxChars, MaxMatches,
-    Operation, RenderDpi, SearchMatcher, SearchQuery, console, versions,
+    Operation, RenderDpi, Rotation, SearchMatcher, SearchQuery, console, versions,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -34,7 +34,7 @@ Info/Search: --outline, --deep; -i/--ignore-case, -F, -C N, -m N
 Convert: -f/-t FORMAT (PDF -> GFM/MD/HTML/TXT/DOCX), --no-images, --keep-watermarks, --max-chars N, --max-tokens N, --allow-partial, --visual-hints
   --page-markers: insert page labels (`<!-- page: N -->` in MD, `=== Page N ===` in text) and label MD image links
   --json: extract-text outputs page/line map; PDF->MD outputs page/heading/table/image index (stdout reserved for JSON)
-Render: --dpi 72..600 (default: 150; 250-300 for dense tables/crops), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt); single page accepts -o file.png, -o DIR merges non-conflicting pages
+Render: --dpi 72..600 (default: 150; 250-300 for dense tables/crops), --format png|jpg|jpeg|webp, --crop x,y,w,h (0..1, 0%..100%, or pt), --rotate 90|180|270; single page accepts -o file.png, -o DIR merges non-conflicting pages
 PDF ops: split --every N; rotate --degrees 90|180|270; encrypt --user-password-file/--owner-password-file; signed PDFs require --ignore-signatures
 Exit codes: 0 ok | 1 internal | 2 invalid args | 3 input/password | 4 OCR required | 5 engine/IO | 6 timeout/limit | 7 partial | 8 missing dep | 130 interrupted
 "#;
@@ -106,6 +106,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--chunk-size",
     "--parts-size",
     "--degrees",
+    "--rotate",
     "--dpi",
     "--crop",
     "--format",
@@ -168,7 +169,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
             "mdspdf extract in.pdf --pages 5,1-3,1 -o out.pdf\nmdspdf extract in.pdf --pages 2-4 -o out.txt\nmdspdf extract in.pdf -t txt\nmdspdf extract in.pdf -o baseline.json\nmdspdf extract in.pdf -o report.md\nmdspdf extract in.pdf --page 16 -o page16.jpeg --dpi 300\nmdspdf extract in.pdf --pages 16,19-20 --format png -o pages/\nmdspdf extract in.pdf --images -o images/\nAuto-routes by output extension or -t. Image formats png/jpg/jpeg/webp specified with -t or --format render whole pages. --images (alias: --embedded) and -t images extract embedded images."
         }
         Some(ExplicitCommand::Operation(Operation::Render)) => {
-            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 300] [--crop 0,0.5,1,0.5] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use -o file.png for a single page/crop, or -o DIR/ for multiple pages (merges non-conflicting files). --crop accepts x,y,w,h as 0..1 fractions, 0%..100%, or pt coordinates. Each page is limited to 8192 pixels per side and 40 megapixels."
+            "mdspdf render in.pdf --pages 2 -o page2.png [--dpi 150] [--crop 0,0.5,1,0.5] [--rotate 90|180|270] [--json]\nmdspdf render in.pdf --pages 1-3 -o pages/ [--format png|jpg|jpeg|webp] [--force]\nAlias: rasterize. Renders all pages if --pages is omitted. Use -o file.png for a single page/crop, or -o DIR/ for multiple pages (merges non-conflicting files). --crop accepts x,y,w,h as 0..1 fractions, 0%..100%, or pt coordinates; --rotate rotates clockwise by 90, 180, or 270 degrees. Each page is limited to 8192 pixels per side and 40 megapixels."
         }
         Some(ExplicitCommand::Operation(Operation::Search)) => {
             "mdspdf search <PATTERN> in.pdf [more.pdf | dir/] [--pages 1-20] [-i/--ignore-case] [-F/--fixed-strings] [-C 2] [-m 50] [--json]\nAliases: grep, find. Searches PDF text streams using regex or fixed strings, returning page numbers, outline sections, and context lines."
@@ -280,7 +281,7 @@ pub struct Args {
     pub every: Option<u32>,
     #[arg(long, visible_alias = "single-page")]
     pub per_page: bool,
-    #[arg(long, visible_alias = "angle")]
+    #[arg(long, visible_aliases = ["angle", "rotate"])]
     pub degrees: Option<u16>,
     #[arg(long)]
     pub reference_doc: Option<PathBuf>,
@@ -1003,6 +1004,7 @@ pub struct RenderOutput {
     pub dpi: RenderDpi,
     pub directory: bool,
     pub crop: Option<CropBox>,
+    pub rotation: Option<Rotation>,
 }
 
 pub fn route(
@@ -1177,6 +1179,11 @@ fn resolve_render_output(args: &Args) -> Result<RenderOutput, Failure> {
             .crop
             .as_deref()
             .map(CropBox::parse)
+            .transpose()
+            .map_err(|err| op_fail(Operation::Render, &err.message))?,
+        rotation: args
+            .degrees
+            .map(Rotation::new)
             .transpose()
             .map_err(|err| op_fail(Operation::Render, &err.message))?,
     })
@@ -1621,7 +1628,7 @@ fn validate_flags(
         ));
     }
     if args.every.is_some() && operation != Operation::Split
-        || args.degrees.is_some() && operation != Operation::Rotate
+        || args.degrees.is_some() && !matches!(operation, Operation::Rotate | Operation::Render)
         || args.pages.is_some() && !operation.allows_pages()
     {
         return Err(op_fail(

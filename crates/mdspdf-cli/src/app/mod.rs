@@ -495,6 +495,7 @@ fn task_spec(
                 dpi: render.dpi,
                 directory: render.directory,
                 crop: render.crop,
+                rotation: render.rotation,
             }
         }
         Operation::ExtractText => TaskSpec::ExtractText {

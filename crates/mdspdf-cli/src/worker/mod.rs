@@ -94,6 +94,8 @@ pub enum TaskSpec {
         directory: bool,
         #[serde(default)]
         crop: Option<CropBox>,
+        #[serde(default)]
+        rotation: Option<Rotation>,
     },
     ConvertPdf {
         pages: Option<String>,
@@ -598,6 +600,7 @@ fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()
         dpi,
         directory,
         crop,
+        rotation,
     } = &task.spec
     else {
         unreachable!("render dispatch requires a render task")
@@ -618,6 +621,7 @@ fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()
             dpi: *dpi,
             format: *format,
             crop: *crop,
+            rotation: *rotation,
         },
     )?;
     report["engines"]["pdfium"] = json!(versions::PDFIUM_VERSION);
@@ -625,6 +629,9 @@ fn run_render(task: &Job, info: &PdfInspection, report: &mut Value) -> Result<()
     report["dpi"] = json!(dpi);
     if let Some(crop) = crop {
         report["crop"] = json!(crop);
+    }
+    if let Some(rotation) = rotation {
+        report["rotation"] = json!(rotation.degrees());
     }
     report["pages"] = json!(rendered);
     Ok(())

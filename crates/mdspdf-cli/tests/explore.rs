@@ -365,6 +365,29 @@ fn render_crop_produces_expected_cropped_dimensions() {
     assert!((half_h * 2).abs_diff(full_h) <= 2);
     assert_eq!(pts_rep["pages"][0]["width"].as_u64().unwrap(), 200);
     assert_eq!(pts_rep["pages"][0]["height"].as_u64().unwrap(), 150);
+
+    let rotated = dir.path().join("nested").join("dir").join("rot90.png");
+    let rot_rep = report(
+        &[
+            OsStr::new("render"),
+            src.as_os_str(),
+            OsStr::new("--pages"),
+            OsStr::new("1"),
+            OsStr::new("--dpi"),
+            OsStr::new("72"),
+            OsStr::new("--crop"),
+            OsStr::new("0pt,0pt,200pt,150pt"),
+            OsStr::new("--rotate"),
+            OsStr::new("90"),
+            OsStr::new("-o"),
+            rotated.as_os_str(),
+        ],
+        0,
+    );
+    assert_eq!(rot_rep["rotation"], 90);
+    assert_eq!(rot_rep["pages"][0]["width"].as_u64().unwrap(), 150);
+    assert_eq!(rot_rep["pages"][0]["height"].as_u64().unwrap(), 200);
+    assert!(rotated.is_file());
 }
 
 #[test]
