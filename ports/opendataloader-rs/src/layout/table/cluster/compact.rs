@@ -39,25 +39,53 @@ pub(super) fn detect_from_bands(
 
 fn build(page: PageIndex, header: &RowBand, below: &[RowBand]) -> Option<Table> {
     let first = below.first()?;
-    if !(3..=10).contains(&first.runs.len())
-        || header.raw_tokens.is_empty()
-        || !header.raw_tokens.iter().all(|t| t.is_bold)
-        || header
+    if !is_compact_schema_pair(header, first) {
+        return None;
+    }
+    let tolerance = (header.font_size * 0.35).max(2.0);
+    let starts = match_header_column_starts(header, first, tolerance)?;
+    let rows = build_compact_rows(header, first, below, &starts, tolerance)?;
+    let cols: Vec<_> = (0..starts.len())
+        .map(|c| ColInterval {
+            left: rows
+                .iter()
+                .map(|r| r.runs[c].bbox.left.0)
+                .fold(f32::INFINITY, f32::min),
+            right: rows
+                .iter()
+                .map(|r| r.runs[c].bbox.right.0)
+                .fold(f32::NEG_INFINITY, f32::max),
+        })
+        .collect();
+    if cols.windows(2).any(|w| w[1].left - w[0].right < 2.0) {
+        return None;
+    }
+    build_table_from_bands(page, &rows, &cols, None, 1, &[], &[], true)
+}
+
+fn is_compact_schema_pair(header: &RowBand, first: &RowBand) -> bool {
+    (3..=10).contains(&first.runs.len())
+        && !header.raw_tokens.is_empty()
+        && header.raw_tokens.iter().all(|t| t.is_bold)
+        && !header
             .raw_tokens
             .iter()
             .any(|t| t.is_symbol || looks_numeric_cell(t.text.trim()))
-        || caption::is_caption_or_note_text(&header.text())
-        || header.baseline - first.baseline > header.font_size * 2.5
-        || first
+        && !caption::is_caption_or_note_text(&header.text())
+        && header.baseline - first.baseline <= header.font_size * 2.5
+        && first
             .runs
             .iter()
             .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
             .count()
-            < 3
-    {
-        return None;
-    }
-    let tolerance = (header.font_size * 0.35).max(2.0);
+            >= 3
+}
+
+fn match_header_column_starts(
+    header: &RowBand,
+    first: &RowBand,
+    tolerance: f32,
+) -> Option<Vec<f32>> {
     let starts: Vec<_> = first
         .runs
         .iter()
@@ -74,9 +102,16 @@ fn build(page: PageIndex, header: &RowBand, below: &[RowBand]) -> Option<Table> 
                 .map(|t| t.bbox.left.0)
         })
         .collect::<Option<_>>()?;
-    if starts.windows(2).any(|w| w[1] <= w[0]) {
-        return None;
-    }
+    (!starts.windows(2).any(|w| w[1] <= w[0])).then_some(starts)
+}
+
+fn build_compact_rows(
+    header: &RowBand,
+    first: &RowBand,
+    below: &[RowBand],
+    starts: &[f32],
+    tolerance: f32,
+) -> Option<Vec<RowBand>> {
     let mut header_runs: Vec<Option<TokenRun>> = vec![None; starts.len()];
     for token in &header.raw_tokens {
         let col = starts
@@ -111,23 +146,5 @@ fn build(page: PageIndex, header: &RowBand, below: &[RowBand]) -> Option<Table> 
         }
         rows.push(band.clone());
     }
-    if rows.len() < 2 {
-        return None;
-    }
-    let cols: Vec<_> = (0..starts.len())
-        .map(|c| ColInterval {
-            left: rows
-                .iter()
-                .map(|r| r.runs[c].bbox.left.0)
-                .fold(f32::INFINITY, f32::min),
-            right: rows
-                .iter()
-                .map(|r| r.runs[c].bbox.right.0)
-                .fold(f32::NEG_INFINITY, f32::max),
-        })
-        .collect();
-    if cols.windows(2).any(|w| w[1].left - w[0].right < 2.0) {
-        return None;
-    }
-    build_table_from_bands(page, &rows, &cols, None, 1, &[], &[], true)
+    (rows.len() >= 2).then_some(rows)
 }

@@ -44,6 +44,41 @@ pub(super) fn detect_from_bands(
 
 fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Table> {
     let starts: Vec<_> = header.runs.iter().map(|r| r.bbox.left.0).collect();
+    let body = collect_text_grid_body_spans(header, &starts, spans);
+    let mut by_col: Vec<Vec<StyledSpan>> = vec![Vec::new(); starts.len()];
+    for s in &body {
+        let col = starts
+            .partition_point(|&x| s.bbox.left.0 >= x - 2.0)
+            .saturating_sub(1);
+        by_col[col].push((*s).clone());
+    }
+    let anchor_groups = find_bold_anchor_groups(&by_col)?;
+    if anchor_groups.len() < 3 || by_col.iter().filter(|c| !c.is_empty()).count() != starts.len() {
+        return None;
+    }
+    if count_aligned_descriptive_cols(&by_col, &anchor_groups, header.font_size) < 2 {
+        return None;
+    }
+    let right = body
+        .iter()
+        .map(|s| s.bbox.right.0)
+        .chain(header.runs.iter().map(|r| r.bbox.right.0))
+        .fold(0.0, f32::max)
+        + 3.0;
+    let mut xs: Vec<_> = starts.iter().map(|x| x - 3.0).collect();
+    xs.push(right);
+    if xs.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let ys = compute_text_grid_y_coords(header, &body, &anchor_groups);
+    assemble_text_grid_table(page, starts.len(), &xs, &ys)
+}
+
+fn collect_text_grid_body_spans<'a>(
+    header: &RowBand,
+    starts: &[f32],
+    spans: &'a [StyledSpan],
+) -> Vec<&'a StyledSpan> {
     let stop = spans
         .iter()
         .filter(|s| {
@@ -52,7 +87,7 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
         })
         .map(|s| s.bbox.top.0)
         .fold(f32::NEG_INFINITY, f32::max);
-    let body: Vec<_> = spans
+    spans
         .iter()
         .filter(|s| {
             !s.is_empty()
@@ -61,14 +96,10 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
                 && s.bbox.bottom.0 > stop
                 && s.bbox.left.0 >= starts[0] - 2.0
         })
-        .collect();
-    let mut by_col: Vec<Vec<StyledSpan>> = vec![Vec::new(); starts.len()];
-    for s in &body {
-        let col = starts
-            .partition_point(|&x| s.bbox.left.0 >= x - 2.0)
-            .saturating_sub(1);
-        by_col[col].push((*s).clone());
-    }
+        .collect()
+}
+
+fn find_bold_anchor_groups(by_col: &[Vec<StyledSpan>]) -> Option<Vec<BBox>> {
     let mut anchor_groups = Vec::new();
     for column in by_col.iter().skip(1) {
         if column.is_empty() || column.iter().filter(|s| s.is_bold).count() * 5 < column.len() * 4 {
@@ -90,12 +121,15 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
             anchor_groups = groups;
         }
     }
-    if anchor_groups.len() < 3 || by_col.iter().filter(|c| !c.is_empty()).count() != starts.len() {
-        return None;
-    }
-    // Descriptions must repeatedly align with the row labels. This prevents a
-    // line of bold section headings over continuous columns from passing.
-    let descriptive_cols = by_col
+    Some(anchor_groups)
+}
+
+fn count_aligned_descriptive_cols(
+    by_col: &[Vec<StyledSpan>],
+    anchor_groups: &[BBox],
+    header_font: f32,
+) -> usize {
+    by_col
         .iter()
         .filter(|c| {
             c.iter().filter(|s| !s.is_bold).count() * 2 > c.len()
@@ -103,27 +137,20 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
                     .iter()
                     .filter(|g| {
                         c.iter()
-                            .any(|s| (s.bbox.top.0 - g.top.0).abs() < header.font_size)
+                            .any(|s| (s.bbox.top.0 - g.top.0).abs() < header_font)
                     })
                     .count()
                     * 4
                     >= anchor_groups.len() * 3
         })
-        .count();
-    if descriptive_cols < 2 {
-        return None;
-    }
-    let right = body
-        .iter()
-        .map(|s| s.bbox.right.0)
-        .chain(header.runs.iter().map(|r| r.bbox.right.0))
-        .fold(0.0, f32::max)
-        + 3.0;
-    let mut xs: Vec<_> = starts.iter().map(|x| x - 3.0).collect();
-    xs.push(right);
-    if xs.windows(2).any(|w| w[1] <= w[0]) {
-        return None;
-    }
+        .count()
+}
+
+fn compute_text_grid_y_coords(
+    header: &RowBand,
+    body: &[&StyledSpan],
+    anchor_groups: &[BBox],
+) -> Vec<f32> {
     let mut ys = vec![header.top_y + 2.0];
     let first_top = body.iter().map(|s| s.bbox.top.0).fold(0.0, f32::max);
     ys.push((header.bottom_y + first_top) * 0.5);
@@ -146,9 +173,18 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
             .fold(f32::INFINITY, f32::min)
             - 2.0,
     );
-    let mut cells = Vec::with_capacity((ys.len() - 1) * starts.len());
+    ys
+}
+
+fn assemble_text_grid_table(
+    page: PageIndex,
+    col_count: usize,
+    xs: &[f32],
+    ys: &[f32],
+) -> Option<Table> {
+    let mut cells = Vec::with_capacity((ys.len() - 1) * col_count);
     for row in 0..ys.len() - 1 {
-        for col in 0..starts.len() {
+        for col in 0..col_count {
             let mut cell = TableCell::new(
                 page,
                 row,
@@ -163,7 +199,7 @@ fn build(page: PageIndex, header: &RowBand, spans: &[StyledSpan]) -> Option<Tabl
             cells.push(cell);
         }
     }
-    let mut table = Table::from_cells(page, ys.len() - 1, starts.len(), cells)?;
+    let mut table = Table::from_cells(page, ys.len() - 1, col_count, cells)?;
     table.is_borderless = true;
     Some(table)
 }

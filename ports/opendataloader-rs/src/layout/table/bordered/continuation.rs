@@ -1,0 +1,682 @@
+use super::header_detect::is_numeric_value;
+use crate::model::{
+    BBox, CellId, LayoutNode, LineArtNode, NodeId, PageIndex, Table, TableCell, TableCellKind,
+    TablePageSegment,
+};
+use std::collections::HashMap;
+
+const NEIGHBOUR_TABLE_WIDTH_EPS: f32 = 6.0;
+const NEIGHBOUR_TABLE_WIDTH_RATIO: f32 = 0.025;
+const NEIGHBOUR_TABLE_COL_W_EPS: f32 = 8.0;
+const NEIGHBOUR_TABLE_COL_W_RATIO: f32 = 0.16;
+const NEIGHBOUR_TABLE_COL_X_EPS: f32 = 10.0;
+
+pub fn check_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    check_neighbor_tables_with_page_boxes(pages, &[]);
+}
+
+pub fn check_neighbor_tables_with_page_boxes(
+    pages: &mut [Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+) {
+    clear_table_neighbor_links(pages);
+    let mut prev_pos: Option<(usize, usize)> = None;
+    let mut saw_continuation_marker = false;
+    for page_idx in 0..pages.len() {
+        for node_idx in 0..pages[page_idx].len() {
+            match &pages[page_idx][node_idx] {
+                LayoutNode::Table(curr) if !curr.is_text_block() => {
+                    if let Some((pp, pi)) = prev_pos
+                        && pp < page_idx
+                        && let LayoutNode::Table(prev) = &pages[pp][pi]
+                    {
+                        let prev_box = page_boxes.get(pp).copied().flatten();
+                        let curr_box = page_boxes.get(page_idx).copied().flatten();
+                        if is_continuation_table_pair(
+                            prev,
+                            curr,
+                            prev_box,
+                            curr_box,
+                            saw_continuation_marker,
+                        ) {
+                            let prev_id = prev.id;
+                            let curr_id = curr.id;
+                            if let LayoutNode::Table(prev_mut) = &mut pages[pp][pi] {
+                                prev_mut.next_table_id = curr_id;
+                            }
+                            if let LayoutNode::Table(curr_mut) = &mut pages[page_idx][node_idx] {
+                                curr_mut.previous_table_id = prev_id;
+                            }
+                        }
+                    }
+                    prev_pos = Some((page_idx, node_idx));
+                    saw_continuation_marker = false;
+                }
+                LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) | LayoutNode::Figure(_) => {}
+                other if is_continuation_table_marker(other) => {
+                    saw_continuation_marker = true;
+                }
+                _ => {
+                    prev_pos = None;
+                    saw_continuation_marker = false;
+                }
+            }
+        }
+    }
+}
+
+fn clear_table_neighbor_links(pages: &mut [Vec<LayoutNode>]) {
+    for page in pages.iter_mut() {
+        for node in page.iter_mut() {
+            if let LayoutNode::Table(table) = node {
+                table.previous_table_id = None;
+                table.next_table_id = None;
+            }
+        }
+    }
+}
+
+fn is_continuation_table_pair(
+    prev: &Table,
+    curr: &Table,
+    prev_page_box: Option<BBox>,
+    curr_page_box: Option<BBox>,
+    has_marker: bool,
+) -> bool {
+    if curr.page.zero_based() != prev.end_page.zero_based().saturating_add(1) {
+        return false;
+    }
+    if !tables_match_column_geometry(prev, curr) {
+        return false;
+    }
+    if !table_has_any_text(prev) && !table_has_any_text(curr) {
+        return has_marker || curr.bbox.top.0 >= prev.bbox.bottom.0 - 1.0;
+    }
+    let prev_is_header = table_first_row_is_schema_header(prev);
+    let curr_is_header = table_first_row_is_schema_header(curr);
+    let first_rows_match = rows_match_header_block(prev, 0, curr, 0, 1);
+    let has_repeated_header = first_rows_match && (prev_is_header || curr_is_header);
+    let pos_ok = is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
+    if curr_is_header
+        && !first_rows_match
+        && !(pos_ok && is_likely_continuation_first_row(prev, curr))
+    {
+        return false;
+    }
+    if has_marker {
+        return true;
+    }
+    if has_repeated_header {
+        if prev_page_box.is_some() && curr_page_box.is_some() {
+            return pos_ok;
+        }
+        return pos_ok || curr.bbox.top.0 >= prev.bbox.top.0 - 1.0;
+    }
+    pos_ok
+}
+
+fn is_likely_continuation_first_row(prev: &Table, curr: &Table) -> bool {
+    if curr.row_count() == 0 || prev.row_count() < 2 {
+        return false;
+    }
+    let first_col_empty = curr
+        .cell_at(0, 0)
+        .is_some_and(|cell| cell.text().trim().is_empty());
+    let row_has_text = (0..curr.col_count()).any(|col| {
+        curr.cell_at(0, col)
+            .is_some_and(|cell| !cell.text().trim().is_empty())
+    });
+    if first_col_empty && row_has_text {
+        return true;
+    }
+    if row_has_numeric_cell(curr, 0) && !row_has_numeric_cell(prev, 0) {
+        return true;
+    }
+    if curr.rows.first().is_some_and(|row| row.is_header_row) {
+        return false;
+    }
+    (0..curr.col_count()).any(|col| {
+        curr.cell_at(0, col).is_some_and(|cell| {
+            let text = cell.text();
+            is_continuation_data_token(text.trim())
+        })
+    })
+}
+
+fn is_continuation_data_token(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("0x")
+        || is_numeric_value(text)
+        || matches!(text, "√" | "✓" | "×" | "✔")
+        || text.chars().any(|c| c.is_ascii_digit())
+            && (text.contains('*') || text.contains('×') || text.contains('.'))
+}
+
+fn table_has_any_text(table: &Table) -> bool {
+    table
+        .cells
+        .iter()
+        .any(|cell| !normalize_cell_text(&cell.text()).is_empty())
+}
+
+fn table_first_row_is_schema_header(table: &Table) -> bool {
+    let Some(first_row) = table.rows.first() else {
+        return false;
+    };
+    if first_row.is_header_row {
+        return true;
+    }
+    if table.row_count() < 2 {
+        return false;
+    }
+    row_has_non_numeric_labels(table, 0) && row_has_numeric_cell(table, 1)
+}
+
+pub(super) fn row_has_non_numeric_labels(table: &Table, row_idx: usize) -> bool {
+    let mut non_empty = 0usize;
+    for cell in &table.cells {
+        if cell.row != row_idx {
+            continue;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_numeric_value(trimmed) || trimmed.chars().count() > 40 {
+            return false;
+        }
+        non_empty += 1;
+    }
+    non_empty >= 2
+}
+
+pub(super) fn row_has_numeric_cell(table: &Table, row_idx: usize) -> bool {
+    table.cells.iter().any(|cell| {
+        if cell.row != row_idx {
+            return false;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        !trimmed.is_empty() && is_numeric_value(trimmed)
+    })
+}
+
+fn is_cross_page_continuation_position(
+    prev: &Table,
+    curr: &Table,
+    prev_page_box: Option<BBox>,
+    curr_page_box: Option<BBox>,
+) -> bool {
+    if let (Some(pb), Some(cb)) = (prev_page_box, curr_page_box) {
+        let prev_lower = prev.bbox.bottom.0 < pb.bottom.0 + pb.height().0 * 0.55;
+        let curr_upper = curr.bbox.top.0 > cb.bottom.0 + cb.height().0 * 0.45;
+        return prev_lower && curr_upper;
+    }
+    curr.bbox.top.0 > prev.bbox.top.0 + 10.0 || prev.bbox.bottom.0 < 350.0
+}
+
+fn tables_match_column_geometry(prev: &Table, curr: &Table) -> bool {
+    if prev.col_count() == 0 || prev.col_count() != curr.col_count() {
+        return false;
+    }
+    let prev_w = prev.bbox.width().0;
+    let total_tol = NEIGHBOUR_TABLE_WIDTH_EPS.max(prev_w * NEIGHBOUR_TABLE_WIDTH_RATIO);
+    if (prev_w - curr.bbox.width().0).abs() > total_tol {
+        return false;
+    }
+    let col_x_tol = NEIGHBOUR_TABLE_COL_X_EPS.max(prev_w * NEIGHBOUR_TABLE_WIDTH_RATIO);
+    if prev.x_coords.len() == prev.col_count() + 1 && curr.x_coords.len() == curr.col_count() + 1 {
+        let base1 = prev.x_coords[0];
+        let base2 = curr.x_coords[0];
+        for col in 0..prev.col_count() {
+            let w1 = prev.x_coords[col + 1] - prev.x_coords[col];
+            let w2 = curr.x_coords[col + 1] - curr.x_coords[col];
+            let col_w_tol = NEIGHBOUR_TABLE_COL_W_EPS.max(w1.min(w2) * NEIGHBOUR_TABLE_COL_W_RATIO);
+            if (w1 - w2).abs() > col_w_tol {
+                return false;
+            }
+            let rel1 = prev.x_coords[col] - base1;
+            let rel2 = curr.x_coords[col] - base2;
+            if (rel1 - rel2).abs() > col_x_tol {
+                return false;
+            }
+        }
+        return true;
+    }
+    for col in 0..prev.col_count() {
+        let (Some(c1), Some(c2)) = (prev.cell_at(0, col), curr.cell_at(0, col)) else {
+            return false;
+        };
+        let w1 = c1.bbox.width().0;
+        let w2 = c2.bbox.width().0;
+        let col_w_tol = NEIGHBOUR_TABLE_COL_W_EPS.max(w1.min(w2) * NEIGHBOUR_TABLE_COL_W_RATIO);
+        if (w1 - w2).abs() > col_w_tol {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_continuation_table_marker(node: &LayoutNode) -> bool {
+    let text = match node {
+        LayoutNode::Paragraph(p) => p.text(),
+        LayoutNode::TextLine(l) => l.text(),
+        LayoutNode::Caption(c) => c.paragraph.text(),
+        LayoutNode::Heading(h) => h.paragraph.text(),
+        _ => return false,
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.starts_with("续表")
+        || trimmed.starts_with("接上表")
+        || trimmed.contains("（续）")
+        || trimmed.contains("(续)")
+        || lower.contains("(continued)")
+        || lower.contains("(cont.)")
+        || lower == "continued"
+}
+
+pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    let mut head_locations: HashMap<NodeId, (usize, usize, NodeId)> = HashMap::new();
+    let mut to_remove: Vec<Vec<usize>> = vec![Vec::new(); pages.len()];
+    for page_idx in 0..pages.len() {
+        for node_idx in 0..pages[page_idx].len() {
+            let info = match &pages[page_idx][node_idx] {
+                LayoutNode::Table(t) if !t.is_text_block() => {
+                    Some((t.id, t.previous_table_id, t.page))
+                }
+                _ => None,
+            };
+            let Some((curr_id, prev_id, curr_page)) = info else {
+                continue;
+            };
+            if let Some(pid) = prev_id
+                && let Some(&(head_page, head_idx, head_id)) = head_locations.get(&pid)
+                && head_page < page_idx
+                && is_valid_merge_head(&pages[head_page], head_idx, head_id, curr_page)
+            {
+                let LayoutNode::Table(curr_table) =
+                    std::mem::replace(&mut pages[page_idx][node_idx], dummy_empty_node(curr_page))
+                else {
+                    unreachable!();
+                };
+                if let LayoutNode::Table(head_table) = &mut pages[head_page][head_idx] {
+                    append_continuation_table(head_table, curr_table);
+                }
+                if let Some(cid) = curr_id {
+                    head_locations.insert(cid, (head_page, head_idx, head_id));
+                }
+                to_remove[page_idx].push(node_idx);
+            } else if let Some(cid) = curr_id {
+                head_locations.insert(cid, (page_idx, node_idx, cid));
+            }
+        }
+    }
+    for (page_nodes, indices) in pages.iter_mut().zip(to_remove) {
+        for idx in indices.into_iter().rev() {
+            page_nodes.remove(idx);
+        }
+    }
+}
+
+fn is_valid_merge_head(
+    page_nodes: &[LayoutNode],
+    head_idx: usize,
+    head_id: NodeId,
+    curr_page: PageIndex,
+) -> bool {
+    matches!(
+        page_nodes.get(head_idx),
+        Some(LayoutNode::Table(head))
+            if head.id == Some(head_id) && head.end_page < curr_page
+    )
+}
+
+fn dummy_empty_node(page: PageIndex) -> LayoutNode {
+    LayoutNode::LineArt(LineArtNode {
+        id: None,
+        page,
+        bbox: BBox::default(),
+        rules: Vec::new(),
+    })
+}
+
+fn append_continuation_table(head: &mut Table, mut curr: Table) {
+    ensure_table_coords(head);
+    ensure_table_coords(&mut curr);
+    if head.page_segments.is_empty() {
+        head.page_segments.push(head.to_single_page_segment());
+    }
+    let mut skip_rows = repeated_header_prefix_rows(head, &curr);
+    if skip_rows == 0 && try_merge_split_first_row(head, &mut curr) {
+        skip_rows = 1;
+    }
+    let body_has_row_headers = head_body_has_row_headers(head);
+    let row_offset = head.row_count();
+    let curr_segments = extract_kept_segments(&curr, skip_rows, row_offset);
+    let mut old_to_new_cell: HashMap<usize, CellId> = HashMap::new();
+
+    for (old_idx, mut cell) in curr.cells.into_iter().enumerate() {
+        if cell.row < skip_rows {
+            continue;
+        }
+        cell.row = cell.row - skip_rows + row_offset;
+        cell.kind = if body_has_row_headers && cell.col == 0 && cell.is_header() {
+            TableCellKind::Header
+        } else {
+            TableCellKind::Data
+        };
+        let new_id = CellId::new(head.cells.len());
+        head.cells.push(cell);
+        old_to_new_cell.insert(old_idx, new_id);
+    }
+    let mut appended_rows = 0usize;
+    for mut row in curr.rows.into_iter().skip(skip_rows) {
+        row.row_index = row.row_index - skip_rows + row_offset;
+        row.is_header_row = false;
+        row.cell_ids = row
+            .cell_ids
+            .into_iter()
+            .filter_map(|cid| old_to_new_cell.get(&cid.index()).copied())
+            .collect();
+        if row.cell_ids.len() == head.col_count {
+            head.rows.push(row);
+            appended_rows += 1;
+        }
+    }
+    if appended_rows > 0 {
+        extend_head_geometry_with_segments(head, curr_segments);
+    }
+    head.end_page = curr.end_page;
+    head.next_table_id = curr.next_table_id;
+}
+
+fn ensure_table_coords(table: &mut Table) {
+    if table.x_coords.len() != table.col_count + 1
+        || table.x_widths.len() != table.x_coords.len()
+        || table.y_coords.len() != table.rows.len() + 1
+        || table.y_widths.len() != table.y_coords.len()
+    {
+        table.recalculate_coords_from_cells();
+    }
+}
+
+fn try_merge_split_first_row(head: &mut Table, curr: &mut Table) -> bool {
+    if !can_merge_split_first_row(head, curr) {
+        return false;
+    }
+    let last_row = head.row_count() - 1;
+    let col_count = head.col_count();
+    for col in 0..col_count {
+        let Some(curr_cell_id) = curr.rows[0].cell_ids.get(col).copied() else {
+            continue;
+        };
+        let curr_contents = std::mem::take(&mut curr.cells[curr_cell_id.index()].contents);
+        if curr_contents.is_empty() {
+            continue;
+        }
+        let Some(head_cell_id) = head.rows[last_row].cell_ids.get(col).copied() else {
+            continue;
+        };
+        append_cell_contents(
+            &mut head.cells[head_cell_id.index()].contents,
+            curr_contents,
+        );
+    }
+    true
+}
+
+fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
+    let col_count = head.col_count();
+    if col_count < 3 || head.row_count() == 0 || curr.row_count() == 0 {
+        return false;
+    }
+    let last_row = head.row_count() - 1;
+    if head.rows[last_row].is_header_row {
+        return false;
+    }
+    let Some(first_col_cell) = curr.cell_at(0, 0) else {
+        return false;
+    };
+    if !first_col_cell.text().trim().is_empty() {
+        return false;
+    }
+    let mut non_empty_cols = 0usize;
+    let mut has_prose_continuation = false;
+    for col in 0..col_count {
+        let Some(c_cell) = curr.cell_at(0, col) else {
+            return false;
+        };
+        if c_cell.row != 0 || c_cell.row_span > 1 || c_cell.col_span > 1 {
+            return false;
+        }
+        let c_text = c_cell.text();
+        let c_trimmed = c_text.trim();
+        if c_trimmed.is_empty() {
+            continue;
+        }
+        non_empty_cols += 1;
+        if is_atomic_row_marker(c_trimmed) {
+            return false;
+        }
+        let Some(h_cell) = head.cell_at(last_row, col) else {
+            return false;
+        };
+        if h_cell.row != last_row || h_cell.row_span > 1 || h_cell.col_span > 1 {
+            return false;
+        }
+        let h_text = h_cell.text();
+        let h_trimmed = h_text.trim();
+        if h_trimmed.is_empty() {
+            return false;
+        }
+        if is_continuation_text_pair(h_trimmed, c_trimmed) {
+            has_prose_continuation = true;
+        }
+    }
+    non_empty_cols >= 1 && non_empty_cols <= col_count / 2 && has_prose_continuation
+}
+
+fn is_atomic_row_marker(text: &str) -> bool {
+    matches!(text, "√" | "✓" | "✔" | "×" | "-" | "—")
+        || text.eq_ignore_ascii_case("yes")
+        || text.eq_ignore_ascii_case("no")
+        || text.eq_ignore_ascii_case("n/a")
+}
+
+fn is_continuation_text_pair(head_text: &str, curr_text: &str) -> bool {
+    if curr_text.chars().count() >= 16 {
+        return true;
+    }
+    if curr_text
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_lowercase() || matches!(ch, ',' | ';' | ')' | '，' | '；' | '）'))
+    {
+        return true;
+    }
+    head_text.chars().count() >= 20 && !head_text.ends_with('.') && !head_text.ends_with('。')
+}
+
+fn append_cell_contents(target: &mut Vec<LayoutNode>, incoming: Vec<LayoutNode>) {
+    let mut iter = incoming.into_iter();
+    if let Some(first) = iter.next() {
+        match (target.last_mut(), first) {
+            (Some(LayoutNode::Paragraph(dst)), LayoutNode::Paragraph(src)) => {
+                dst.bbox = dst.bbox.union(src.bbox);
+                dst.lines.extend(src.lines);
+            }
+            (_, other) => target.push(other),
+        }
+    }
+    target.extend(iter);
+}
+
+fn extract_kept_segments(
+    curr: &Table,
+    skip_rows: usize,
+    row_offset: usize,
+) -> Vec<TablePageSegment> {
+    let source = if curr.page_segments.is_empty() {
+        vec![curr.to_single_page_segment()]
+    } else {
+        curr.page_segments.clone()
+    };
+    let mut kept = Vec::new();
+    let mut next_start = row_offset;
+    for seg in source {
+        let seg_end = seg.end_row();
+        if seg_end <= skip_rows {
+            continue;
+        }
+        let local_skip = skip_rows.saturating_sub(seg.start_row);
+        let row_count = seg.row_count.saturating_sub(local_skip);
+        if row_count == 0 {
+            continue;
+        }
+        let y_coords = seg.y_coords[local_skip..=local_skip + row_count].to_vec();
+        let y_widths = seg.y_widths[local_skip..=local_skip + row_count].to_vec();
+        let seg_bbox = BBox::new(
+            seg.bbox.left.0,
+            *y_coords.last().unwrap_or(&seg.bbox.bottom.0),
+            seg.bbox.right.0,
+            *y_coords.first().unwrap_or(&seg.bbox.top.0),
+        );
+        kept.push(TablePageSegment {
+            page: seg.page,
+            bbox: seg_bbox,
+            start_row: next_start,
+            row_count,
+            x_coords: seg.x_coords,
+            x_widths: seg.x_widths,
+            y_coords,
+            y_widths,
+        });
+        next_start += row_count;
+    }
+    kept
+}
+
+fn extend_head_geometry_with_segments(head: &mut Table, segments: Vec<TablePageSegment>) {
+    let mut cursor_y = *head.y_coords.last().unwrap_or(&head.bbox.bottom.0);
+    for seg in segments {
+        for r in 0..seg.row_count {
+            let row_h = (seg.y_coords[r] - seg.y_coords[r + 1]).max(0.0);
+            cursor_y -= row_h;
+            head.y_coords.push(cursor_y);
+            head.y_widths.push(seg.y_widths[r + 1]);
+        }
+        head.page_segments.push(seg);
+    }
+}
+
+fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {
+    let head_header_rows = head.rows.iter().take_while(|r| r.is_header_row).count();
+    if head_header_rows == 0 {
+        return 0;
+    }
+    if curr.row_count() > head_header_rows
+        && rows_match_header_block(head, 0, curr, 0, head_header_rows)
+        && !any_rowspan_crosses(curr, head_header_rows)
+    {
+        return head_header_rows;
+    }
+    if head_header_rows > 1
+        && curr.row_count() > 1
+        && rows_match_header_block(head, head_header_rows - 1, curr, 0, 1)
+        && !any_rowspan_crosses(curr, 1)
+    {
+        return 1;
+    }
+    0
+}
+
+pub(crate) fn repeated_margin_header_rows(previous: &Table, current: &Table) -> usize {
+    if current.page.zero_based() != previous.end_page.zero_based().saturating_add(1)
+        || !tables_match_column_geometry(previous, current)
+    {
+        return 0;
+    }
+    let prefix = repeated_header_prefix_rows(previous, current);
+    if current
+        .rows
+        .iter()
+        .take(prefix)
+        .all(|row| row.is_header_row)
+    {
+        prefix
+    } else {
+        0
+    }
+}
+
+fn rows_match_header_block(
+    head: &Table,
+    head_start: usize,
+    curr: &Table,
+    curr_start: usize,
+    count: usize,
+) -> bool {
+    if head_start + count > head.row_count() || curr_start + count > curr.row_count() {
+        return false;
+    }
+    let mut matched_non_empty = false;
+    for offset in 0..count {
+        let hr = head_start + offset;
+        let cr = curr_start + offset;
+        for c in 0..head.col_count {
+            let (Some(hc), Some(cc)) = (head.cell_at(hr, c), curr.cell_at(cr, c)) else {
+                return false;
+            };
+            let h_origin = hc.row == hr && hc.col == c;
+            let c_origin = cc.row == cr && cc.col == c;
+            if h_origin != c_origin {
+                return false;
+            }
+            if h_origin {
+                if hc.col_span != cc.col_span || hc.row_span != cc.row_span {
+                    return false;
+                }
+                let ht = normalize_cell_text(&hc.text());
+                let ct = normalize_cell_text(&cc.text());
+                if ht != ct {
+                    return false;
+                }
+                if !ht.is_empty() {
+                    matched_non_empty = true;
+                }
+            }
+        }
+    }
+    matched_non_empty
+}
+
+fn any_rowspan_crosses(table: &Table, split_row: usize) -> bool {
+    table
+        .cells
+        .iter()
+        .any(|cell| cell.row < split_row && cell.row + cell.row_span > split_row)
+}
+
+fn head_body_has_row_headers(head: &Table) -> bool {
+    let header_end = head.rows.iter().take_while(|r| r.is_header_row).count();
+    let body_rows = head.row_count().saturating_sub(header_end);
+    if body_rows == 0 {
+        return false;
+    }
+    let col0_headers = (header_end..head.row_count())
+        .filter(|&r| head.cell_at(r, 0).is_some_and(TableCell::is_header))
+        .count();
+    col0_headers * 2 >= body_rows
+}
+
+fn normalize_cell_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}

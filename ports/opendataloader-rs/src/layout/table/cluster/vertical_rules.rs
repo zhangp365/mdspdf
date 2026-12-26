@@ -54,258 +54,342 @@ fn detect_ruled_vertical_tables(
         }
         for (i, top) in group.iter().enumerate() {
             for bottom in group.iter().skip(i + 1).rev() {
-                let bbox = BBox::new(
-                    top.left.max(bottom.left),
-                    bottom.y,
-                    top.right.min(bottom.right),
-                    top.y,
-                );
-                if bbox.height().0 < 40.0 || overlaps_existing_or_detected(bbox, existing, found) {
-                    continue;
-                }
-                if has_outer_vertical_frame(vertical, bbox) {
-                    continue;
-                }
-                let separators: Vec<_> = vertical
-                    .iter()
-                    .copied()
-                    .filter(|(_, l)| {
-                        let b = l.bbox();
-                        let x = b.center().0.0;
-                        x > bbox.left.0 + 3.0
-                            && x < bbox.right.0 - 3.0
-                            && b.top.0 <= top.y + 2.0
-                            && b.bottom.0 >= bottom.y - 2.0
-                            && b.height().0 >= 5.0
-                    })
-                    .collect();
-                let highest = separators
-                    .iter()
-                    .map(|(_, l)| l.bbox().top.0)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let lowest = separators
-                    .iter()
-                    .map(|(_, l)| l.bbox().bottom.0)
-                    .fold(f32::INFINITY, f32::min);
-                if (highest - top.y).abs() > 2.0 || (lowest - bottom.y).abs() > 2.0 {
-                    continue;
-                }
-                let mut xs: Vec<_> = separators
-                    .iter()
-                    .map(|(_, l)| l.bbox().center().0.0)
-                    .collect();
-                xs.sort_by(f32::total_cmp);
-                xs.dedup_by(|a, b| (*a - *b).abs() < 3.2);
-                if xs.len() < 3 || xs.len() > 30 {
-                    continue;
-                }
-                if xs.iter().any(|&x| {
-                    separators
-                        .iter()
-                        .filter(|(_, l)| (l.bbox().center().0.0 - x).abs() < 3.2)
-                        .map(|(_, l)| l.bbox().height().0)
-                        .sum::<f32>()
-                        < bbox.height().0 * 0.55
-                }) {
-                    continue;
-                }
-                let inside =
-                    collect_spans_in_y_range(spans, bbox.left.0, bbox.right.0, bottom.y, top.y);
-                let bands: Vec<_> = build_row_bands(&inside)
-                    .iter()
-                    .map(|b| rebuild_band_runs_with_gutters(b, &xs))
-                    .collect();
-                let records = bands
-                    .iter()
-                    .filter(|b| {
-                        b.runs
-                            .iter()
-                            .filter(|r| {
-                                crate::layout::numbers::is_formatted_number(
-                                    r.text.trim_start_matches(['*', '–']),
-                                )
-                            })
-                            .count()
-                            >= 2
-                    })
-                    .count();
-                if records < 3 || looks_like_chart_candidate(bbox, &bands, &[], spans, rects) {
-                    continue;
-                }
-                let (bounds, cols) = build_bounds_and_cols(bbox.left.0, &xs, bbox.right.0);
-                let first_record = bands
-                    .iter()
-                    .position(|b| {
-                        b.runs
-                            .iter()
-                            .filter(|r| {
-                                crate::layout::numbers::is_formatted_number(
-                                    r.text.trim_start_matches(['*', '–']),
-                                )
-                            })
-                            .count()
-                            >= 2
-                    })
-                    .unwrap_or(0);
-                let body_rules = horizontal
-                    .iter()
-                    .filter(|r| {
-                        r.y < bands[first_record].bottom_y
-                            && r.y > bottom.y + 1.0
-                            && r.left <= bbox.left.0 + 2.0
-                            && r.right >= bbox.right.0 - 2.0
-                    })
-                    .count();
-                if body_rules >= 2 {
-                    continue;
-                }
-                let header_bottom = group
-                    .iter()
-                    .find(|r| {
-                        r.y < top.y - 2.0 && first_record > 0 && r.y > bands[first_record].top_y
-                    })
-                    .map(|r| r.y);
-                // A quantitative body fragment inside a larger table is not a
-                // complete statistical table. Require a ruled schema above it;
-                // headerless records stay with the ordinary cluster detector.
-                if header_bottom.is_none() {
-                    continue;
-                }
-                let mut header_rules: Vec<_> = horizontal
-                    .iter()
-                    .filter(|r| {
-                        r.y <= top.y + 1.0
-                            && header_bottom.is_some_and(|y| r.y >= y - 1.0)
-                            && r.left >= bbox.left.0 - 1.0
-                            && r.right <= bbox.right.0 + 1.0
-                    })
-                    .map(|r| r.y)
-                    .collect();
-                header_rules.sort_by(|a, b| b.total_cmp(a));
-                header_rules.dedup_by(|a, b| (*a - *b).abs() < 1.5);
-                let mut logical = Vec::new();
-                let mut ys = vec![top.y];
-                for pair in header_rules.windows(2) {
-                    let slot: Vec<_> = bands
-                        .iter()
-                        .filter(|b| {
-                            let y = (b.top_y + b.bottom_y) * 0.5;
-                            y < pair[0] + 0.5 && y > pair[1] - 0.5
-                        })
-                        .collect();
-                    if !slot.is_empty() {
-                        logical.push(merge_row_band_slice(&slot));
-                        ys.push(pair[1]);
-                    }
-                }
-                let header_rows = logical.len();
-                // A header cell with no horizontal subdivision (often the
-                // stub label) spans all header tiers, even when vertically
-                // centered on their boundary.
-                for col in &cols {
-                    let cx = col.center();
-                    let subdivided = horizontal.iter().any(|rule| {
-                        rule.left < cx
-                            && cx < rule.right
-                            && header_bottom.is_some_and(|y| rule.y > y + 1.0)
-                            && rule.y < top.y - 1.0
-                    });
-                    if !subdivided && header_rows >= 2 {
-                        let mut moved = Vec::new();
-                        for band in logical.iter_mut().skip(1) {
-                            band.runs.retain(|run| {
-                                if run.bbox.left.0 >= col.left && run.bbox.right.0 <= col.right {
-                                    moved.push(run.clone());
-                                    false
-                                } else {
-                                    true
-                                }
-                            });
-                        }
-                        logical[0].runs.extend(moved);
-                    }
-                }
-                let body: Vec<_> = bands
-                    .into_iter()
-                    .filter(|b| header_bottom.is_none_or(|y| (b.top_y + b.bottom_y) * 0.5 < y))
-                    .collect();
-                if body.is_empty() {
-                    continue;
-                }
-                let body = merge_wrapped_body_bands(body, 0, &cols, rects);
-                append_owned_slot_records(
-                    body,
-                    *ys.last().unwrap(),
-                    bottom.y,
-                    &mut logical,
-                    &mut ys,
-                );
-                for band in logical.iter_mut().skip(header_rows) {
-                    if band.runs.len() == 1
-                        && band.runs[0].is_bold
-                        && band.runs[0].text.chars().any(char::is_alphabetic)
-                        && band.runs[0].bbox.right.0 < bounds[1]
-                    {
-                        band.runs[0].bbox.right.0 = bbox.right.0 - 1.0;
-                    }
-                }
-                let sub_rules: Vec<_> = horizontal
-                    .iter()
-                    .filter(|r| {
-                        r.y < top.y - 1.0
-                            && header_bottom.is_some_and(|y| r.y > y + 1.0)
-                            && r.left >= bbox.left.0 - 1.0
-                            && r.right <= bbox.right.0 + 1.0
-                            && r.width() < bbox.width().0 * RULE_OVERLAP_MIN_RATIO
-                    })
-                    .cloned()
-                    .collect();
-                if let Some(mut table) = build_table_from_bands(
-                    page,
-                    &logical,
-                    &cols,
-                    None,
-                    header_rows,
-                    &sub_rules,
-                    &[],
-                    true,
+                if let Some(detected) = try_build_ruled_vertical_table(
+                    page, spans, rects, vertical, horizontal, &group, top, bottom, existing, found,
                 ) {
-                    // Use measured separator positions, not centers of intervals.
-                    table.x_coords = bounds;
-                    table.y_coords = ys;
-                    table.bbox = bbox;
-                    for cell in &mut table.cells {
-                        cell.bbox = BBox::new(
-                            table.x_coords[cell.col],
-                            table.y_coords[cell.row + cell.row_span],
-                            table.x_coords[cell.col + cell.col_span],
-                            table.y_coords[cell.row],
-                        );
-                    }
-                    for row in &mut table.rows {
-                        row.bbox = BBox::new(
-                            bbox.left.0,
-                            table.y_coords[row.row_index + 1],
-                            bbox.right.0,
-                            table.y_coords[row.row_index],
-                        );
-                    }
-                    if table.verify_topology() {
-                        found.push(DetectedClusterTable {
-                            table,
-                            double_rule_ys: header_bottom.into_iter().collect(),
-                            used_line_indices: separators
-                                .iter()
-                                .map(|(i, _)| *i)
-                                .chain(top.line_indices.iter().copied())
-                                .chain(bottom.line_indices.iter().copied())
-                                .collect(),
-                        });
-                    }
+                    found.push(detected);
                 }
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_build_ruled_vertical_table(
+    page: PageIndex,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    vertical: &[(usize, &VectorLine)],
+    horizontal: &[HorizontalRule],
+    group: &[HorizontalRule],
+    top: &HorizontalRule,
+    bottom: &HorizontalRule,
+    existing: &TableBordersCollection,
+    found: &[DetectedClusterTable],
+) -> Option<DetectedClusterTable> {
+    let bbox = BBox::new(
+        top.left.max(bottom.left),
+        bottom.y,
+        top.right.min(bottom.right),
+        top.y,
+    );
+    if bbox.height().0 < 40.0
+        || overlaps_existing_or_detected(bbox, existing, found)
+        || has_outer_vertical_frame(vertical, bbox)
+    {
+        return None;
+    }
+    let sep = extract_ruled_vertical_separators(vertical, bbox, top.y, bottom.y)?;
+    let inside = collect_spans_in_y_range(spans, bbox.left.0, bbox.right.0, bottom.y, top.y);
+    let bands: Vec<_> = build_row_bands(&inside)
+        .iter()
+        .map(|b| rebuild_band_runs_with_gutters(b, &sep.xs))
+        .collect();
+    let header_bottom =
+        validate_ruled_vertical_bands(bbox, &bands, horizontal, group, top, bottom, spans, rects)?;
+    let (bounds, cols) = build_bounds_and_cols(bbox.left.0, &sep.xs, bbox.right.0);
+    let (logical, ys, header_rows) = build_ruled_vertical_logical_rows(
+        bands,
+        &cols,
+        &bounds,
+        bbox,
+        horizontal,
+        top.y,
+        bottom.y,
+        header_bottom,
+        rects,
+    )?;
+    assemble_ruled_vertical_table(
+        page,
+        &logical,
+        &cols,
+        bounds,
+        ys,
+        bbox,
+        header_rows,
+        header_bottom,
+        horizontal,
+        &sep.lines,
+        top,
+        bottom,
+    )
+}
+
+struct RuledVerticalSeparators<'a> {
+    lines: Vec<(usize, &'a VectorLine)>,
+    xs: Vec<f32>,
+}
+
+fn extract_ruled_vertical_separators<'a>(
+    vertical: &[(usize, &'a VectorLine)],
+    bbox: BBox,
+    top_y: f32,
+    bottom_y: f32,
+) -> Option<RuledVerticalSeparators<'a>> {
+    let separators: Vec<_> = vertical
+        .iter()
+        .copied()
+        .filter(|(_, l)| {
+            let b = l.bbox();
+            let x = b.center().0.0;
+            x > bbox.left.0 + 3.0
+                && x < bbox.right.0 - 3.0
+                && b.top.0 <= top_y + 2.0
+                && b.bottom.0 >= bottom_y - 2.0
+                && b.height().0 >= 5.0
+        })
+        .collect();
+    let highest = separators
+        .iter()
+        .map(|(_, l)| l.bbox().top.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let lowest = separators
+        .iter()
+        .map(|(_, l)| l.bbox().bottom.0)
+        .fold(f32::INFINITY, f32::min);
+    if (highest - top_y).abs() > 2.0 || (lowest - bottom_y).abs() > 2.0 {
+        return None;
+    }
+    let mut xs: Vec<_> = separators
+        .iter()
+        .map(|(_, l)| l.bbox().center().0.0)
+        .collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 3.2);
+    if xs.len() < 3 || xs.len() > 30 {
+        return None;
+    }
+    let valid_coverage = !xs.iter().any(|&x| {
+        separators
+            .iter()
+            .filter(|(_, l)| (l.bbox().center().0.0 - x).abs() < 3.2)
+            .map(|(_, l)| l.bbox().height().0)
+            .sum::<f32>()
+            < bbox.height().0 * 0.55
+    });
+    valid_coverage.then_some(RuledVerticalSeparators {
+        lines: separators,
+        xs,
+    })
+}
+
+fn is_numeric_record_band(band: &RowBand) -> bool {
+    band.runs
+        .iter()
+        .filter(|r| {
+            crate::layout::numbers::is_formatted_number(r.text.trim_start_matches(['*', '–']))
+        })
+        .count()
+        >= 2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_ruled_vertical_bands(
+    bbox: BBox,
+    bands: &[RowBand],
+    horizontal: &[HorizontalRule],
+    group: &[HorizontalRule],
+    top: &HorizontalRule,
+    bottom: &HorizontalRule,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+) -> Option<f32> {
+    let records = bands.iter().filter(|b| is_numeric_record_band(b)).count();
+    if records < 3 || looks_like_chart_candidate(bbox, bands, &[], spans, rects) {
+        return None;
+    }
+    let first_record = bands.iter().position(is_numeric_record_band).unwrap_or(0);
+    let body_rules = horizontal
+        .iter()
+        .filter(|r| {
+            r.y < bands[first_record].bottom_y
+                && r.y > bottom.y + 1.0
+                && r.left <= bbox.left.0 + 2.0
+                && r.right >= bbox.right.0 - 2.0
+        })
+        .count();
+    if body_rules >= 2 {
+        return None;
+    }
+    group
+        .iter()
+        .find(|r| r.y < top.y - 2.0 && first_record > 0 && r.y > bands[first_record].top_y)
+        .map(|r| r.y)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ruled_vertical_logical_rows(
+    bands: Vec<RowBand>,
+    cols: &[ColInterval],
+    bounds: &[f32],
+    bbox: BBox,
+    horizontal: &[HorizontalRule],
+    top_y: f32,
+    bottom_y: f32,
+    header_bottom: f32,
+    rects: &[FilledRect],
+) -> Option<(Vec<RowBand>, Vec<f32>, usize)> {
+    let mut header_rules: Vec<_> = horizontal
+        .iter()
+        .filter(|r| {
+            r.y <= top_y + 1.0
+                && r.y >= header_bottom - 1.0
+                && r.left >= bbox.left.0 - 1.0
+                && r.right <= bbox.right.0 + 1.0
+        })
+        .map(|r| r.y)
+        .collect();
+    header_rules.sort_by(|a, b| b.total_cmp(a));
+    header_rules.dedup_by(|a, b| (*a - *b).abs() < 1.5);
+    let mut logical = Vec::new();
+    let mut ys = vec![top_y];
+    for pair in header_rules.windows(2) {
+        let slot: Vec<_> = bands
+            .iter()
+            .filter(|b| {
+                let y = (b.top_y + b.bottom_y) * 0.5;
+                y < pair[0] + 0.5 && y > pair[1] - 0.5
+            })
+            .collect();
+        if !slot.is_empty() {
+            logical.push(merge_row_band_slice(&slot));
+            ys.push(pair[1]);
+        }
+    }
+    let header_rows = logical.len();
+    collapse_unsubdivided_header_cols(&mut logical, cols, horizontal, header_bottom, top_y);
+    let body: Vec<_> = bands
+        .into_iter()
+        .filter(|b| (b.top_y + b.bottom_y) * 0.5 < header_bottom)
+        .collect();
+    if body.is_empty() {
+        return None;
+    }
+    let body = merge_wrapped_body_bands(body, 0, cols, rects);
+    append_owned_slot_records(body, *ys.last()?, bottom_y, &mut logical, &mut ys);
+    for band in logical.iter_mut().skip(header_rows) {
+        if band.runs.len() == 1
+            && band.runs[0].is_bold
+            && band.runs[0].text.chars().any(char::is_alphabetic)
+            && band.runs[0].bbox.right.0 < bounds[1]
+        {
+            band.runs[0].bbox.right.0 = bbox.right.0 - 1.0;
+        }
+    }
+    Some((logical, ys, header_rows))
+}
+
+fn collapse_unsubdivided_header_cols(
+    logical: &mut [RowBand],
+    cols: &[ColInterval],
+    horizontal: &[HorizontalRule],
+    header_bottom: f32,
+    top_y: f32,
+) {
+    if logical.len() < 2 {
+        return;
+    }
+    for col in cols {
+        let cx = col.center();
+        let subdivided = horizontal.iter().any(|rule| {
+            rule.left < cx
+                && cx < rule.right
+                && rule.y > header_bottom + 1.0
+                && rule.y < top_y - 1.0
+        });
+        if subdivided {
+            continue;
+        }
+        let mut moved = Vec::new();
+        for band in logical.iter_mut().skip(1) {
+            band.runs.retain(|run| {
+                if run.bbox.left.0 >= col.left && run.bbox.right.0 <= col.right {
+                    moved.push(run.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        logical[0].runs.extend(moved);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_ruled_vertical_table(
+    page: PageIndex,
+    logical: &[RowBand],
+    cols: &[ColInterval],
+    bounds: Vec<f32>,
+    ys: Vec<f32>,
+    bbox: BBox,
+    header_rows: usize,
+    header_bottom: f32,
+    horizontal: &[HorizontalRule],
+    separators: &[(usize, &VectorLine)],
+    top: &HorizontalRule,
+    bottom: &HorizontalRule,
+) -> Option<DetectedClusterTable> {
+    let sub_rules: Vec<_> = horizontal
+        .iter()
+        .filter(|r| {
+            r.y < top.y - 1.0
+                && r.y > header_bottom + 1.0
+                && r.left >= bbox.left.0 - 1.0
+                && r.right <= bbox.right.0 + 1.0
+                && r.width() < bbox.width().0 * RULE_OVERLAP_MIN_RATIO
+        })
+        .cloned()
+        .collect();
+    let mut table = build_table_from_bands(
+        page,
+        logical,
+        cols,
+        None,
+        header_rows,
+        &sub_rules,
+        &[],
+        true,
+    )?;
+    table.x_coords = bounds;
+    table.y_coords = ys;
+    table.bbox = bbox;
+    for cell in &mut table.cells {
+        cell.bbox = BBox::new(
+            table.x_coords[cell.col],
+            table.y_coords[cell.row + cell.row_span],
+            table.x_coords[cell.col + cell.col_span],
+            table.y_coords[cell.row],
+        );
+    }
+    for row in &mut table.rows {
+        row.bbox = BBox::new(
+            bbox.left.0,
+            table.y_coords[row.row_index + 1],
+            bbox.right.0,
+            table.y_coords[row.row_index],
+        );
+    }
+    table.verify_topology().then_some(DetectedClusterTable {
+        table,
+        double_rule_ys: vec![header_bottom],
+        used_line_indices: separators
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(top.line_indices.iter().copied())
+            .chain(bottom.line_indices.iter().copied())
+            .collect(),
+    })
 }
 
 fn has_outer_vertical_frame(vertical: &[(usize, &VectorLine)], bbox: BBox) -> bool {
@@ -431,20 +515,7 @@ fn build_crossed_single_hrule_table(
     existing: &TableBordersCollection,
     found: &[DetectedClusterTable],
 ) -> Option<DetectedClusterTable> {
-    let mut crossers: Vec<&MergedVRule> = merged_v
-        .iter()
-        .filter(|v| {
-            v.x > h_rule.left + 2.0
-                && v.x < h_rule.right - 2.0
-                && v.top > h_rule.y + 3.0
-                && v.bottom < h_rule.y - 3.0
-        })
-        .collect();
-    if crossers.is_empty() || crossers.len() > 20 {
-        return None;
-    }
-    crossers.sort_by(|a, b| a.x.total_cmp(&b.x));
-    crossers.dedup_by(|a, b| (a.x - b.x).abs() < 2.0);
+    let crossers = collect_crossing_vertical_rules(h_rule, merged_v)?;
     let top_y = crossers
         .iter()
         .map(|v| v.top)
@@ -494,6 +565,27 @@ fn build_crossed_single_hrule_table(
         spans,
         rects,
     )
+}
+
+fn collect_crossing_vertical_rules<'a>(
+    h_rule: &HorizontalRule,
+    merged_v: &'a [MergedVRule],
+) -> Option<Vec<&'a MergedVRule>> {
+    let mut crossers: Vec<&MergedVRule> = merged_v
+        .iter()
+        .filter(|v| {
+            v.x > h_rule.left + 2.0
+                && v.x < h_rule.right - 2.0
+                && v.top > h_rule.y + 3.0
+                && v.bottom < h_rule.y - 3.0
+        })
+        .collect();
+    if crossers.is_empty() || crossers.len() > 20 {
+        return None;
+    }
+    crossers.sort_by(|a, b| a.x.total_cmp(&b.x));
+    crossers.dedup_by(|a, b| (a.x - b.x).abs() < 2.0);
+    Some(crossers)
 }
 
 fn crossed_hrule_is_superseded(
@@ -658,18 +750,7 @@ fn build_pure_vertical_table(
         .fold(f32::NEG_INFINITY, f32::max);
     let bottom_y = group.iter().map(|r| r.bottom).fold(f32::INFINITY, f32::min);
     let xs: Vec<f32> = group.iter().map(|r| r.x).collect();
-    if xs
-        .windows(2)
-        .any(|w| w[1] - w[0] < 14.0 || w[1] - w[0] > 180.0)
-    {
-        return None;
-    }
-    let has_crossing_hrule = horizontal.iter().any(|h| {
-        h.y >= bottom_y - 4.0
-            && h.y <= top_y + 4.0
-            && xs.iter().any(|&x| h.left <= x + 4.0 && h.right >= x - 4.0)
-    });
-    if has_crossing_hrule {
+    if !is_pure_vertical_rule_group_valid(&xs, bottom_y, top_y, horizontal) {
         return None;
     }
     let inside = collect_pure_vertical_spans(spans, &xs, bottom_y, top_y);
@@ -695,17 +776,7 @@ fn build_pure_vertical_table(
         .iter()
         .map(|b| rebuild_band_runs_with_gutters(b, &xs))
         .collect();
-    if bands.len() < 3 || looks_like_chart_candidate(bbox, &bands, &cols, spans, rects) {
-        return None;
-    }
-    let multi_rows = bands
-        .iter()
-        .filter(|b| count_occupied_cols(b, &cols) >= 2)
-        .count();
-    if multi_rows * 4 < bands.len() * 3
-        || has_prose_wall_column(&bands, &cols)
-        || looks_like_newspaper_or_prose_columns(&bands, &cols, bbox)
-    {
+    if !is_pure_vertical_content_valid(bbox, &bands, &cols, spans, rects) {
         return None;
     }
     let mut table = build_table_from_bands(page, &bands, &cols, None, 0, &[], &[], true)?;
@@ -719,6 +790,44 @@ fn build_pure_vertical_table(
         double_rule_ys: Vec::new(),
         used_line_indices,
     })
+}
+
+fn is_pure_vertical_rule_group_valid(
+    xs: &[f32],
+    bottom_y: f32,
+    top_y: f32,
+    horizontal: &[HorizontalRule],
+) -> bool {
+    if xs
+        .windows(2)
+        .any(|w| w[1] - w[0] < 14.0 || w[1] - w[0] > 180.0)
+    {
+        return false;
+    }
+    !horizontal.iter().any(|h| {
+        h.y >= bottom_y - 4.0
+            && h.y <= top_y + 4.0
+            && xs.iter().any(|&x| h.left <= x + 4.0 && h.right >= x - 4.0)
+    })
+}
+
+fn is_pure_vertical_content_valid(
+    bbox: BBox,
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+) -> bool {
+    if bands.len() < 3 || looks_like_chart_candidate(bbox, bands, cols, spans, rects) {
+        return false;
+    }
+    let multi_rows = bands
+        .iter()
+        .filter(|b| count_occupied_cols(b, cols) >= 2)
+        .count();
+    multi_rows * 4 >= bands.len() * 3
+        && !has_prose_wall_column(bands, cols)
+        && !looks_like_newspaper_or_prose_columns(bands, cols, bbox)
 }
 
 fn build_bounds_and_cols(left: f32, xs: &[f32], right: f32) -> (Vec<f32>, Vec<ColInterval>) {
