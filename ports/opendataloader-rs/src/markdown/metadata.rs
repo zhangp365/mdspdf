@@ -1,3 +1,4 @@
+use crate::layout::caption::matcher::{CaptionKind, parse_caption_label};
 #[cfg(feature = "pdfium")]
 use crate::model::LayoutPage;
 use crate::model::{BBox, Bounded, LayoutNode, NodeId, PageIndex};
@@ -112,14 +113,9 @@ impl Captions {
             .nearby
             .iter()
             .filter_map(|(bounds, _, text)| {
-                let mut parts = text.split_whitespace();
-                let _ = parts.next()?;
-                let number = parts.next()?;
-                let separator = number.ends_with(['.', ':', '-', '–', '—'])
-                    || parts
-                        .next()
-                        .is_some_and(|part| matches!(part, "-" | "–" | "—" | ":"));
-                (separator && bbox.contains_center_of(*bounds)).then_some(text.trim())
+                let matched = parse_caption_label(text)?;
+                ((matched.has_delimiter || matched.is_cjk) && bbox.contains_center_of(*bounds))
+                    .then_some(text.trim())
             })
             .collect::<Vec<_>>();
         (!captions.is_empty()).then(|| captions.join("\n"))
@@ -127,33 +123,8 @@ impl Captions {
 }
 
 fn caption_label(text: &str) -> Option<(&'static str, &str)> {
-    let mut parts = text.split_whitespace();
-    let prefix = parts.next()?.trim_end_matches('.');
-    let kind = if prefix.eq_ignore_ascii_case("figure") || prefix.eq_ignore_ascii_case("fig") {
-        "Figure"
-    } else if prefix.eq_ignore_ascii_case("table") {
-        "Table"
-    } else {
-        return None;
-    };
-    let id = parts
-        .next()?
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    if id.is_empty() || id.len() > 16 {
-        return None;
-    }
-    let valid = if id.starts_with(|c: char| c.is_ascii_digit()) {
-        id.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-    } else {
-        let (numeral, suffix) = id.split_once('-').map_or((id, None), |(n, s)| (n, Some(s)));
-        !numeral.is_empty()
-            && numeral
-                .bytes()
-                .all(|b| b"IVXLCDM".contains(&b.to_ascii_uppercase()))
-            && suffix.is_none_or(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-    };
-    valid.then_some((kind, id))
+    let matched = parse_caption_label(text)?;
+    Some((matched.kind.label(), matched.number))
 }
 
 pub(super) fn preceding_table_title(markdown: &str) -> Option<&str> {
@@ -166,8 +137,8 @@ pub(super) fn preceding_table_title(markdown: &str) -> Option<&str> {
         .trim_start_matches([' ', '\t', '-', '*', '#', '>'])
         .trim_end_matches('*')
         .trim_end();
-    caption_label(title)
-        .is_some_and(|(kind, _)| kind == "Table")
+    parse_caption_label(title)
+        .is_some_and(|m| m.kind == CaptionKind::Table)
         .then_some(title)
 }
 
@@ -275,5 +246,25 @@ fn collect_images(
                 caption: caption.map(std::borrow::Cow::into_owned),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_label_and_table_title_support_english_and_chinese() {
+        assert_eq!(caption_label("Figure 2. Overview"), Some(("Figure", "2")));
+        assert_eq!(caption_label("图 3-2：系统架构"), Some(("Figure", "3-2")));
+        assert_eq!(caption_label("表 1：主要指标"), Some(("Table", "1")));
+        assert_eq!(
+            preceding_table_title("前言\n\n**表 2.1：季度营收汇总**"),
+            Some("表 2.1：季度营收汇总")
+        );
+        assert_eq!(
+            preceding_table_title("Intro\n\nTable IV - Summary"),
+            Some("Table IV - Summary")
+        );
     }
 }

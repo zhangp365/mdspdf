@@ -57,9 +57,10 @@ impl PdfiumEngine {
         let mut total_bytes = 0u64;
         let source = decrypted.map_or(RasterSource::File(input), RasterSource::Memory);
         let (render_crop, post_rotate_points_crop) = match (crop, rotation) {
-            (Some(c @ CropBox::Normalized { .. }), Some(rot)) => {
-                (Some(to_render_crop(inverse_rotate_normalized_crop(c, rot))), None)
-            }
+            (Some(c @ CropBox::Normalized { .. }), Some(rot)) => (
+                Some(to_render_crop(inverse_rotate_normalized_crop(c, rot))),
+                None,
+            ),
             (Some(c @ CropBox::Points { .. }), Some(_)) => (None, Some(c)),
             (Some(c), None) => (Some(to_render_crop(c)), None),
             (None, _) => (None, None),
@@ -93,16 +94,13 @@ impl PdfiumEngine {
                 }) = post_rotate_points_crop
                 {
                     let src = owned_rgb.as_deref().unwrap_or(&raster.rgb);
-                    let (nw, nh, cropped) = crop_rgb_points(
-                        src,
-                        width,
-                        height,
-                        dpi.into(),
-                        f64::from(x),
-                        f64::from(y),
-                        f64::from(cw),
-                        f64::from(ch),
-                    )?;
+                    let crop = PointCrop {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                        width: f64::from(cw),
+                        height: f64::from(ch),
+                    };
+                    let (nw, nh, cropped) = crop_rgb_points(src, width, height, dpi.into(), crop)?;
                     width = nw;
                     height = nh;
                     owned_rgb = Some(cropped);
@@ -204,23 +202,27 @@ fn inverse_rotate_normalized_crop(crop: CropBox, rotation: Rotation) -> CropBox 
     }
 }
 
+struct PointCrop {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
 fn crop_rgb_points(
     rgb: &[u8],
     width: u32,
     height: u32,
     dpi: u16,
-    x_pt: f64,
-    y_pt: f64,
-    w_pt: f64,
-    h_pt: f64,
+    crop: PointCrop,
 ) -> Result<(u32, u32, Vec<u8>), Failure> {
     let scale = f64::from(dpi) / 72.0;
-    let x0 = (x_pt * scale).floor().clamp(0.0, f64::from(width)) as u32;
-    let y0 = (y_pt * scale).floor().clamp(0.0, f64::from(height)) as u32;
-    let x1 = ((x_pt + w_pt) * scale)
+    let x0 = (crop.x * scale).floor().clamp(0.0, f64::from(width)) as u32;
+    let y0 = (crop.y * scale).floor().clamp(0.0, f64::from(height)) as u32;
+    let x1 = ((crop.x + crop.width) * scale)
         .ceil()
         .clamp(f64::from(x0), f64::from(width)) as u32;
-    let y1 = ((y_pt + h_pt) * scale)
+    let y1 = ((crop.y + crop.height) * scale)
         .ceil()
         .clamp(f64::from(y0), f64::from(height)) as u32;
     let cw = x1.saturating_sub(x0);
@@ -378,7 +380,19 @@ mod tests {
         // Rotate 90 CW -> 2x4 image; take bottom half (x=0..1.0, y=0.5..1.0) => 2x2
         let (rw, rh, rot) = rotate_rgb(&img, w, h, Rotation::try_from(90).unwrap());
         assert_eq!((rw, rh), (2, 4));
-        let (_, _, expected) = crop_rgb_points(&rot, rw, rh, 72, 0.0, 2.0, 2.0, 2.0).unwrap();
+        let (_, _, expected) = crop_rgb_points(
+            &rot,
+            rw,
+            rh,
+            72,
+            PointCrop {
+                x: 0.0,
+                y: 2.0,
+                width: 2.0,
+                height: 2.0,
+            },
+        )
+        .unwrap();
 
         // Inverse-mapped normalized crop in original 4x2: x=0.5..1.0 (cols 2..4), y=0..1.0 (rows 0..2)
         let inv = inverse_rotate_normalized_crop(
@@ -390,7 +404,13 @@ mod tests {
             },
             Rotation::try_from(90).unwrap(),
         );
-        let CropBox::Normalized { x, y, width, height } = inv else {
+        let CropBox::Normalized {
+            x,
+            y,
+            width,
+            height,
+        } = inv
+        else {
             unreachable!()
         };
         let (cw, ch, pre_cropped) = crop_rgb_points(
@@ -398,10 +418,12 @@ mod tests {
             w,
             h,
             72,
-            f64::from(x) * f64::from(w),
-            f64::from(y) * f64::from(h),
-            f64::from(width) * f64::from(w),
-            f64::from(height) * f64::from(h),
+            PointCrop {
+                x: f64::from(x) * f64::from(w),
+                y: f64::from(y) * f64::from(h),
+                width: f64::from(width) * f64::from(w),
+                height: f64::from(height) * f64::from(h),
+            },
         )
         .unwrap();
         let (fw, fh, actual) = rotate_rgb(&pre_cropped, cw, ch, Rotation::try_from(90).unwrap());

@@ -3,7 +3,7 @@
 
 use super::{
     GroupedLine, caption, expand_bbox, group_spans_into_column_lines, is_body_prose, is_near_white,
-    is_source_or_note_line, protected_prose_regions,
+    text_guard,
 };
 use crate::{
     layout::filter::FilteredPage,
@@ -76,7 +76,7 @@ pub(super) fn collect_caption_figures(page: &FilteredPage, spans: &[StyledSpan])
         return Vec::new();
     }
     let lines = group_spans_into_column_lines(page.page_box, spans);
-    let prose = protected_prose_regions(&lines);
+    let protected = text_guard::collect_protected_regions(&lines);
     let tables = table::caption_protected_table_boxes(page);
     let graphics = collect_graphics(page, &tables);
     let mut figures: Vec<BBox> = Vec::new();
@@ -84,7 +84,8 @@ pub(super) fn collect_caption_figures(page: &FilteredPage, spans: &[StyledSpan])
         .iter()
         .filter(|line| caption::is_figure_caption_text(&line.text))
     {
-        let prose: Vec<_> = prose
+        let mut prose: Vec<BBox> = protected
+            .single_line_prose
             .iter()
             .copied()
             .filter(|bbox| {
@@ -93,6 +94,8 @@ pub(super) fn collect_caption_figures(page: &FilteredPage, spans: &[StyledSpan])
                 })
             })
             .collect();
+        prose.extend(protected.multi_line_prose.iter().copied());
+        prose.extend(protected.headings.iter().copied());
         let search = FigureSearch {
             lines: &lines,
             captions: &captions,
@@ -106,15 +109,18 @@ pub(super) fn collect_caption_figures(page: &FilteredPage, spans: &[StyledSpan])
                 .iter()
                 .any(|&other| bbox.intersection_percent(other) > 0.5)
         };
-        // Prefer the usual caption below a figure. A closer following figure
-        // may have its own caption, so proximity alone must not steal it.
         let above = figure_near_caption(caption, search, FigureSide::Above).filter(available);
         let below = figure_near_caption(caption, search, FigureSide::Below).filter(available);
-        let bbox = above.or(below);
-        let Some(bbox) = bbox else {
+        let Some(bbox) = above.or(below) else {
             continue;
         };
-        if !prose.iter().any(|p| p.intersection_percent(bbox) > 0.5)
+        let hits_heading = protected
+            .headings
+            .iter()
+            .any(|h| h.intersection_percent(bbox) > 0.15);
+        let hits_prose = prose.iter().any(|p| p.intersection_percent(bbox) > 0.20);
+        if !hits_heading
+            && !hits_prose
             && !figures
                 .iter()
                 .any(|&other| bbox.intersection_percent(other) > 0.5)
@@ -125,26 +131,31 @@ pub(super) fn collect_caption_figures(page: &FilteredPage, spans: &[StyledSpan])
     figures
 }
 
+fn has_inline_text_before(span: &StyledSpan, spans: &[StyledSpan]) -> bool {
+    let max_gap = span.font_size.0.max(8.0) * 0.85;
+    spans.iter().any(|other| {
+        let other_trimmed = other.text.trim();
+        !other_trimmed.is_empty()
+            && !other_trimmed.ends_with(['.', '。', '!', '！', '?', '？'])
+            && other.bbox != span.bbox
+            && (other.baseline.0 - span.baseline.0).abs()
+                <= span.font_size.0.min(other.font_size.0).max(5.0) * 0.55
+            && other.bbox.right.0 <= span.bbox.left.0 + 2.0
+            && span.bbox.left.0 - other.bbox.right.0 <= max_gap
+    })
+}
+
 fn collect_caption_lines(page_box: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine> {
     let mut captions: Vec<GroupedLine> = Vec::new();
-    let is_prefix = |span: &StyledSpan| {
-        let text = span.text.trim();
-        caption::is_figure_caption_text(text)
-            || caption::is_table_caption_text(text)
-            || ["figure", "fig.", "fig", "chart", "image", "table", "tab."]
-                .iter()
-                .any(|word| text.eq_ignore_ascii_case(word))
-    };
     for span in spans {
-        if !is_prefix(span) {
+        if !caption::is_caption_prefix_token(&span.text) || has_inline_text_before(span, spans) {
             continue;
         }
-        // Anchor at the caption prefix. A narrow gutter can otherwise join a
-        // side figure's caption to the preceding text in the other column.
         let right = spans
             .iter()
             .filter(|peer| {
-                is_prefix(peer)
+                caption::is_caption_prefix_token(&peer.text)
+                    && !has_inline_text_before(peer, spans)
                     && peer.bbox.left.0 > span.bbox.right.0
                     && (peer.baseline.0 - span.baseline.0).abs() <= span.font_size.0 * 0.55
             })
@@ -152,7 +163,7 @@ fn collect_caption_lines(page_box: BBox, spans: &[StyledSpan]) -> Vec<GroupedLin
             .fold(page_box.right.0, f32::min);
         let row = BBox::new(span.bbox.left.0, span.bbox.bottom.0, right, span.bbox.top.0);
         for mut line in group_spans_into_column_lines(row, spans) {
-            if is_numbered_caption(&line.text)
+            if caption::is_numbered_caption(&line.text)
                 && !captions
                     .iter()
                     .any(|other| other.bbox.is_close_to(line.bbox, 2.0))
@@ -160,8 +171,6 @@ fn collect_caption_lines(page_box: BBox, spans: &[StyledSpan]) -> Vec<GroupedLin
                 let column = BBox::new(span.bbox.left.0, page_box.bottom.0, right, line.bbox.top.0);
                 let mut baseline = line.baseline;
                 for continuation in group_spans_into_column_lines(column, spans) {
-                    // Other columns on the same baseline are peers, not the
-                    // next caption line. They must not truncate a wrapped caption.
                     if continuation.baseline >= baseline - line.font_size * 0.55 {
                         continue;
                     }
@@ -170,7 +179,7 @@ fn collect_caption_lines(page_box: BBox, spans: &[StyledSpan]) -> Vec<GroupedLin
                     }
                     if baseline - continuation.baseline > line.font_size * 1.65
                         || (continuation.font_size - line.font_size).abs() > line.font_size * 0.2
-                        || is_numbered_caption(&continuation.text)
+                        || caption::is_numbered_caption(&continuation.text)
                     {
                         break;
                     }
@@ -206,23 +215,6 @@ fn is_graphic_annotation(line: &GroupedLine, caption: &GroupedLine, graphics: &[
                 )
                 .contains_center_of(line.bbox)
         })
-}
-
-fn is_numbered_caption(text: &str) -> bool {
-    if !caption::is_figure_caption_text(text) && !caption::is_table_caption_text(text) {
-        return false;
-    }
-    let text = text.trim();
-    if text.starts_with(['图', '附', '插', '表']) {
-        return true;
-    }
-    // "Figure 2 shows ..." is a body reference, not a caption anchor.
-    let Some((_, rest)) = text.split_once(char::is_whitespace) else {
-        return false;
-    };
-    rest.trim_start()
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .starts_with([':', '.', '：'])
 }
 
 fn collect_graphics(page: &FilteredPage, tables: &[BBox]) -> Vec<Graphic> {
@@ -400,7 +392,10 @@ fn figure_near_caption(
             let line_box = side.map(line.bbox);
             if !caption::is_figure_caption_text(&line.text)
                 && !caption::is_table_caption_text(&line.text)
-                && !is_source_or_note_line(&line.text)
+                && !caption::is_source_or_note_line(&line.text)
+                && !prose
+                    .iter()
+                    .any(|p| line.bbox.intersection_percent(*p) > 0.25)
                 && (!is_body_prose(&line.text) || is_graphic_annotation(line, caption, graphics))
                 && inside(line_box)
                 && (graphic_box.contains_center_of(line_box)

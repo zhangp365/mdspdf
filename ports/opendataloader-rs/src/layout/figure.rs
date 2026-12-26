@@ -18,6 +18,7 @@ use std::{
 };
 
 mod caption_region;
+mod text_guard;
 
 const MIN_CORE_WIDTH: f32 = 55.0;
 const MIN_CORE_HEIGHT: f32 = 40.0;
@@ -169,17 +170,14 @@ pub(crate) fn extract_page_vector_figures(
     if seeds.is_empty() && frames.is_empty() {
         return Vec::new();
     }
-    let protected_paragraphs = protected_prose_regions(&group_spans_into_column_lines(
-        filtered.page_box,
-        &all_spans,
-    ));
-    // A rejected coarse grid or compound path may bridge prose and a real plot.
-    // Discard that bridge, retaining the plot's independent bars/curves/axes.
-    seeds = split_coarse_seeds(seeds, &protected_paragraphs, filtered, &all_spans);
+    let page_lines = group_spans_into_column_lines(filtered.page_box, &all_spans);
+    let protected = text_guard::collect_protected_regions(&page_lines);
+    let protected_boxes: Vec<BBox> = protected.all().collect();
+    seeds = split_coarse_seeds(seeds, &protected_boxes, filtered, &all_spans);
     if seeds.is_empty() && frames.is_empty() {
         return Vec::new();
     }
-    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds, &protected_paragraphs);
+    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds, &protected_boxes);
     if cores.is_empty() && frames.is_empty() {
         return Vec::new();
     }
@@ -189,16 +187,24 @@ pub(crate) fn extract_page_vector_figures(
         table_boxes,
         &frames,
         &cores,
-        &protected_paragraphs,
+        &protected_boxes,
     );
     if figure_boxes.is_empty() {
         return Vec::new();
     }
-    // Expansion can reach a paragraph even when the initial plot core was safe.
-    // Validate again before mutating spans or table extraction results.
     let accepted: Vec<_> = figure_boxes
         .into_iter()
-        .filter(|&bbox| !has_prose_paragraphs(bbox, &all_spans, 2))
+        .filter(|&bbox| {
+            !has_prose_paragraphs(bbox, &all_spans, 2)
+                && !protected
+                    .headings
+                    .iter()
+                    .any(|h| h.intersection_percent(bbox) > 0.15)
+                && !protected
+                    .multi_line_prose
+                    .iter()
+                    .any(|p| p.intersection_percent(bbox) > 0.20)
+        })
         .map(|bbox| AcceptedFigureRegion {
             bbox,
             alt_text: extract_figure_title(bbox, &all_spans),
@@ -601,6 +607,9 @@ fn composite_swallows_body_content(crop: BBox, nodes: &[LayoutNode]) -> bool {
                     return true;
                 }
             }
+            LayoutNode::Heading(heading) if crop.contains_center_of(heading.bbox()) => {
+                return true;
+            }
             LayoutNode::List(list) if crop.contains_center_of(list.bbox) => {
                 return true;
             }
@@ -645,20 +654,23 @@ pub(crate) fn absorb_overlay_labels_in_cropped_images(
 fn is_overlay_label_inside_crops(node: &LayoutNode, crop_boxes: &[BBox]) -> bool {
     let (bbox, line_count, char_count) = match node {
         LayoutNode::Paragraph(para) if !para.is_code_block => {
-            let chars = para
-                .text()
-                .chars()
-                .filter(|c| !is_pdf_whitespace(*c))
-                .count();
+            let text = para.text();
+            let trimmed = text.trim();
+            if para.lines.len() >= 2 && is_prose_sentence(trimmed) {
+                return false;
+            }
+            let chars = trimmed.chars().filter(|c| !is_pdf_whitespace(*c)).count();
             (para.bbox, para.lines.len(), chars)
         }
         LayoutNode::Heading(heading) => {
-            let chars = heading
-                .paragraph
-                .text()
-                .chars()
-                .filter(|c| !is_pdf_whitespace(*c))
-                .count();
+            let text = heading.paragraph.text();
+            let trimmed = text.trim();
+            if heading.paragraph.font_size().0 >= 14.5
+                || text_guard::has_section_heading_prefix(trimmed)
+            {
+                return false;
+            }
+            let chars = trimmed.chars().filter(|c| !is_pdf_whitespace(*c)).count();
             (heading.bbox(), heading.paragraph.lines.len(), chars)
         }
         LayoutNode::TextLine(line) => {
@@ -1316,97 +1328,9 @@ fn is_cjk_character(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
 }
 
-fn narrow_prose_regions(lines: &[GroupedLine]) -> Vec<BBox> {
-    struct ProseRun {
-        bbox: BBox,
-        baseline: f32,
-        font_size: f32,
-        lines: usize,
-        chars: usize,
-        punctuation: bool,
-    }
-    let mut runs: Vec<ProseRun> = Vec::new();
-    let mut in_note_block = false;
-    let mut prev_note_y = 0.0_f32;
-    for line in lines {
-        let trimmed = line.text.trim();
-        if is_source_or_note_line(trimmed) {
-            in_note_block = true;
-            prev_note_y = line.baseline;
-            continue;
-        }
-        if in_note_block && (prev_note_y - line.baseline).abs() <= 16.0 {
-            prev_note_y = line.baseline;
-            continue;
-        }
-        in_note_block = false;
-        if line.is_bold || trimmed.is_ascii() {
-            continue;
-        }
-        let char_count = trimmed.chars().count();
-        let cjk = trimmed.chars().filter(|&c| is_cjk_character(c)).count();
-        if !line.is_bold
-            && cjk >= 6
-            && cjk * 2 >= char_count
-            && line.bbox.width().0 >= line.font_size * 5.0
-            && !caption::is_figure_caption_text(trimmed)
-        {
-            let punctuation = trimmed.contains(['，', '。', '；', '！', '？']);
-            if let Some(run) = runs.iter_mut().find(|r| {
-                let gap = r.baseline - line.baseline;
-                gap > 0.0
-                    && gap <= line.font_size.max(r.font_size) * 2.2
-                    && (r.bbox.left.0 - line.bbox.left.0).abs() <= line.font_size * 1.2
-                    && (r.font_size - line.font_size).abs() <= 1.2
-            }) {
-                run.baseline = line.baseline;
-                run.bbox = run.bbox.union(line.bbox);
-                run.lines += 1;
-                run.chars += cjk;
-                run.punctuation |= punctuation;
-            } else {
-                runs.push(ProseRun {
-                    bbox: line.bbox,
-                    baseline: line.baseline,
-                    font_size: line.font_size,
-                    lines: 1,
-                    chars: cjk,
-                    punctuation,
-                });
-            }
-        }
-    }
-    runs.into_iter()
-        .filter(|r| r.lines >= 3 && r.chars >= 30 && r.punctuation)
-        .map(|r| r.bbox)
-        .collect()
-}
-
-fn protected_prose_regions(lines: &[GroupedLine]) -> Vec<BBox> {
-    let mut regions = narrow_prose_regions(lines);
-    let mut note_baseline = None;
-    for line in lines {
-        let text = line.text.trim();
-        if is_source_or_note_line(text)
-            || note_baseline.is_some_and(|y: f32| (y - line.baseline).abs() <= 16.0)
-        {
-            note_baseline = Some(line.baseline);
-            continue;
-        }
-        note_baseline = None;
-        if (!line.is_bold || is_prose_sentence(text))
-            && line.bbox.width().0 >= line.font_size * 12.0
-            && is_body_prose(text)
-        {
-            regions.push(line.bbox);
-        }
-    }
-    regions
-}
-
 fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) -> bool {
     let lines = group_spans_into_column_lines(region, spans);
-    if !narrow_prose_regions(&lines).is_empty() {
+    if !text_guard::consecutive_prose_blocks(&lines).is_empty() {
         return true;
     }
     let mut in_note_block = false;
@@ -1414,7 +1338,7 @@ fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) ->
     let mut prose_count = 0;
     for line in &lines {
         let trimmed = line.text.trim();
-        if is_source_or_note_line(trimmed) {
+        if caption::is_source_or_note_line(trimmed) {
             in_note_block = true;
             prev_note_y = line.baseline;
             continue;
@@ -1495,7 +1419,8 @@ fn build_figure_boxes(
             .enumerate()
             .filter_map(|(pi, &b)| (pi != result.len() + idx).then_some(b))
             .collect();
-        let mut expanded = expand_frameless_figure(group, filtered, all_spans, table_boxes, &peers);
+        let mut expanded =
+            expand_frameless_figure(group, filtered, all_spans, table_boxes, &peers, prose);
         for p in prose {
             if !p.overlaps(expanded) {
                 continue;
@@ -1592,12 +1517,23 @@ fn can_merge_side_by_side(
     true
 }
 
+struct FigureExpandContext<'a> {
+    page_w: f32,
+    all_spans: &'a [StyledSpan],
+    table_boxes: &'a [BBox],
+    peers: &'a [BBox],
+    protected: &'a [BBox],
+    clamp_l: f32,
+    clamp_r: f32,
+}
+
 fn expand_frameless_figure(
     core: BBox,
     filtered: &FilteredPage,
     all_spans: &[StyledSpan],
     table_boxes: &[BBox],
     peers: &[BBox],
+    protected: &[BBox],
 ) -> BBox {
     let page_w = filtered.page_box.width().0.max(1.0);
     let (clamp_l, clamp_r) = horizontal_peer_clamp(core, peers, filtered.page_box);
@@ -1611,15 +1547,16 @@ fn expand_frameless_figure(
         clamp_r,
     );
     box_acc = absorb_rotated_y_axis_title(core, box_acc, all_spans, table_boxes, peers, clamp_l);
-    let expanded = absorb_top_bottom_figure_lines(
-        box_acc,
+    let expand_ctx = FigureExpandContext {
         page_w,
         all_spans,
         table_boxes,
         peers,
+        protected,
         clamp_l,
         clamp_r,
-    );
+    };
+    let expanded = absorb_top_bottom_figure_lines(box_acc, &expand_ctx);
     absorb_adjacent_legend_swatches(expanded, filtered, table_boxes, peers, clamp_l, clamp_r)
 }
 
@@ -1832,39 +1769,26 @@ fn absorb_rotated_y_axis_title(
     box_acc
 }
 
-fn absorb_top_bottom_figure_lines(
-    box_acc: BBox,
-    page_w: f32,
-    all_spans: &[StyledSpan],
-    table_boxes: &[BBox],
-    peers: &[BBox],
-    clamp_l: f32,
-    clamp_r: f32,
-) -> BBox {
-    let with_top = absorb_top_figure_lines(
-        box_acc,
-        page_w,
-        all_spans,
-        table_boxes,
-        peers,
-        clamp_l,
-        clamp_r,
-    );
-    absorb_bottom_figure_lines(with_top, all_spans, table_boxes, peers, clamp_l, clamp_r)
+fn absorb_top_bottom_figure_lines(box_acc: BBox, ctx: &FigureExpandContext<'_>) -> BBox {
+    let with_top = absorb_top_figure_lines(box_acc, ctx);
+    absorb_bottom_figure_lines(with_top, ctx)
 }
 
-fn absorb_top_figure_lines(
-    mut box_acc: BBox,
-    page_w: f32,
-    all_spans: &[StyledSpan],
-    table_boxes: &[BBox],
-    peers: &[BBox],
-    clamp_l: f32,
-    clamp_r: f32,
-) -> BBox {
-    let base_font = estimate_inner_font_size(box_acc, all_spans);
-    let probe = BBox::new(clamp_l, box_acc.top.0 - 2.0, clamp_r, box_acc.top.0 + 92.0);
-    let lines = group_spans_into_column_lines(probe, all_spans);
+fn line_hits_protected(line_box: BBox, protected: &[BBox]) -> bool {
+    protected
+        .iter()
+        .any(|p| line_box.intersection_percent(*p) > 0.25)
+}
+
+fn absorb_top_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) -> BBox {
+    let base_font = estimate_inner_font_size(box_acc, ctx.all_spans);
+    let probe = BBox::new(
+        ctx.clamp_l,
+        box_acc.top.0 - 2.0,
+        ctx.clamp_r,
+        box_acc.top.0 + 92.0,
+    );
+    let lines = group_spans_into_column_lines(probe, ctx.all_spans);
     let mut above_lines: Vec<&GroupedLine> = lines
         .iter()
         .filter(|line| {
@@ -1872,10 +1796,10 @@ fn absorb_top_figure_lines(
                 && line.bbox.left.0 <= box_acc.right.0 + 24.0;
             line.bbox.bottom.0 >= box_acc.top.0 - 2.0
                 && line.bbox.intersection_percent(box_acc) <= 0.5
-                && line.bbox.left.0 >= clamp_l - 1.0
-                && line.bbox.right.0 <= clamp_r + 1.0
+                && line.bbox.left.0 >= ctx.clamp_l - 1.0
+                && line.bbox.right.0 <= ctx.clamp_r + 1.0
                 && horiz_ok
-                && !is_closer_to_peer(line.bbox, box_acc, peers)
+                && !is_closer_to_peer(line.bbox, box_acc, ctx.peers)
         })
         .collect();
     above_lines.sort_by(|a, b| a.bbox.bottom.0.total_cmp(&b.bbox.bottom.0));
@@ -1885,7 +1809,8 @@ fn absorb_top_figure_lines(
         let gap = line.bbox.bottom.0 - box_acc.top.0;
         if trimmed.is_empty()
             || gap > 28.0
-            || line.bbox.width().0 >= page_w * 0.85
+            || line.bbox.width().0 >= ctx.page_w * 0.85
+            || line_hits_protected(line.bbox, ctx.protected)
             || is_prose_sentence(trimmed)
             || (!line.is_bold && is_body_prose(trimmed))
             || is_trailing_prose_fragment(trimmed)
@@ -1893,8 +1818,8 @@ fn absorb_top_figure_lines(
             || (idx == 0
                 && line.font_size >= (base_font * 1.32).max(15.0)
                 && has_tight_same_size_line_above(&above_lines, idx))
-            || has_unabsorbable_continuation_above(&above_lines, idx, page_w)
-            || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
+            || has_unabsorbable_continuation_above(&above_lines, idx, ctx.page_w)
+            || overlaps_any_table(box_acc.union(line.bbox), ctx.table_boxes)
         {
             break;
         }
@@ -1904,29 +1829,22 @@ fn absorb_top_figure_lines(
     box_acc
 }
 
-fn absorb_bottom_figure_lines(
-    mut box_acc: BBox,
-    all_spans: &[StyledSpan],
-    table_boxes: &[BBox],
-    peers: &[BBox],
-    clamp_l: f32,
-    clamp_r: f32,
-) -> BBox {
+fn absorb_bottom_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) -> BBox {
     let probe = BBox::new(
-        (box_acc.left.0 - 24.0).max(clamp_l),
+        (box_acc.left.0 - 24.0).max(ctx.clamp_l),
         box_acc.bottom.0 - 48.0,
-        (box_acc.right.0 + 24.0).min(clamp_r),
+        (box_acc.right.0 + 24.0).min(ctx.clamp_r),
         box_acc.bottom.0 + 2.0,
     );
-    let lines = group_spans_into_lines(probe, all_spans);
+    let lines = group_spans_into_lines(probe, ctx.all_spans);
     let mut below_lines: Vec<&GroupedLine> = lines
         .iter()
         .filter(|line| {
             line.bbox.top.0 <= box_acc.bottom.0 + 2.0
                 && line.bbox.intersection_percent(box_acc) <= 0.5
-                && line.bbox.left.0 >= clamp_l - 1.0
-                && line.bbox.right.0 <= clamp_r + 1.0
-                && !is_closer_to_peer(line.bbox, box_acc, peers)
+                && line.bbox.left.0 >= ctx.clamp_l - 1.0
+                && line.bbox.right.0 <= ctx.clamp_r + 1.0
+                && !is_closer_to_peer(line.bbox, box_acc, ctx.peers)
         })
         .collect();
     below_lines.sort_by(|a, b| b.bbox.top.0.total_cmp(&a.bbox.top.0));
@@ -1935,12 +1853,14 @@ fn absorb_bottom_figure_lines(
         let gap = box_acc.bottom.0 - line.bbox.top.0;
         if trimmed.is_empty()
             || gap > 24.0
+            || line_hits_protected(line.bbox, ctx.protected)
             || is_copyright_stamp(trimmed)
-            || is_source_or_note_line(trimmed)
+            || caption::is_source_or_note_line(trimmed)
             || is_prose_sentence(trimmed)
+            || is_trailing_prose_fragment(trimmed)
             || (!line.is_bold && is_body_prose(trimmed))
             || trimmed.len() > 110
-            || overlaps_any_table(box_acc.union(line.bbox), table_boxes)
+            || overlaps_any_table(box_acc.union(line.bbox), ctx.table_boxes)
         {
             break;
         }
@@ -2077,13 +1997,17 @@ fn consume_figures_and_build_nodes(
             }
         }
     }
-    for line in group_spans_into_column_lines(filtered.page_box, &filtered.spans) {
-        let role = if caption::is_figure_caption_text(line.text.trim())
-            || is_source_or_note_line(line.text.trim())
+    let column_lines = group_spans_into_column_lines(filtered.page_box, &filtered.spans);
+    let protected = text_guard::collect_protected_regions(&column_lines);
+    for line in column_lines {
+        let trimmed = line.text.trim();
+        let is_hard_protected = protected.overlaps_hard_protected(line.bbox, 0.25);
+        let role = if caption::is_figure_caption_text(trimmed)
+            || caption::is_source_or_note_line(trimmed)
         {
             FigureTextRole::Caption
-        } else if (!line.is_bold || is_prose_sentence(line.text.trim()))
-            && is_body_prose(line.text.trim())
+        } else if is_hard_protected
+            || ((!line.is_bold || is_prose_sentence(trimmed)) && is_body_prose(trimmed))
         {
             FigureTextRole::Prose
         } else {
@@ -2101,6 +2025,7 @@ fn consume_figures_and_build_nodes(
                     .any(|&fb| expand_bbox(fb, 2.0, 2.0, 2.0, 2.0).contains_center_of(span.bbox))
             {
                 roles[id.0] = if role == FigureTextRole::Prose
+                    && !is_hard_protected
                     && regions.iter().any(|region| {
                         region.caption_anchored && region.bbox.contains_center_of(span.bbox)
                     }) {
@@ -2209,7 +2134,7 @@ fn consume_figures_and_build_nodes(
 
 fn is_body_prose(text: &str) -> bool {
     let text = text.trim();
-    if caption::is_figure_caption_text(text) || is_source_or_note_line(text) {
+    if caption::is_figure_caption_text(text) || caption::is_source_or_note_line(text) {
         return false;
     }
     let chars = text.chars().count();
@@ -2361,7 +2286,7 @@ fn extract_figure_title(region: BBox, spans: &[StyledSpan]) -> Option<String> {
                 && !trimmed.is_empty()
                 && trimmed.chars().count() >= 3
                 && !chart_guard::looks_like_tick_token(trimmed)
-                && !is_source_or_note_line(trimmed)
+                && !caption::is_source_or_note_line(trimmed)
                 && !caption::is_figure_caption_text(trimmed)
         })
         .collect();
@@ -2598,31 +2523,6 @@ fn expand_bbox(bbox: BBox, left: f32, bottom: f32, right: f32, top: f32) -> BBox
         bbox.right.0 + right,
         bbox.top.0 + top,
     )
-}
-
-fn is_source_or_note_line(text: &str) -> bool {
-    let text = text.trim_start();
-    if [
-        "资料来源",
-        "数据来源",
-        "来源：",
-        "来源:",
-        "注：",
-        "注:",
-        "备注：",
-        "备注:",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
-    {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
-    lower.starts_with("data source:")
-        || lower.starts_with("source:")
-        || lower.starts_with("sources:")
-        || lower.starts_with("note:")
-        || lower.starts_with("notes:")
 }
 
 fn is_prose_sentence(text: &str) -> bool {

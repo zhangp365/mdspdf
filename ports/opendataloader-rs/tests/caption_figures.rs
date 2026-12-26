@@ -875,3 +875,194 @@ fn rendered_figure_labels_do_not_force_a_full_page_encoding_fallback() {
         assert_eq!(output.stats.text_status, status);
     }
 }
+
+#[test]
+fn figure_caption_does_not_swallow_large_numbered_page_heading() {
+    let mut heading = make_raw_span(
+        "1. Shipping as a vector for marine IAS",
+        72.0,
+        710.0,
+        420.0,
+        728.0,
+        16.0,
+        710.0,
+    );
+    heading.is_bold = true;
+    let body_a = make_raw_span(
+        "Shipping remains the documented pathway for marine biological invasion in the region.",
+        72.0,
+        680.0,
+        520.0,
+        691.0,
+        10.0,
+        680.0,
+    );
+    let body_b = make_raw_span(
+        "This species was first recorded from Manila Bay in 2014 and spread rapidly afterwards.",
+        72.0,
+        665.0,
+        520.0,
+        676.0,
+        10.0,
+        665.0,
+    );
+    let caption = make_raw_span(
+        "Figure 2. Foulers from the South Harbor of Manila Bay.",
+        72.0,
+        460.0,
+        360.0,
+        470.0,
+        10.0,
+        460.0,
+    );
+    let mut page = make_raw_page(0, 612.0, 792.0, vec![heading, body_a, body_b, caption]);
+    add_image(&mut page, BBox::new(72.0, 480.0, 520.0, 650.0));
+    page.rects.push(make_filled_rect(
+        72.0,
+        480.0,
+        520.0,
+        732.0,
+        Rgba::new(230, 240, 248, 255),
+    ));
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![page]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    let text = layout::collect_page_text(&doc.pages[0].nodes);
+    assert!(
+        text.contains("1. Shipping as a vector for marine IAS"),
+        "{text}"
+    );
+    assert!(text.contains("Shipping remains the documented"), "{text}");
+}
+
+#[test]
+fn inline_prose_figure_reference_does_not_split_paragraph_or_become_caption() {
+    let mut page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            make_raw_span("As shown in", 72.0, 620.0, 128.0, 630.0, 10.0, 620.0),
+            make_raw_span(
+                "Figure 3.1.1, the number of MSMEs gradually increased over the",
+                131.0,
+                620.0,
+                460.0,
+                630.0,
+                10.0,
+                620.0,
+            ),
+            make_raw_span(
+                "course of the research period across all surveyed provinces.",
+                72.0,
+                605.0,
+                420.0,
+                615.0,
+                10.0,
+                605.0,
+            ),
+        ],
+    );
+    add_image(&mut page, BBox::new(72.0, 640.0, 260.0, 740.0));
+    add_image(&mut page, BBox::new(280.0, 640.0, 460.0, 740.0));
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![page]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        !doc.pages[0]
+            .nodes
+            .iter()
+            .any(|n| matches!(n, LayoutNode::Caption(_))),
+        "{:?}",
+        doc.pages[0].nodes
+    );
+    let text = layout::collect_page_text(&doc.pages[0].nodes);
+    assert!(
+        text.contains("As shown in Figure 3.1.1, the number of MSMEs"),
+        "{text}"
+    );
+}
+
+#[test]
+fn repeated_margin_logo_is_pruned_before_reading_order_sort() {
+    let page_words = ["alpha", "bravo", "charlie"];
+    let make_col_page = |idx: u32| {
+        let tag = page_words[idx as usize];
+        let mut page = make_raw_page(
+            idx,
+            612.0,
+            792.0,
+            vec![
+                make_raw_span(
+                    &format!("Left top {tag} discussion on marine routes."),
+                    60.0,
+                    500.0,
+                    280.0,
+                    512.0,
+                    10.0,
+                    500.0,
+                ),
+                make_raw_span(
+                    &format!("Left bottom {tag} continuation in column one."),
+                    60.0,
+                    470.0,
+                    280.0,
+                    482.0,
+                    10.0,
+                    470.0,
+                ),
+                make_raw_span(
+                    &format!("Right top {tag} analysis for secondary port."),
+                    320.0,
+                    500.0,
+                    540.0,
+                    512.0,
+                    10.0,
+                    500.0,
+                ),
+                make_raw_span(
+                    &format!("Right bottom {tag} summary in column two."),
+                    320.0,
+                    470.0,
+                    540.0,
+                    482.0,
+                    10.0,
+                    470.0,
+                ),
+            ],
+        );
+        add_image(&mut page, BBox::new(260.0, 465.0, 340.0, 515.0));
+        page.images[0].fingerprint = Some(opendataloader_rs::model::ImageFingerprint::new(0xBEEF));
+        page.images[0].area_ratio = 0.01;
+        page
+    };
+    let doc = layout::analyze_document(
+        &make_raw_document(vec![make_col_page(0), make_col_page(1), make_col_page(2)]),
+        &LayoutConfig {
+            detect_vector_figures: true,
+            filter_repeated_logos: true,
+            ..Default::default()
+        },
+    );
+    for page in &doc.pages {
+        assert!(
+            !page.nodes.iter().any(|n| matches!(n, LayoutNode::Image(_))),
+            "{:?}",
+            page.nodes
+        );
+    }
+    let text = layout::collect_page_text(&doc.pages[0].nodes);
+    let lt = text.find("Left top alpha").expect(&text);
+    let lb = text.find("Left bottom alpha").expect(&text);
+    let rt = text.find("Right top alpha").expect(&text);
+    let rb = text.find("Right bottom alpha").expect(&text);
+    assert!(lt < lb && lb < rt && rt < rb, "{text}");
+}

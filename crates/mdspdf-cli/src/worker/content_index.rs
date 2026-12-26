@@ -24,7 +24,11 @@ impl MarkdownIndex {
         let absolute =
             |relative: usize| lines.start_line + relative.saturating_sub(1 + leading_newlines);
         index.headings.retain_mut(|heading| {
-            let normalized = heading.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let normalized = heading
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             if !is_meaningful_heading(&normalized) {
                 return false;
             }
@@ -112,7 +116,6 @@ impl MarkdownIndex {
         }
     }
 }
-
 
 fn is_cjk(ch: char) -> bool {
     matches!(

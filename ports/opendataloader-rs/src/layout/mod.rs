@@ -115,6 +115,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     if config.filter_watermarks {
         watermark::filter_repeated_body_watermarks(&mut page_nodes, &page_boxes);
     }
+    figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
     list::process_lists_with_slots(&mut page_nodes, &slot_map, false);
 
     let mut page_nodes = map_owned_parallel(page_nodes, workers, |nodes| {
@@ -127,6 +128,23 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         heading::process_headings_with_stats(&mut nodes, &doc_stats, false);
         nodes
     });
+
+    let mut provisional_id = 1usize;
+    if config.detect_vector_figures {
+        figure::merge_composite_page_images(
+            &doc.pages,
+            &page_boxes,
+            &mut page_nodes,
+            &mut provisional_id,
+        );
+        figure::ensure_visual_page_figures(
+            &doc.pages,
+            &page_boxes,
+            &mut page_nodes,
+            &mut provisional_id,
+        );
+    }
+    figure::absorb_overlay_labels_in_cropped_images(&doc.pages, &mut page_nodes);
 
     let mut next_id = assign_document_node_ids(&mut page_nodes);
     for nodes in &mut page_nodes {
@@ -147,18 +165,12 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
-    figure::prune_document_images(&doc.pages, &page_boxes, &mut page_nodes, config);
     table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     if config.merge_continuation_tables {
         table::bordered::merge_neighbor_tables(&mut page_nodes);
     }
     merge_continuation_code_blocks(&mut page_nodes);
     apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
-    if config.detect_vector_figures {
-        figure::merge_composite_page_images(&doc.pages, &page_boxes, &mut page_nodes, &mut next_id);
-        figure::ensure_visual_page_figures(&doc.pages, &page_boxes, &mut page_nodes, &mut next_id);
-    }
-    figure::absorb_overlay_labels_in_cropped_images(&doc.pages, &mut page_nodes);
     sanitize_document_references(&mut page_nodes);
     let pages = finalize_document_pages(
         &doc.pages,

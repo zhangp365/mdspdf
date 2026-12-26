@@ -576,6 +576,11 @@ fn recursive_segment(
             false
         }
     } else if has_h {
+        if let Some(ordered) =
+            try_split_backbone_columns(&indices, items, Some(h_cut), prefer_horizontal)
+        {
+            return ordered;
+        }
         h_cut = find_cut_that_uncovers_columns(&indices, items, h_cut);
         true
     } else if has_v {
@@ -713,38 +718,54 @@ fn segment_when_blocked(
             DEFAULT_DENSITY_THRESHOLD,
         );
     }
-    if let Some((left, right)) = split_columns_blocked_by_encroaching_figures(&indices, items) {
-        let mut out = Vec::with_capacity(indices.len());
-        out.extend(recursive_segment(left, items, prefer_horizontal));
-        out.extend(recursive_segment(right, items, prefer_horizontal));
-        return out;
+    if let Some(ordered) = try_split_backbone_columns(&indices, items, None, prefer_horizontal) {
+        return ordered;
     }
     sort_indices_by_y_then_x(indices, items)
 }
 
-/// When XY-cut is blocked solely because an image or vector-figure box (e.g. padded
-/// to `prose.right + 2.0pt`) encroaches into a clean vertical text-column gutter,
-/// find the vertical gutter over text items alone and split left/right columns cleanly.
-fn split_columns_blocked_by_encroaching_figures(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnVisualPlacement {
+    Left,
+    Right,
+    Straddler,
+}
+
+fn classify_visual_against_gutter(bbox: BBox, gutter: CutInfo) -> ColumnVisualPlacement {
+    if bbox.right.0 <= gutter.end() + 1.0 {
+        return ColumnVisualPlacement::Left;
+    }
+    if bbox.left.0 >= gutter.start() - 1.0 {
+        return ColumnVisualPlacement::Right;
+    }
+    let width = bbox.width().0.max(1.0);
+    let left_span = (gutter.start() - bbox.left.0).max(0.0);
+    let right_span = (bbox.right.0 - gutter.end()).max(0.0);
+    let left_intrusion = (bbox.right.0 - gutter.start()).max(0.0);
+    let right_intrusion = (gutter.end() - bbox.left.0).max(0.0);
+    if left_span >= width * 0.75 && left_intrusion <= 36.0 {
+        ColumnVisualPlacement::Left
+    } else if right_span >= width * 0.75 && right_intrusion <= 36.0 {
+        ColumnVisualPlacement::Right
+    } else {
+        ColumnVisualPlacement::Straddler
+    }
+}
+
+struct BackbonePartition {
+    left: Vec<usize>,
+    right: Vec<usize>,
+    straddlers: Vec<usize>,
+}
+
+fn partition_items_by_backbone_gutter(
     indices: &[usize],
     items: &[SortItem],
-) -> Option<(Vec<usize>, Vec<usize>)> {
-    let text_only: Vec<usize> = indices
-        .iter()
-        .copied()
-        .filter(|&i| !items[i].is_image && !items[i].is_line_art)
-        .collect();
-    if text_only.len() < 4 || text_only.len() == indices.len() {
-        return None;
-    }
-    let gutter = find_best_vertical_cut(&text_only, items);
-    if gutter.gap < MIN_GAP_THRESHOLD
-        || !gutter_separates_parallel_columns(&text_only, items, gutter)
-    {
-        return None;
-    }
+    gutter: CutInfo,
+) -> Option<BackbonePartition> {
     let mut left = Vec::new();
     let mut right = Vec::new();
+    let mut straddlers = Vec::new();
     for &idx in indices {
         let item = items[idx];
         let b = item.bbox;
@@ -756,18 +777,70 @@ fn split_columns_blocked_by_encroaching_figures(
             } else {
                 return None;
             }
-        } else if b.left.0 >= gutter.start() - 1.0 {
-            right.push(idx);
-        } else if b.right.0 <= gutter.end() + 1.0 {
-            left.push(idx);
         } else {
-            return None;
+            match classify_visual_against_gutter(b, gutter) {
+                ColumnVisualPlacement::Left => left.push(idx),
+                ColumnVisualPlacement::Right => right.push(idx),
+                ColumnVisualPlacement::Straddler => straddlers.push(idx),
+            }
         }
     }
-    if left.is_empty() || right.is_empty() {
+    (!left.is_empty() && !right.is_empty()).then_some(BackbonePartition {
+        left,
+        right,
+        straddlers,
+    })
+}
+
+fn try_split_backbone_columns(
+    indices: &[usize],
+    items: &[SortItem],
+    blocking_h_cut: Option<CutInfo>,
+    prefer_horizontal: bool,
+) -> Option<Vec<usize>> {
+    if !indices.iter().any(|&i| items[i].is_image) {
         return None;
     }
-    Some((left, right))
+    let backbone: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|&i| !items[i].is_image && !items[i].is_line_art)
+        .collect();
+    if backbone.len() < 4 {
+        return None;
+    }
+    let gutter = find_best_vertical_cut(&backbone, items);
+    if gutter.gap < MIN_GAP_THRESHOLD
+        || !gutter_separates_parallel_columns(&backbone, items, gutter)
+    {
+        return None;
+    }
+    let part = partition_items_by_backbone_gutter(indices, items, gutter)?;
+    if part.straddlers.is_empty() {
+        if let Some(h_cut) = blocking_h_cut
+            && h_cut.gap > gutter.gap * 2.0
+            && h_cut.gap >= 36.0
+            && !is_gap_between_paragraphs_of_columns(&backbone, items, gutter, h_cut)
+        {
+            return None;
+        }
+        let mut out = Vec::with_capacity(indices.len());
+        out.extend(recursive_segment(part.left, items, prefer_horizontal));
+        out.extend(recursive_segment(part.right, items, prefer_horizontal));
+        return Some(out);
+    }
+    if part.straddlers.len() > 2 {
+        return None;
+    }
+    let mut remaining = Vec::with_capacity(part.left.len() + part.right.len());
+    remaining.extend(part.left);
+    remaining.extend(part.right);
+    Some(sort_with_cross_layout_bands(
+        remaining,
+        part.straddlers,
+        items,
+        DEFAULT_DENSITY_THRESHOLD,
+    ))
 }
 
 fn extract_background_containers(
@@ -1572,5 +1645,63 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["L1", "L2", "L3", "R1", "R2"]);
+    }
+
+    #[test]
+    fn encroaching_figure_with_aligned_horizontal_gap_still_preserves_columns() {
+        let nodes = vec![
+            make_para("L1", 60.0, 520.0, 280.0, 680.0),
+            make_para("R1", 310.0, 520.0, 540.0, 680.0),
+            make_para("L2", 60.0, 320.0, 280.0, 500.0),
+            make_para("R2", 310.0, 320.0, 540.0, 500.0),
+            make_para("L3", 60.0, 120.0, 280.0, 300.0),
+            LayoutNode::LineArt(LineArtNode {
+                id: None,
+                page: PageIndex::from_zero_based(0),
+                bbox: BBox::new(288.0, 130.0, 540.0, 290.0),
+                is_figure: true,
+                rules: Vec::new(),
+                alt_text: None,
+                asset_file: None,
+            }),
+        ];
+        let sorted = sort(nodes);
+        let texts: Vec<String> = sorted
+            .iter()
+            .filter_map(|n| match n {
+                LayoutNode::Paragraph(p) => Some(p.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["L1", "L2", "L3", "R1", "R2"]);
+    }
+
+    #[test]
+    fn straddling_wide_figure_acts_as_cross_band_between_columns() {
+        let nodes = vec![
+            make_para("L_TOP", 60.0, 560.0, 270.0, 700.0),
+            make_para("R_TOP", 320.0, 560.0, 530.0, 700.0),
+            LayoutNode::LineArt(LineArtNode {
+                id: None,
+                page: PageIndex::from_zero_based(0),
+                bbox: BBox::new(140.0, 360.0, 450.0, 520.0),
+                is_figure: true,
+                rules: Vec::new(),
+                alt_text: None,
+                asset_file: None,
+            }),
+            make_para("L_BOT", 60.0, 150.0, 270.0, 320.0),
+            make_para("R_BOT", 320.0, 150.0, 530.0, 320.0),
+        ];
+        let sorted = sort(nodes);
+        let texts: Vec<String> = sorted
+            .iter()
+            .filter_map(|n| match n {
+                LayoutNode::Paragraph(p) => Some(p.text()),
+                LayoutNode::LineArt(a) if a.is_figure => Some("FIG".to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["L_TOP", "R_TOP", "FIG", "L_BOT", "R_BOT"]);
     }
 }
