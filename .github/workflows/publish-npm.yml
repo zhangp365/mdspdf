@@ -1,0 +1,63 @@
+name: Publish npm
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub Release tag to publish (leave empty for latest published Release)'
+        type: string
+        required: false
+        default: ''
+      dist_tag:
+        description: 'npm dist-tag override (leave empty for latest on stable, next on prerelease)'
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: 'Run npm stage publish with --dry-run without submitting to npm'
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+jobs:
+  publish:
+    name: Stage @mdspdf/cli packages to npm
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Upgrade npm CLI for staged Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          node -v
+          npm -v
+      - name: Download Release archives, pack, and stage to npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=(--mode stage)
+          if [ -n "$INPUT_TAG" ]; then
+            EXTRA_ARGS+=(--tag "$INPUT_TAG")
+          fi
+          if [ -n "$INPUT_DIST_TAG" ]; then
+            EXTRA_ARGS+=(--dist-tag "$INPUT_DIST_TAG")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          python3 xtask/publish_npm.py "${EXTRA_ARGS[@]}"

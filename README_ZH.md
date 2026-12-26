@@ -7,6 +7,7 @@
 阅读 · 搜索 · 转换 · 渲染 · 编辑 — Rust 原生 + PDFium + qpdf · 无需 JVM、Python 或外部 PDF 依赖
 
 [![Release](https://img.shields.io/github/v/release/zhangp365/mdspdf?include_prereleases&style=flat-square&logo=github&color=2563eb)](https://github.com/zhangp365/mdspdf/releases)
+[![npm](https://img.shields.io/npm/v/@mdspdf/cli?style=flat-square&logo=npm&color=cb3837)](https://www.npmjs.com/package/@mdspdf/cli)
 [![GitHub Stars](https://img.shields.io/github/stars/zhangp365/mdspdf?style=flat-square&logo=github&color=eab308)](https://github.com/zhangp365/mdspdf/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/zhangp365/mdspdf/ci.yml?style=flat-square&logo=githubactions&label=CI)](https://github.com/zhangp365/mdspdf/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)](https://github.com/zhangp365/mdspdf/releases)
@@ -54,6 +55,21 @@
 
 ## 安装
 
+### 通过 npm 安装（Node / Bun / TypeScript）
+
+```bash
+# 全局安装
+npm install -g @mdspdf/cli
+mdspdf --version
+
+# 或免安装直接运行
+npx @mdspdf/cli info report.pdf --json
+```
+
+`@mdspdf/cli` 会通过平台 `optionalDependencies`（`@mdspdf/cli-win32-x64`、`@mdspdf/cli-linux-x64-gnu`、`@mdspdf/cli-linux-arm64-gnu`、`@mdspdf/cli-darwin-arm64`）自动拉取对应架构的预编译单文件二进制，无 `postinstall` 脚本。在 Node / Bun / TypeScript 中也可通过 `import { getBinaryPath } from '@mdspdf/cli'` 获取可执行文件路径。
+
+### 下载独立二进制
+
 前往 [GitHub Releases](https://github.com/zhangp365/mdspdf/releases) 下载对应平台的单文件压缩包，解压后将 `mdspdf` 加入系统 `PATH`：
 
 | 平台 | 运行要求 | 发行包命名 |
@@ -62,8 +78,6 @@
 | **Linux x86_64** | glibc 2.35+（Ubuntu 22.04+ 及兼容发行版） | `mdspdf-<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | **Linux arm64** | glibc 2.35+（Ubuntu 22.04+ ARM64 / Graviton） | `mdspdf-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | **macOS arm64** | Apple Silicon，macOS 12.0+ | `mdspdf-<version>-aarch64-apple-darwin.tar.gz` |
-
-> **npm 预构建包（Node / Bun / TypeScript 工具链）**：发布工作流通过 `xtask/npm_pack.py` 组装 `@mdspdf/cli` 及其平台 `optionalDependencies`（`@mdspdf/cli-win32-x64`、`@mdspdf/cli-linux-x64-gnu`、`@mdspdf/cli-linux-arm64-gnu`、`@mdspdf/cli-darwin-arm64`）。
 
 **AI Agent 一键安装 Prompt**（直接复制发给你的 Agent 自动完成安装）：
 

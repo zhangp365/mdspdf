@@ -7,6 +7,7 @@
 Read · Search · Convert · Render · Edit — native Rust + PDFium + qpdf · No JVM, Python, or external PDF libs
 
 [![Release](https://img.shields.io/github/v/release/zhangp365/mdspdf?include_prereleases&style=flat-square&logo=github&color=2563eb)](https://github.com/zhangp365/mdspdf/releases)
+[![npm](https://img.shields.io/npm/v/@mdspdf/cli?style=flat-square&logo=npm&color=cb3837)](https://www.npmjs.com/package/@mdspdf/cli)
 [![GitHub Stars](https://img.shields.io/github/stars/zhangp365/mdspdf?style=flat-square&logo=github&color=eab308)](https://github.com/zhangp365/mdspdf/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/zhangp365/mdspdf/ci.yml?style=flat-square&logo=githubactions&label=CI)](https://github.com/zhangp365/mdspdf/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)](https://github.com/zhangp365/mdspdf/releases)
@@ -54,6 +55,21 @@ Evaluated offline across 675 public PDFs from 5 published benchmarks ([full repo
 
 ## Installation
 
+### Install via npm (Node / Bun / TypeScript)
+
+```bash
+# Global install
+npm install -g @mdspdf/cli
+mdspdf --version
+
+# Or run directly without installing
+npx @mdspdf/cli info report.pdf --json
+```
+
+`@mdspdf/cli` automatically pulls the matching prebuilt static binary via platform `optionalDependencies` (`@mdspdf/cli-win32-x64`, `@mdspdf/cli-linux-x64-gnu`, `@mdspdf/cli-linux-arm64-gnu`, `@mdspdf/cli-darwin-arm64`) with no `postinstall` script. You can also resolve the binary path programmatically in Node/Bun/TypeScript via `import { getBinaryPath } from '@mdspdf/cli'`.
+
+### Download standalone binary
+
 Download the prebuilt single-file archive for your platform from [GitHub Releases](https://github.com/zhangp365/mdspdf/releases) and place `mdspdf` on your `PATH`:
 
 | Platform | Requirements | Archive Pattern |
@@ -62,8 +78,6 @@ Download the prebuilt single-file archive for your platform from [GitHub Release
 | **Linux x86_64** | glibc 2.35+ (Ubuntu 22.04+ and compatible) | `mdspdf-<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | **Linux arm64** | glibc 2.35+ (Ubuntu 22.04+ ARM64 / Graviton) | `mdspdf-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | **macOS arm64** | Apple Silicon, macOS 12.0+ | `mdspdf-<version>-aarch64-apple-darwin.tar.gz` |
-
-> **npm prebuilt packages (Node / Bun / TypeScript harnesses)**: Release workflows assemble `@mdspdf/cli` with platform `optionalDependencies` (`@mdspdf/cli-win32-x64`, `@mdspdf/cli-linux-x64-gnu`, `@mdspdf/cli-linux-arm64-gnu`, `@mdspdf/cli-darwin-arm64`) via `xtask/npm_pack.py`.
 
 **Quick install prompt for AI Agents** (copy and paste to let your Agent install automatically):
 

@@ -172,8 +172,13 @@ def _copy_notices(repo_root: Path, pkg_dir: Path) -> None:
     shutil.copy2(repo_root / "assets/licenses/THIRD_PARTY_NOTICES.md", pkg_dir / "THIRD_PARTY_NOTICES.md")
 
 
-def pack_npm_packages(dist_dir: Path, out_dir: Path, repo_root: Path = ROOT) -> dict[str, Path]:
-    version = read_workspace_version(repo_root)
+def pack_npm_packages(
+    dist_dir: Path,
+    out_dir: Path,
+    repo_root: Path = ROOT,
+    version: str | None = None,
+) -> dict[str, Path]:
+    version = version or read_workspace_version(repo_root)
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
