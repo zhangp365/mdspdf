@@ -128,9 +128,29 @@ def _extract_binary(archive: Path, executable: str, dest: Path) -> None:
         os.chmod(dest, 0o755)
 
 
+MAIN_KEYWORDS: tuple[str, ...] = (
+    "pdf",
+    "pdf-to-markdown",
+    "markdown",
+    "cli",
+    "ai-agent",
+    "llm",
+    "rag",
+    "pdf-parser",
+    "pdf-search",
+    "pdf-render",
+    "pdf-merge",
+    "pdf-split",
+    "pdfium",
+    "qpdf",
+    "rust",
+)
+
+
 def _common_metadata(version: str) -> dict:
     return {
         "version": version,
+        "author": "zhangp365",
         "license": "GPL-3.0-or-later",
         "homepage": REPO_URL,
         "repository": {"type": "git", "url": f"git+{REPO_URL}.git"},
@@ -147,11 +167,34 @@ def _write_json(path: Path, payload: dict) -> None:
 def _build_main_readme(version: str) -> str:
     return (
         "# @mdspdf/cli\n\n"
-        "Prebuilt static single-file `mdspdf` binaries for AI Agent harnesses and CLI workflows.\n\n"
+        "A fast, single-binary PDF CLI for everyday workflows and AI Agents — built with native Rust, PDFium, and qpdf "
+        "(no Python, JVM, or model downloads).\n\n"
+        "## Features\n\n"
+        "- **High-fidelity PDF extraction**: Convert PDFs to Markdown (GFM), plain text, DOCX, and HTML with multi-column "
+        "reading order, headings, complex tables, forms, annotations, and inline images/charts.\n"
+        "- **Full-text search & document exploration**: Inspect outlines (`--outline`), token estimates (`--deep`), and "
+        "search across PDFs or directories (`search` / `grep` / `find`) with regex and context lines.\n"
+        "- **Page rendering & image export**: Render full pages or cropped regions (`--crop`) to PNG, JPEG, or WebP, or "
+        "extract embedded images losslessly.\n"
+        "- **PDF editing & security**: Merge, split, select/reorder pages, rotate, validate, optimize, and AES-256 "
+        "encrypt/decrypt.\n"
+        "- **Built for AI Agents**: Deterministic `--json` output, `--max-tokens` / `--max-chars` context budgets, "
+        "`--visual-hints`, and accurate `needs_ocr` detection for scanned pages.\n\n"
         "## Install\n\n"
         "```bash\n"
-        "npm install @mdspdf/cli\n"
+        "# Global install\n"
+        "npm install -g @mdspdf/cli\n"
+        "mdspdf --version\n\n"
+        "# Or run without installing\n"
         "npx @mdspdf/cli info report.pdf --json\n"
+        "```\n\n"
+        "## Quick Start\n\n"
+        "```bash\n"
+        "mdspdf info report.pdf --outline\n"
+        "mdspdf search \"revenue\" report.pdf -C 2 -i\n"
+        "mdspdf report.pdf -o report.md --max-tokens 8000\n"
+        "mdspdf render report.pdf --pages 1-3 --dpi 150 -o pages/\n"
+        "mdspdf merge a.pdf b.pdf -o merged.pdf\n"
         "```\n\n"
         "## Programmatic Usage (Node / Bun / TypeScript)\n\n"
         "```ts\n"
@@ -159,11 +202,31 @@ def _build_main_readme(version: str) -> str:
         "import { getBinaryPath } from '@mdspdf/cli';\n\n"
         "const output = execFileSync(getBinaryPath(), ['info', 'report.pdf', '--json'], { encoding: 'utf8' });\n"
         "```\n\n"
-        "## License & Corresponding Source\n\n"
-        "`mdspdf` is licensed under **GPL-3.0-or-later**. Invoking the standalone `mdspdf` CLI in a separate subprocess "
+        "## Supported Platforms\n\n"
+        "Platform binaries are installed automatically via `optionalDependencies` with no `postinstall` script:\n\n"
+        "- Windows x64 (`@mdspdf/cli-win32-x64`)\n"
+        "- Linux x86_64 glibc 2.35+ (`@mdspdf/cli-linux-x64-gnu`)\n"
+        "- Linux arm64 glibc 2.35+ (`@mdspdf/cli-linux-arm64-gnu`)\n"
+        "- macOS arm64 Apple Silicon (`@mdspdf/cli-darwin-arm64`)\n\n"
+        "## Documentation & License\n\n"
+        f"- Full documentation & command reference: {REPO_URL}\n"
+        "- Licensed under **GPL-3.0-or-later**. Invoking the standalone `mdspdf` CLI in a separate subprocess "
         "does not require the calling harness to adopt GPLv3. Complete corresponding source archives "
         f"(`mdspdf-{version}-source.tar.gz` and PDFium source) are published alongside GitHub Release `v{version}` at "
         f"{REPO_URL}/releases/tag/v{version}.\n"
+    )
+
+
+def _build_platform_readme(spec: NpmPlatformSpec, version: str) -> str:
+    return (
+        f"# {spec.package_name}\n\n"
+        f"Prebuilt static `mdspdf` binary for `{spec.platform.triple}`.\n\n"
+        "This package is an internal platform `optionalDependency` of `@mdspdf/cli`. "
+        "Install the main package instead:\n\n"
+        "```bash\n"
+        "npm install -g @mdspdf/cli\n"
+        "```\n\n"
+        f"Documentation and corresponding GPLv3 source archives for `v{version}`: {REPO_URL}/releases/tag/v{version}\n"
     )
 
 
@@ -192,14 +255,16 @@ def pack_npm_packages(
         pkg_dir = out_dir / spec.package_name.removeprefix("@mdspdf/")
         pkg_dir.mkdir(parents=True, exist_ok=True)
         _extract_binary(archive, plat.executable, pkg_dir / "bin" / plat.executable)
+        (pkg_dir / "README.md").write_text(_build_platform_readme(spec, version), encoding="utf-8", newline="\n")
         _copy_notices(repo_root, pkg_dir)
         pkg_json = {
             "name": spec.package_name,
             "description": f"Prebuilt mdspdf static binary for {plat.triple}",
             **_common_metadata(version),
+            "keywords": ["mdspdf", "pdf", "cli", "binary", spec.npm_os, spec.npm_cpu],
             "os": [spec.npm_os],
             "cpu": [spec.npm_cpu],
-            "files": ["bin/", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+            "files": ["bin/", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
         }
         if spec.npm_libc is not None:
             pkg_json["libc"] = [spec.npm_libc]
@@ -220,6 +285,7 @@ def pack_npm_packages(
         "name": MAIN_PACKAGE_NAME,
         "description": "Fast, safe-by-default PDF navigation and reading CLI for AI Agents",
         **_common_metadata(version),
+        "keywords": list(MAIN_KEYWORDS),
         "engines": {"node": ">=18"},
         "bin": {"mdspdf": "./bin/mdspdf.js"},
         "main": "./lib/index.js",
@@ -239,6 +305,8 @@ def verify_npm_packages(out_dir: Path, expected_version: str) -> None:
         raise RuntimeError(f"主包元数据异常：{main_pkg['name']}@{main_pkg['version']}")
     if "scripts" in main_pkg:
         raise RuntimeError("主包不应包含 postinstall 等安装期脚本")
+    if not main_pkg.get("keywords"):
+        raise RuntimeError("主包缺少 keywords")
     for rel in ("bin/mdspdf.js", "lib/index.js", "lib/index.d.ts", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
         if not (main_dir / rel).is_file():
             raise RuntimeError(f"主包缺少文件：{rel}")
@@ -259,7 +327,9 @@ def verify_npm_packages(out_dir: Path, expected_version: str) -> None:
             mode = stat.S_IMODE(bin_file.stat().st_mode)
             if not (mode & stat.S_IXUSR):
                 raise RuntimeError(f"平台包二进制缺少可执行位：{bin_file}")
-        for notice in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        if not pkg.get("keywords"):
+            raise RuntimeError(f"平台包缺少 keywords：{spec.package_name}")
+        for notice in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
             if not (pkg_dir / notice).is_file():
                 raise RuntimeError(f"平台包缺少许可文件：{spec.package_name}/{notice}")
 

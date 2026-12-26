@@ -29,9 +29,11 @@ class NpmPackTests(unittest.TestCase):
 
             main_pkg = json.loads((npm_out / "cli/package.json").read_text(encoding="utf-8"))
             self.assertEqual(main_pkg["license"], "GPL-3.0-or-later")
+            self.assertIn("pdf-to-markdown", main_pkg["keywords"])
             self.assertIn("@mdspdf/cli-linux-arm64-gnu", main_pkg["optionalDependencies"])
             readme = (npm_out / "cli/README.md").read_text(encoding="utf-8")
             self.assertIn(f"mdspdf-{version}-source.tar.gz", readme)
+            self.assertIn("npm install -g @mdspdf/cli", readme)
 
             linux_arm_pkg = json.loads(
                 (npm_out / "cli-linux-arm64-gnu/package.json").read_text(encoding="utf-8")
@@ -39,6 +41,9 @@ class NpmPackTests(unittest.TestCase):
             self.assertEqual(linux_arm_pkg["os"], ["linux"])
             self.assertEqual(linux_arm_pkg["cpu"], ["arm64"])
             self.assertEqual(linux_arm_pkg["libc"], ["glibc"])
+            self.assertIn("arm64", linux_arm_pkg["keywords"])
+            plat_readme = (npm_out / "cli-linux-arm64-gnu/README.md").read_text(encoding="utf-8")
+            self.assertIn("@mdspdf/cli", plat_readme)
 
 
 if __name__ == "__main__":
