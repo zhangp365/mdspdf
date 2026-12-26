@@ -132,6 +132,7 @@ fn is_meaningful_heading(text: &str) -> bool {
     }
     let mut non_ws = 0usize;
     let mut alpha = 0usize;
+    let mut upper_alpha = 0usize;
     let mut alnum = 0usize;
     let mut cjk = 0usize;
     let mut max_alpha_run = 0usize;
@@ -144,6 +145,9 @@ fn is_meaningful_heading(text: &str) -> bool {
             prev_punct = None;
             continue;
         }
+        if matches!(ch, '<' | '>' | '\\' | '|') {
+            return false;
+        }
         non_ws += 1;
         if is_cjk(ch) {
             cjk += 1;
@@ -154,6 +158,9 @@ fn is_meaningful_heading(text: &str) -> bool {
             prev_punct = None;
         } else if ch.is_alphabetic() {
             alpha += 1;
+            if ch.is_uppercase() {
+                upper_alpha += 1;
+            }
             alnum += 1;
             cur_alpha_run += 1;
             max_alpha_run = max_alpha_run.max(cur_alpha_run);
@@ -177,6 +184,9 @@ fn is_meaningful_heading(text: &str) -> bool {
     }
     if cjk > 0 {
         return cjk >= 2 || (cjk == 1 && alnum >= 2);
+    }
+    if alpha <= 2 && alnum == alpha && upper_alpha != alpha {
+        return false;
     }
     // Non-CJK: require at least 2 letters, a contiguous >=2-letter word, and mostly alphanumeric.
     alpha >= 2 && max_alpha_run >= 2 && alnum * 2 >= non_ws
@@ -310,6 +320,10 @@ mod tests {
         assert!(!is_meaningful_heading("U\nE\n0"));
         assert!(!is_meaningful_heading(", 1...... , , I. ,,,,,_ , l., ...."));
         assert!(!is_meaningful_heading("Y"));
+        assert!(!is_meaningful_heading("Io"));
+        assert!(!is_meaningful_heading("Cj"));
+        assert!(!is_meaningful_heading("ooOC><S"));
+        assert!(is_meaningful_heading("II"));
         assert!(is_meaningful_heading("NOTE"));
         assert!(is_meaningful_heading("SUMMARY"));
         assert!(is_meaningful_heading("Chart 4"));

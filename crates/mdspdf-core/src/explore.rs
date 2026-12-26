@@ -490,26 +490,71 @@ pub fn collect_page_search_hits(
         .map(clean_search_line)
         .filter(|line| !line.is_empty())
         .collect();
+    let single_matched: Vec<bool> = lines.iter().map(|line| matcher.is_match(line)).collect();
+    let mut consumed = vec![false; lines.len()];
     let mut added = 0usize;
-    for (idx, line) in lines.iter().enumerate() {
-        if !matcher.is_match(line) {
+    for idx in 0..lines.len() {
+        if consumed[idx] {
             continue;
         }
-        if added >= remaining {
-            return true;
+        if single_matched[idx] {
+            if added >= remaining {
+                return true;
+            }
+            let start = idx.saturating_sub(context);
+            let end = (idx + 1 + context).min(lines.len());
+            out.push(SearchHit {
+                file: input.file.to_owned(),
+                page: input.page,
+                section: input.section.map(str::to_owned),
+                line: idx + 1,
+                text: lines[idx].clone(),
+                context_before: lines[start..idx].to_vec(),
+                context_after: lines[idx + 1..end].to_vec(),
+            });
+            consumed[idx] = true;
+            added += 1;
+            continue;
         }
-        let start = idx.saturating_sub(context);
-        let end = (idx + 1 + context).min(lines.len());
-        out.push(SearchHit {
-            file: input.file.to_owned(),
-            page: input.page,
-            section: input.section.map(str::to_owned),
-            line: idx + 1,
-            text: line.clone(),
-            context_before: lines[start..idx].to_vec(),
-            context_after: lines[idx + 1..end].to_vec(),
-        });
-        added += 1;
+        // Fallback for multi-word phrases wrapped across 2–3 adjacent lines (e.g. narrow PDF table headers).
+        for span in 2..=3 {
+            let end_idx = idx + span;
+            if end_idx > lines.len() {
+                break;
+            }
+            if (idx..end_idx).any(|k| single_matched[k] || consumed[k]) {
+                break;
+            }
+            let joined = lines[idx..end_idx].join(" ");
+            if !matcher.is_match(&joined) {
+                continue;
+            }
+            // Ensure the match is minimal (requires both first and last line in the span).
+            let without_last = lines[idx..end_idx - 1].join(" ");
+            let without_first = lines[idx + 1..end_idx].join(" ");
+            if matcher.is_match(&without_last) || matcher.is_match(&without_first) {
+                continue;
+            }
+            if added >= remaining {
+                return true;
+            }
+            let start = idx.saturating_sub(context);
+            let after_end = (end_idx + context).min(lines.len());
+            out.push(SearchHit {
+                file: input.file.to_owned(),
+                page: input.page,
+                section: input.section.map(str::to_owned),
+                line: idx + 1,
+                text: joined,
+                context_before: lines[start..idx].to_vec(),
+                context_after: lines[end_idx..after_end].to_vec(),
+            });
+            for slot in &mut consumed[idx..end_idx] {
+                *slot = true;
+            }
+            added += 1;
+            break;
+        }
     }
     false
 }
@@ -551,6 +596,36 @@ mod tests {
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].text, "approximately near-field region");
+    }
+
+    #[test]
+    fn search_matches_phrases_wrapped_across_adjacent_lines() {
+        let query = SearchQuery {
+            pattern: "San Francisco".into(),
+            fixed_strings: false,
+            ignore_case: true,
+            context_lines: ContextLines::new(1).unwrap(),
+            max_matches: MaxMatches::new(5).unwrap(),
+        };
+        let matcher = SearchMatcher::compile(&query).unwrap();
+        let mut hits = Vec::new();
+        collect_page_search_hits(
+            &matcher,
+            PageSearchInput {
+                file: "qbp.pdf",
+                page: 11,
+                section: Some("INSURED INSTITUTION PERFORMANCE"),
+                text: "Dallas\nSan\nFrancisco\n337",
+            },
+            1,
+            5,
+            &mut hits,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].line, 2);
+        assert_eq!(hits[0].text, "San Francisco");
+        assert_eq!(hits[0].context_before, vec!["Dallas"]);
+        assert_eq!(hits[0].context_after, vec!["337"]);
     }
 
     #[test]
