@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -18,6 +19,7 @@ from release_version import read_workspace_version
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
+DEFAULT_REPO_URL = "https://github.com/zhangp365/mdspdf"
 
 
 def sha256_file(path: Path) -> str:
@@ -193,6 +195,38 @@ def verify_release_bundle(out_dir: Path, version: str, pdfium_version: str) -> d
     return recorded
 
 
+def resolve_repo_url() -> str:
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not repo:
+        return DEFAULT_REPO_URL
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    return f"{server}/{repo}"
+
+
+def extract_changelog_section(version: str, repo_root: Path | None = None) -> str | None:
+    changelog_path = (repo_root or ROOT) / "CHANGELOG.md"
+    if not changelog_path.is_file():
+        return None
+    heading_re = re.compile(
+        rf"^##\s+\[?v?{re.escape(version)}(?![0-9A-Za-z._+-])(?:\](?:\([^)]*\))?)?(?:\s|$)"
+    )
+    collected: list[str] = []
+    capturing = False
+    in_fence = False
+    for line in changelog_path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        if not in_fence and not capturing and heading_re.match(line):
+            capturing = True
+            continue
+        if capturing:
+            if not in_fence and re.match(r"^#{1,2}\s+", line):
+                break
+            collected.append(line)
+    body = "\n".join(collected).strip()
+    return body or None
+
+
 def write_release_notes(
     out_dir: Path,
     version: str,
@@ -200,7 +234,8 @@ def write_release_notes(
     notes_path: Path,
     repo_root: Path | None = None,
 ):
-    commit = read_git_commit(repo_root)
+    root = repo_root or ROOT
+    commit = read_git_commit(root)
     rows = []
     for triple in PLATFORMS:
         info = json.loads((out_dir / f"build-info-{triple}.json").read_text(encoding="utf-8"))
@@ -210,6 +245,22 @@ def write_release_notes(
     lines = [
         f"Built from commit `{commit}` as self-contained static single-file binaries with embedded qpdf, PDFium, and opendataloader-rs.",
         "",
+    ]
+    changelog = extract_changelog_section(version, root)
+    if changelog:
+        repo_url = resolve_repo_url()
+        changelog_links = f"[CHANGELOG.md]({repo_url}/blob/v{version}/CHANGELOG.md)"
+        if (root / "CHANGELOG_ZH.md").is_file():
+            changelog_links += f" | [Chinese (CHANGELOG_ZH.md)]({repo_url}/blob/v{version}/CHANGELOG_ZH.md)"
+        lines.extend([
+            "## What's Changed",
+            "",
+            changelog,
+            "",
+            f"Full changelog: {changelog_links}",
+            "",
+        ])
+    lines.extend([
         "## Supported Platforms & Signing Notes",
         "",
         "- **Windows x64** (`x86_64-pc-windows-msvc`): Windows 10/11 x64, statically linked `/MT` CRT. Binaries are currently unsigned; verify `SHA256SUMS` after download.",
@@ -230,7 +281,7 @@ def write_release_notes(
         f"- PDFium corresponding source archive: `pdfium-{pdfium_version}-source.tar.xz`",
         "- Checksums: `SHA256SUMS` (`sha256sum -c SHA256SUMS` on Linux, `shasum -a 256 -c SHA256SUMS` on macOS, or `Get-FileHash` in PowerShell)",
         "",
-    ]
+    ])
     notes_path.parent.mkdir(parents=True, exist_ok=True)
     notes_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 

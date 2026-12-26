@@ -22,6 +22,7 @@ from publish_release import (
 )
 from release import (
     build_archive,
+    extract_changelog_section,
     verify_archive,
     verify_checksums_and_build_info,
     verify_release_bundle,
@@ -50,6 +51,20 @@ def _write_fake_platform(root: Path, target: str, samples: dict[str, str]):
         json.dumps({"schema_version": 1, "target": target, "sample_count": len(records), "samples": records}),
         encoding="utf-8",
     )
+
+
+def _write_fake_release_dist(root: Path, version: str, pdfium_version: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    dist = root / "dist"
+    for plat in (WINDOWS_X64, LINUX_X64, LINUX_ARM64, MACOS_ARM64):
+        fake_bin = root / f"bin-{plat.os}-{plat.cpu}"
+        fake_bin.write_bytes(b"fake-binary-" + plat.triple.encode("ascii"))
+        archive = build_archive(fake_bin, plat, version, dist)
+        write_build_info(fake_bin, archive, plat, version, dist)
+    (dist / f"mdspdf-{version}-source.tar.gz").write_bytes(b"src-tar")
+    (dist / f"pdfium-{pdfium_version}-source.tar.xz").write_bytes(b"pdfium-tar")
+    write_sha256sums(dist)
+    return dist
 
 
 class M3ConsistencyTests(unittest.TestCase):
@@ -170,33 +185,81 @@ class M3ConsistencyTests(unittest.TestCase):
     def test_verify_release_bundle_and_notes(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            dist = root / "dist"
-            for plat in (WINDOWS_X64, LINUX_X64, LINUX_ARM64, MACOS_ARM64):
-                fake_bin = root / f"bin-{plat.os}-{plat.cpu}"
-                fake_bin.write_bytes(b"fake-binary-" + plat.triple.encode("ascii"))
-                archive = build_archive(fake_bin, plat, "0.9.0", dist)
-                write_build_info(fake_bin, archive, plat, "0.9.0", dist)
-            (dist / "mdspdf-0.9.0-source.tar.gz").write_bytes(b"src-tar")
-            (dist / "pdfium-149.0.7809.0-source.tar.xz").write_bytes(b"pdfium-tar")
-            write_sha256sums(dist)
+            dist = _write_fake_release_dist(root, "0.9.0", "149.0.7809.0")
             recorded = verify_release_bundle(dist, "0.9.0", "149.0.7809.0")
             self.assertEqual(len(recorded), 6)
             notes = root / "release-notes.md"
             write_release_notes(dist, "0.9.0", "149.0.7809.0", notes)
             text = notes.read_text(encoding="utf-8")
             for needle in (
+                "## What's Changed",
+                "Initial three-platform preview release.",
+                "/blob/v0.9.0/CHANGELOG.md)",
+                "/blob/v0.9.0/CHANGELOG_ZH.md)",
                 "## Supported Platforms & Signing Notes",
                 "aarch64-unknown-linux-gnu",
                 "xattr -d com.apple.quarantine",
                 "pdfium-149.0.7809.0-source.tar.xz",
             ):
                 self.assertIn(needle, text)
+            self.assertNotIn("Broader table recognition.", text)
+            self.assertLess(text.index("## What's Changed"), text.index("## Supported Platforms & Signing Notes"))
             self.assertTrue(text.startswith("Built from commit `"))
             self.assertFalse(any(line.startswith("# ") for line in text.splitlines()))
             self.assertFalse(any("\u4e00" <= ch <= "\u9fff" for ch in text))
             (dist / "pdfium-149.0.7809.0-source.tar.xz").unlink()
             with self.assertRaises(RuntimeError):
                 verify_release_bundle(dist, "0.9.0", "149.0.7809.0")
+
+    def test_extract_changelog_section_and_missing_version_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "BUILD_COMMIT.txt").write_text("deadbeef1234\n", encoding="utf-8")
+            (repo / "CHANGELOG.md").write_text(
+                "# Changelog\n\n"
+                "## [1.2.3-rc.1](https://example.invalid/v1.2.3-rc.1)\n\n"
+                "- Prerelease change.\n\n"
+                "## [1.2.30]\n\n"
+                "- Larger minor version.\n\n"
+                "## [1.2.3](https://example.invalid/v1.2.3) · 2026-12-26\n\n"
+                "### Added\n\n"
+                "- New feature.\n\n"
+                "```markdown\n"
+                "## Not a section break\n"
+                "```\n\n"
+                "## [1.2.2]\n\n"
+                "## [1.2.1]\n\n"
+                "- Older release.\n",
+                encoding="utf-8",
+            )
+            section = extract_changelog_section("1.2.3", repo)
+            self.assertIsNotNone(section)
+            self.assertIn("### Added", section)
+            self.assertIn("## Not a section break", section)
+            self.assertNotIn("Prerelease change.", section)
+            self.assertNotIn("Larger minor version.", section)
+            self.assertNotIn("Older release.", section)
+            self.assertEqual(extract_changelog_section("1.2.3-rc.1", repo), "- Prerelease change.")
+            self.assertIsNone(extract_changelog_section("1.2.2", repo))
+            self.assertIsNone(extract_changelog_section("9.9.9", repo))
+
+            dist = _write_fake_release_dist(root, "1.2.3", "149.0.7809.0")
+            notes = root / "notes-1.2.3.md"
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": "octo/mdspdf", "GITHUB_SERVER_URL": "https://github.com"}):
+                write_release_notes(dist, "1.2.3", "149.0.7809.0", notes, repo_root=repo)
+            text = notes.read_text(encoding="utf-8")
+            self.assertIn("https://github.com/octo/mdspdf/blob/v1.2.3/CHANGELOG.md", text)
+            self.assertNotIn("CHANGELOG_ZH.md", text)
+
+            dist_missing = _write_fake_release_dist(root / "missing", "0.9.7-rc.1", "149.0.7809.0")
+            notes_missing = root / "notes-missing.md"
+            write_release_notes(dist_missing, "0.9.7-rc.1", "149.0.7809.0", notes_missing, repo_root=repo)
+            missing_text = notes_missing.read_text(encoding="utf-8")
+            self.assertNotIn("## What's Changed", missing_text)
+            self.assertTrue(missing_text.startswith("Built from commit `deadbeef1234`"))
+            self.assertIn("## Supported Platforms & Signing Notes", missing_text)
 
     def test_collect_args_gn_prefers_explicit_dir(self):
         with tempfile.TemporaryDirectory() as td:
