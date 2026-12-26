@@ -550,11 +550,13 @@ fn report_readable_pages(
             } else {
                 "selected pages contain no deliverable text and require OCR; no output was committed"
             };
+            let suggestions = needs_ocr_suggestions(task, &needs_ocr, has_readable_content);
             return Err(Failure::from_code(ErrorCode::NeedsOcr, message)
                 .with_details(json!({
                     "skipped_pages": skipped,
                     "processed_pages": [],
                     "pages_needing_ocr": needs_ocr,
+                    "suggestions": suggestions,
                 }))
                 .into());
         }
@@ -588,4 +590,66 @@ fn report_readable_pages(
     );
     emit_page_quality_warnings(extracted, warnings, visual_notice);
     Ok(())
+}
+
+fn needs_ocr_suggestions(
+    task: &Job,
+    needs_ocr: &[u32],
+    has_readable_content: bool,
+) -> Vec<Vec<String>> {
+    let mut suggestions = Vec::new();
+    let input = task
+        .originals
+        .first()
+        .or_else(|| task.inputs.first())
+        .map(|p| display_clean_path(p))
+        .unwrap_or_else(|| "input.pdf".to_owned());
+    if has_readable_content {
+        let mut retry = vec![
+            "mdspdf".to_owned(),
+            task.spec.operation().as_str().to_owned(),
+            input.clone(),
+        ];
+        if let Some(pages) = task.spec.pages() {
+            retry.push("--pages".to_owned());
+            retry.push(pages.to_owned());
+        }
+        let default_out = if task.spec.operation() == Operation::ExtractText {
+            "out.txt".to_owned()
+        } else {
+            "out.md".to_owned()
+        };
+        let out = task
+            .output
+            .as_deref()
+            .filter(|p| {
+                !p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".mdspdf-"))
+            })
+            .map(display_clean_path)
+            .unwrap_or(default_out);
+        retry.push("-o".to_owned());
+        retry.push(out);
+        retry.push("--allow-partial".to_owned());
+        suggestions.push(retry);
+    }
+    if !needs_ocr.is_empty() {
+        let page_range = mdspdf_core::compact_page_ranges(needs_ocr);
+        let out = if needs_ocr.len() == 1 {
+            format!("page-{}.png", needs_ocr[0])
+        } else {
+            "pages/".to_owned()
+        };
+        suggestions.push(vec![
+            "mdspdf".to_owned(),
+            "render".to_owned(),
+            input,
+            "--pages".to_owned(),
+            page_range,
+            "-o".to_owned(),
+            out,
+        ]);
+    }
+    suggestions
 }

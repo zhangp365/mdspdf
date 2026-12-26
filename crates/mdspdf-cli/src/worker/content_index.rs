@@ -23,9 +23,15 @@ impl MarkdownIndex {
         };
         let absolute =
             |relative: usize| lines.start_line + relative.saturating_sub(1 + leading_newlines);
-        for heading in &mut index.headings {
+        index.headings.retain_mut(|heading| {
+            let normalized = heading.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !is_meaningful_heading(&normalized) {
+                return false;
+            }
+            heading.text = normalized;
             heading.line = absolute(heading.line);
-        }
+            true
+        });
         let mut next = lines.start_line;
         let mut own = Vec::new();
         for table in &mut index.tables {
@@ -105,6 +111,75 @@ impl MarkdownIndex {
             entries: self.entries,
         }
     }
+}
+
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+    )
+}
+
+fn is_meaningful_heading(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut non_ws = 0usize;
+    let mut alpha = 0usize;
+    let mut alnum = 0usize;
+    let mut cjk = 0usize;
+    let mut max_alpha_run = 0usize;
+    let mut cur_alpha_run = 0usize;
+    let mut repeat_punct_run = 0usize;
+    let mut prev_punct: Option<char> = None;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            cur_alpha_run = 0;
+            prev_punct = None;
+            continue;
+        }
+        non_ws += 1;
+        if is_cjk(ch) {
+            cjk += 1;
+            alpha += 1;
+            alnum += 1;
+            cur_alpha_run += 1;
+            max_alpha_run = max_alpha_run.max(cur_alpha_run);
+            prev_punct = None;
+        } else if ch.is_alphabetic() {
+            alpha += 1;
+            alnum += 1;
+            cur_alpha_run += 1;
+            max_alpha_run = max_alpha_run.max(cur_alpha_run);
+            prev_punct = None;
+        } else if ch.is_numeric() {
+            alnum += 1;
+            cur_alpha_run = 0;
+            prev_punct = None;
+        } else {
+            cur_alpha_run = 0;
+            if prev_punct == Some(ch) {
+                repeat_punct_run += 1;
+            } else {
+                prev_punct = Some(ch);
+                repeat_punct_run = 1;
+            }
+            if repeat_punct_run >= 4 && matches!(ch, '.' | ',' | '_' | '-' | '\'') {
+                return false;
+            }
+        }
+    }
+    if cjk > 0 {
+        return cjk >= 2 || (cjk == 1 && alnum >= 2);
+    }
+    // Non-CJK: require at least 2 letters, a contiguous >=2-letter word, and mostly alphanumeric.
+    alpha >= 2 && max_alpha_run >= 2 && alnum * 2 >= non_ws
 }
 
 const MAX_TABLE_CAPTION_CHARS: usize = 120;
@@ -223,5 +298,23 @@ mod tests {
             clean_table_caption("表 1-1 季度核心财务指标汇总").as_deref(),
             Some("表 1-1 季度核心财务指标汇总")
         );
+    }
+
+    #[test]
+    fn filters_ocr_noise_headings_while_preserving_real_headings() {
+        assert!(!is_meaningful_heading("9"));
+        assert!(!is_meaningful_heading("o"));
+        assert!(!is_meaningful_heading("° _"));
+        assert!(!is_meaningful_heading("-7--o_"));
+        assert!(!is_meaningful_heading("_ ,oo/ \\"));
+        assert!(!is_meaningful_heading("U\nE\n0"));
+        assert!(!is_meaningful_heading(", 1...... , , I. ,,,,,_ , l., ...."));
+        assert!(!is_meaningful_heading("Y"));
+        assert!(is_meaningful_heading("NOTE"));
+        assert!(is_meaningful_heading("SUMMARY"));
+        assert!(is_meaningful_heading("Chart 4"));
+        assert!(is_meaningful_heading("Table I-B. Selected Indicators"));
+        assert!(is_meaningful_heading("附录"));
+        assert!(is_meaningful_heading("表1"));
     }
 }

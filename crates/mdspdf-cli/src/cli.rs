@@ -4,7 +4,7 @@ use clap::{
 };
 use mdspdf_core::{
     ContextLines, CropBox, ErrorCode, Failure, Format, ImageFormat, MaxChars, MaxMatches,
-    Operation, RenderDpi, Rotation, SearchMatcher, SearchQuery, console, versions,
+    Operation, RenderDpi, Rotation, SearchMatcher, SearchQuery, console,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -224,11 +224,7 @@ pub fn print_help_command(command: Option<ExplicitCommand>) {
     if !usage.is_empty() {
         let _ = console::write_stdout_text(&format!("{usage}\n\n"));
     }
-    let _ = console::write_stdout_text(&format!(
-        "{HELP}{}. After installation, run `pandoc --version` and retry the command.\n{}\n",
-        versions::PANDOC_PLATFORM_INSTALL,
-        versions::PANDOC_INSTALL_URL
-    ));
+    let _ = console::write_stdout_text(HELP);
 }
 
 #[derive(Parser, Debug)]

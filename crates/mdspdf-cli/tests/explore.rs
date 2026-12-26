@@ -385,8 +385,9 @@ fn render_crop_produces_expected_cropped_dimensions() {
         0,
     );
     assert_eq!(rot_rep["rotation"], 90);
-    assert_eq!(rot_rep["pages"][0]["width"].as_u64().unwrap(), 150);
-    assert_eq!(rot_rep["pages"][0]["height"].as_u64().unwrap(), 200);
+    // --crop operates in post-rotation visual coordinates, so a 200pt x 150pt crop yields 200x150.
+    assert_eq!(rot_rep["pages"][0]["width"].as_u64().unwrap(), 200);
+    assert_eq!(rot_rep["pages"][0]["height"].as_u64().unwrap(), 150);
     assert!(rotated.is_file());
 }
 
