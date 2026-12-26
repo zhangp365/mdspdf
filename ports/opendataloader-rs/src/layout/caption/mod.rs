@@ -88,7 +88,7 @@ fn link_preclassified_captions(contents: &mut [LayoutNode]) {
     let figures: Vec<_> = contents
         .iter()
         .filter_map(|n| match n {
-            LayoutNode::LineArt(a) if a.is_figure => Some((a.page, a.bbox, a.id)),
+            LayoutNode::Figure(fig) => Some((fig.page, fig.bbox, fig.id)),
             _ => None,
         })
         .collect();
@@ -138,6 +138,12 @@ fn classify_caption_step(node: &LayoutNode) -> CaptionStep {
                 is_table: false,
             })
         }
+        LayoutNode::Figure(fig) => CaptionStep::Visual(VisualTarget {
+            id: fig.id,
+            page: fig.page,
+            bbox: fig.bbox,
+            is_table: false,
+        }),
         LayoutNode::LineArt(art) if is_captionable_line_art(art.bbox) => {
             CaptionStep::Visual(VisualTarget {
                 id: art.id,

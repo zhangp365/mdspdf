@@ -676,6 +676,7 @@ fn caption_processor_and_placement_rules() {
                 paint_order: Default::default(),
                 object_slot: None,
                 fingerprint: None,
+                origin: opendataloader_rs::model::ImageOrigin::Embedded,
             },
             alt_text: None,
             asset_file: None,

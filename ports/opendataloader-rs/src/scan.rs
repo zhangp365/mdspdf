@@ -667,6 +667,7 @@ mod tests {
             paint_order: crate::model::PaintOrder::default(),
             object_slot: None,
             fingerprint: None,
+            origin: crate::model::ImageOrigin::Embedded,
         }
     }
 

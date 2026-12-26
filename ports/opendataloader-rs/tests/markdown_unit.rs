@@ -255,6 +255,7 @@ fn issue_755_nested_list_indentation_and_guards() {
             paint_order: PaintOrder::default(),
             object_slot: None,
             fingerprint: None,
+            origin: opendataloader_rs::model::ImageOrigin::Embedded,
         },
         alt_text: None,
         asset_file: None,

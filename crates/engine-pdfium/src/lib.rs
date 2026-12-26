@@ -187,8 +187,6 @@ fn image_export_configs(
     options: &ImageExportOptions<'_>,
 ) -> (LayoutConfig, MarkdownConfig, AssetExportConfig) {
     let layout_cfg = LayoutConfig {
-        detect_vector_figures: true,
-        filter_repeated_logos: true,
         filter_watermarks: options.filter_watermarks,
         ..LayoutConfig::default()
     };

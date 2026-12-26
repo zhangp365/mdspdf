@@ -102,6 +102,7 @@ fn scan_detects_vector_outlined_text_and_ocr_text_layer_warning() {
         paint_order: PaintOrder::default(),
         object_slot: None,
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     };
     let ocr_layered = evaluate_page_stats_with_vectors(
         page,

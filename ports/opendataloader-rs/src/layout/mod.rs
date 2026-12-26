@@ -1,4 +1,5 @@
 pub mod caption;
+pub(crate) mod color;
 pub mod figure;
 pub mod filter;
 pub mod header_footer;
@@ -12,6 +13,7 @@ pub mod reading_order;
 mod rotation;
 pub mod table;
 pub mod text_utils;
+pub mod visitor;
 pub mod watermark;
 
 use crate::model::{
@@ -130,7 +132,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     });
 
     let mut provisional_id = 1usize;
-    if config.detect_vector_figures {
+    if config.detect_figures() {
         figure::merge_composite_page_images(
             &doc.pages,
             &page_boxes,
@@ -440,6 +442,11 @@ fn collect_reference_targets(
                     visual_ids.insert(id);
                 }
             }
+            LayoutNode::Figure(fig) => {
+                if let Some(id) = fig.id {
+                    visual_ids.insert(id);
+                }
+            }
             LayoutNode::LineArt(art) => {
                 if let Some(id) = art.id {
                     visual_ids.insert(id);
@@ -666,26 +673,24 @@ fn apply_document_hyphenation_mode(pages: &mut [Vec<LayoutNode>], mode: Hyphenat
 }
 
 fn apply_nodes_hyphenation_mode(nodes: &mut [LayoutNode], mode: HyphenationMode) {
-    for node in nodes.iter_mut() {
-        match node {
-            LayoutNode::Paragraph(para) => para.hyphenation = mode,
-            LayoutNode::Heading(heading) => heading.paragraph.hyphenation = mode,
-            LayoutNode::Caption(caption) => caption.paragraph.hyphenation = mode,
-            LayoutNode::List(list) => {
-                for item in &mut list.items {
-                    item.hyphenation = mode;
-                    apply_nodes_hyphenation_mode(&mut item.contents, mode);
+    struct HyphenationApplier(HyphenationMode);
+    impl visitor::LayoutNodeVisitorMut for HyphenationApplier {
+        fn visit_node_mut(&mut self, node: &mut LayoutNode) -> visitor::VisitControl {
+            match node {
+                LayoutNode::Paragraph(para) => para.hyphenation = self.0,
+                LayoutNode::Heading(heading) => heading.paragraph.hyphenation = self.0,
+                LayoutNode::Caption(caption) => caption.paragraph.hyphenation = self.0,
+                LayoutNode::List(list) => {
+                    for item in &mut list.items {
+                        item.hyphenation = self.0;
+                    }
                 }
+                _ => {}
             }
-            LayoutNode::HeaderFooter(hf) => apply_nodes_hyphenation_mode(&mut hf.contents, mode),
-            LayoutNode::Table(table) => {
-                for cell in &mut table.cells {
-                    apply_nodes_hyphenation_mode(&mut cell.contents, mode);
-                }
-            }
-            LayoutNode::TextLine(_) | LayoutNode::LineArt(_) | LayoutNode::Image(_) => {}
+            visitor::VisitControl::Continue
         }
     }
+    visitor::walk_nodes_mut(nodes, true, &mut HyphenationApplier(mode));
 }
 
 pub fn collect_page_text(nodes: &[LayoutNode]) -> String {

@@ -1,7 +1,8 @@
-use crate::layout::caption;
-use crate::model::{
-    BBox, FilledRect, ImageBox, Rgba, StyledSpan, Table, VectorLine, is_pdf_whitespace,
+use crate::layout::{
+    caption,
+    color::{is_light_neutral_gray, is_near_white},
 };
+use crate::model::{BBox, FilledRect, ImageBox, StyledSpan, Table, VectorLine, is_pdf_whitespace};
 
 const AXIS_TICK_X_TOL: f32 = 6.0;
 const X_AXIS_BAND_BELOW: f32 = 24.0;
@@ -597,7 +598,7 @@ struct GridContentProfile {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use crate::model::{FillGeometry, PaintOrder};
+    use crate::model::{FillGeometry, PaintOrder, Rgba};
 
     #[test]
     fn small_filled_checkmarks_are_not_area_chart_polygons() {
@@ -724,20 +725,10 @@ fn mark_hit_cells(
     }
 }
 
-fn is_near_white(color: Rgba) -> bool {
-    color.r >= 248 && color.g >= 248 && color.b >= 248
-}
-
-fn is_light_neutral_gray(color: Rgba) -> bool {
-    let min_c = color.r.min(color.g).min(color.b);
-    let max_c = color.r.max(color.g).max(color.b);
-    min_c >= 224 && max_c.saturating_sub(min_c) <= 8
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FillGeometry, PaintOrder};
+    use crate::model::{FillGeometry, PaintOrder, Rgba};
 
     fn solid_rect(l: f32, b: f32, r: f32, t: f32, rgb: (u8, u8, u8)) -> FilledRect {
         FilledRect {

@@ -1572,7 +1572,10 @@ pub fn check_neighbor_lists(pages: &mut [Vec<LayoutNode>]) {
                 continue;
             };
             if node.is_header_or_footer()
-                || matches!(node, LayoutNode::LineArt(_) | LayoutNode::Image(_))
+                || matches!(
+                    node,
+                    LayoutNode::LineArt(_) | LayoutNode::Figure(_) | LayoutNode::Image(_)
+                )
             {
                 continue;
             }

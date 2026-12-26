@@ -19,6 +19,7 @@ fn add_image(page: &mut RawPage, bbox: BBox) {
         paint_order: PaintOrder::default(),
         object_slot: None,
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     });
 }
 
@@ -26,7 +27,11 @@ fn figure_boxes(page: &RawPage, enabled: bool) -> Vec<BBox> {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page.clone()]),
         &LayoutConfig {
-            detect_vector_figures: enabled,
+            figure_detection: if enabled {
+                opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate
+            } else {
+                opendataloader_rs::model::FigureDetectionMode::Disabled
+            },
             ..Default::default()
         },
     );
@@ -38,7 +43,7 @@ fn figure_boxes(page: &RawPage, enabled: bool) -> Vec<BBox> {
 fn collect_figure_boxes(nodes: &[LayoutNode], boxes: &mut Vec<BBox>) {
     for node in nodes {
         match node {
-            LayoutNode::LineArt(art) if art.is_figure => boxes.push(art.bbox),
+            LayoutNode::Figure(art) => boxes.push(art.bbox),
             LayoutNode::List(list) => {
                 for item in &list.items {
                     collect_figure_boxes(&item.contents, boxes);
@@ -93,7 +98,7 @@ fn a_populated_grid_above_a_figure_caption_remains_a_table() {
     let doc = layout::analyze_page(
         &page,
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -172,7 +177,7 @@ fn titles_above_staggered_figures_keep_columns_and_body_separate() {
     let output = layout::analyze_page(
         &page,
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -250,7 +255,7 @@ fn one_caption_unites_raster_tiles_and_a_disconnected_vector_panel() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -616,7 +621,7 @@ fn long_small_prompts_belong_to_the_image_grid_and_are_not_duplicated() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -663,7 +668,7 @@ fn a_captioned_heatmap_is_resolved_before_the_dense_cad_guard() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -769,7 +774,7 @@ fn an_adjacent_table_with_an_offset_caption_is_not_absorbed_by_a_figure() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -849,7 +854,7 @@ fn rendered_figure_labels_do_not_force_a_full_page_encoding_fallback() {
         add_image(&mut page, BBox::new(left, 330.0, left + 240.0, 600.0));
     }
     let config = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         ..Default::default()
     };
     let output = layout::analyze_page(&page, &config);
@@ -927,7 +932,7 @@ fn figure_caption_does_not_swallow_large_numbered_page_heading() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -972,7 +977,7 @@ fn inline_prose_figure_reference_does_not_split_paragraph_or_become_caption() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -1047,7 +1052,7 @@ fn repeated_margin_logo_is_pruned_before_reading_order_sort() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![make_col_page(0), make_col_page(1), make_col_page(2)]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             filter_repeated_logos: true,
             ..Default::default()
         },

@@ -53,9 +53,8 @@ impl SortItem {
             bbox: node.bbox(),
             font_size: node.font_size().map(|f| f.0),
             is_heading: matches!(node, LayoutNode::Heading(_)),
-            is_line_art: matches!(node, LayoutNode::LineArt(art) if !art.is_figure),
-            is_image: matches!(node, LayoutNode::Image(_))
-                || matches!(node, LayoutNode::LineArt(art) if art.is_figure),
+            is_line_art: matches!(node, LayoutNode::LineArt(_)),
+            is_image: matches!(node, LayoutNode::Image(_) | LayoutNode::Figure(_)),
             origin,
         }
     }
@@ -1626,15 +1625,11 @@ mod tests {
             make_para("L2", 215.0, 420.0, 380.0, 530.0),
             make_para("R2", 395.0, 378.0, 560.0, 600.0),
             make_para("L3", 215.0, 160.0, 380.0, 400.0),
-            LayoutNode::LineArt(LineArtNode {
-                id: None,
-                page: PageIndex::from_zero_based(0),
-                bbox: BBox::new(382.0, 164.0, 562.0, 310.0),
-                is_figure: true,
-                rules: Vec::new(),
-                alt_text: None,
-                asset_file: None,
-            }),
+            LayoutNode::Figure(crate::model::FigureNode::new_cropped(
+                PageIndex::from_zero_based(0),
+                BBox::new(382.0, 164.0, 562.0, 310.0),
+                crate::model::FigureOrigin::VectorPlot,
+            )),
         ];
         let sorted = sort(nodes);
         let texts: Vec<String> = sorted
@@ -1655,15 +1650,11 @@ mod tests {
             make_para("L2", 60.0, 320.0, 280.0, 500.0),
             make_para("R2", 310.0, 320.0, 540.0, 500.0),
             make_para("L3", 60.0, 120.0, 280.0, 300.0),
-            LayoutNode::LineArt(LineArtNode {
-                id: None,
-                page: PageIndex::from_zero_based(0),
-                bbox: BBox::new(288.0, 130.0, 540.0, 290.0),
-                is_figure: true,
-                rules: Vec::new(),
-                alt_text: None,
-                asset_file: None,
-            }),
+            LayoutNode::Figure(crate::model::FigureNode::new_cropped(
+                PageIndex::from_zero_based(0),
+                BBox::new(288.0, 130.0, 540.0, 290.0),
+                crate::model::FigureOrigin::VectorPlot,
+            )),
         ];
         let sorted = sort(nodes);
         let texts: Vec<String> = sorted
@@ -1681,15 +1672,11 @@ mod tests {
         let nodes = vec![
             make_para("L_TOP", 60.0, 560.0, 270.0, 700.0),
             make_para("R_TOP", 320.0, 560.0, 530.0, 700.0),
-            LayoutNode::LineArt(LineArtNode {
-                id: None,
-                page: PageIndex::from_zero_based(0),
-                bbox: BBox::new(140.0, 360.0, 450.0, 520.0),
-                is_figure: true,
-                rules: Vec::new(),
-                alt_text: None,
-                asset_file: None,
-            }),
+            LayoutNode::Figure(crate::model::FigureNode::new_cropped(
+                PageIndex::from_zero_based(0),
+                BBox::new(140.0, 360.0, 450.0, 520.0),
+                crate::model::FigureOrigin::VectorPlot,
+            )),
             make_para("L_BOT", 60.0, 150.0, 270.0, 320.0),
             make_para("R_BOT", 320.0, 150.0, 530.0, 320.0),
         ];
@@ -1698,7 +1685,7 @@ mod tests {
             .iter()
             .filter_map(|n| match n {
                 LayoutNode::Paragraph(p) => Some(p.text()),
-                LayoutNode::LineArt(a) if a.is_figure => Some("FIG".to_string()),
+                LayoutNode::Figure(_) => Some("FIG".to_string()),
                 _ => None,
             })
             .collect();

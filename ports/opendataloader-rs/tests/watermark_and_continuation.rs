@@ -388,6 +388,7 @@ fn composite_tiled_images_cluster_into_single_figure_and_keep_distant_logo() {
         paint_order: PaintOrder::new(slot + 1),
         object_slot: Some(ImageSlot::new(slot)),
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     };
     let images = vec![
         make_img(0, BBox::new(10.0, 400.0, 300.0, 800.0)),
@@ -407,14 +408,14 @@ fn composite_tiled_images_cluster_into_single_figure_and_keep_distant_logo() {
         has_encoding_issues: false,
     };
     let cfg = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         ..LayoutConfig::default()
     };
     let analyzed = layout::analyze_document(&doc, &cfg);
     let figures = analyzed.pages[0]
         .nodes
         .iter()
-        .filter(|n| matches!(n, LayoutNode::LineArt(art) if art.is_figure))
+        .filter(|n| matches!(n, LayoutNode::Figure(_)))
         .count();
     let remaining_images = analyzed.pages[0]
         .nodes
@@ -654,6 +655,7 @@ fn cropped_figure_absorbs_internal_overlay_labels_and_keeps_outer_prose() {
         paint_order: PaintOrder::new(1),
         object_slot: Some(ImageSlot::new(0)),
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::RasterSubCrop,
     };
     let texts = vec![
         make_span(

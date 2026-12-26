@@ -34,7 +34,7 @@ fn sorted_texts(nodes: Vec<LayoutNode>) -> Vec<String> {
                 HeaderFooterKind::Footer => "FOOTER".to_string(),
             }),
             LayoutNode::Table(t) => Some(t.text()),
-            LayoutNode::LineArt(_) | LayoutNode::Image(_) => None,
+            LayoutNode::LineArt(_) | LayoutNode::Figure(_) | LayoutNode::Image(_) => None,
         })
         .collect()
 }
@@ -494,9 +494,6 @@ fn issue396_header_footer_and_rules_painted_together_and_issue920_sections() {
         page: PageIndex::from_zero_based(0),
         bbox: rule_top.bbox().union(rule_left.bbox()),
         rules: vec![rule_top, rule_left],
-        is_figure: false,
-        alt_text: None,
-        asset_file: None,
     });
     let with_rules = vec![
         combined_art,
@@ -804,6 +801,7 @@ fn content_filter_dedup_faux_bold_tiny_hidden_and_replacement_chars() {
         paint_order: Default::default(),
         object_slot: None,
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     }];
     filter::remove_text_decoration_images(
         &[make_styled_span("test", 10.0, 10.0, 20.0, 20.0, 10.0, 10.0)],
@@ -991,6 +989,7 @@ fn review_e07_background_image_and_tight_byline_preserve_local_two_column_order(
             paint_order: PaintOrder(0),
             object_slot: None,
             fingerprint: None,
+            origin: opendataloader_rs::model::ImageOrigin::Embedded,
         },
         alt_text: None,
         asset_file: None,

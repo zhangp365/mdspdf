@@ -281,7 +281,7 @@ fn sorted_candidate_indices(page: &[LayoutNode]) -> Vec<usize> {
         .filter(|&i| {
             !matches!(
                 page[i],
-                LayoutNode::LineArt(_) | LayoutNode::HeaderFooter(_)
+                LayoutNode::LineArt(_) | LayoutNode::Figure(_) | LayoutNode::HeaderFooter(_)
             )
         })
         .collect();
@@ -434,7 +434,10 @@ fn divider_page_signature(nodes: &[LayoutNode]) -> Option<String> {
     for node in nodes {
         match node {
             LayoutNode::Table(_) | LayoutNode::List(_) => return None,
-            LayoutNode::LineArt(_) | LayoutNode::Image(_) | LayoutNode::HeaderFooter(_) => {}
+            LayoutNode::LineArt(_)
+            | LayoutNode::Figure(_)
+            | LayoutNode::Image(_)
+            | LayoutNode::HeaderFooter(_) => {}
             other => {
                 let (_, raw, _, _) = extract_hf_text_info(other)?;
                 let trimmed = raw.trim();

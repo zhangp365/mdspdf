@@ -1,6 +1,6 @@
 use super::{Affine2D, ImageBox, PageGeometry, ffi, read_object_matrix};
 use crate::{
-    model::{BBox, ImageSlot, LineOrientation, Pt, Rgba, TextSpan, VectorLine},
+    model::{BBox, ImageOrigin, ImageSlot, LineOrientation, Pt, Rgba, TextSpan, VectorLine},
     pdfium::handles::Bitmap,
 };
 use std::{ffi::c_void, ptr::NonNull};
@@ -868,6 +868,7 @@ fn build_cropped_image(orig: &ImageBox, crop_box: BBox, page_area: f32) -> Image
         paint_order: orig.paint_order,
         object_slot: orig.object_slot,
         fingerprint: None,
+        origin: ImageOrigin::RasterSubCrop,
     }
 }
 

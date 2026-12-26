@@ -376,6 +376,7 @@ fn zh11_and_zh13_monospace_code_preserved_and_chinese_captions_linked() {
         paint_order: Default::default(),
         object_slot: None,
         fingerprint: None,
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     });
     let doc = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
     let nodes = &doc.pages[0].nodes;

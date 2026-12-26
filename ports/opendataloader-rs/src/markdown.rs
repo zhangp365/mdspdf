@@ -677,9 +677,10 @@ impl<'a> MarkdownRenderer<'a> {
             LayoutNode::Image(img) => {
                 self.config.image_link_prefix.is_some() && img.asset_file.is_some()
             }
-            LayoutNode::LineArt(art) => {
-                self.config.image_link_prefix.is_some() && art.is_figure && art.asset_file.is_some()
+            LayoutNode::Figure(fig) => {
+                self.config.image_link_prefix.is_some() && fig.asset_file.is_some()
             }
+            LayoutNode::LineArt(_) => false,
             _ => true,
         }
     }
@@ -777,8 +778,8 @@ impl<'a> MarkdownRenderer<'a> {
             LayoutNode::Image(img) => {
                 self.write_asset_image(img.asset_file.as_deref(), img.alt_text.as_deref())
             }
-            LayoutNode::LineArt(art) if art.is_figure => {
-                self.write_asset_image(art.asset_file.as_deref(), art.alt_text.as_deref())
+            LayoutNode::Figure(fig) => {
+                self.write_asset_image(fig.asset_file.as_deref(), fig.alt_text.as_deref())
             }
             LayoutNode::LineArt(_) => false,
         }
@@ -1107,7 +1108,7 @@ fn count_leading_lists(contents: &[LayoutNode], include_header_footer: bool) -> 
     for node in contents {
         match node {
             LayoutNode::List(_) => count += 1,
-            LayoutNode::Image(_) | LayoutNode::LineArt(_) => count += 1,
+            LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::LineArt(_) => count += 1,
             LayoutNode::HeaderFooter(_) if !include_header_footer => count += 1,
             _ => break,
         }
@@ -1916,7 +1917,7 @@ fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>) {
                 collect_html_cell_node(child, parts);
             }
         }
-        LayoutNode::Image(_) | LayoutNode::LineArt(_) => {}
+        LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::LineArt(_) => {}
     }
 }
 

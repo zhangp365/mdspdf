@@ -1,4 +1,7 @@
-use super::{Document, FormFillEnv, LibrarySession, Page, export, ffi};
+use super::{
+    Document, FormFillEnv, LibrarySession, Page, ffi,
+    rasterizer::{ViewportRender, render_page_viewport},
+};
 use crate::model::{ExtractError, PageIndex, RenderCrop};
 use std::path::Path;
 
@@ -79,38 +82,18 @@ fn render_page(
     }
     let (start_x, start_y, out_w, out_h) =
         resolve_render_viewport(index, page_w_pt, page_h_pt, full_w, full_h, scale, crop)?;
-    let bitmap = export::white_bitmap(out_w, out_h)?;
-    let raw = bitmap.handle.as_ptr();
-    unsafe {
-        ffi::FPDF_RenderPageBitmap(
-            raw,
-            handle,
+    let pixels = render_page_viewport(
+        &page,
+        form,
+        ViewportRender {
             start_x,
             start_y,
-            full_w as i32,
-            full_h as i32,
-            0,
-            ffi::FPDF_ANNOT,
-        );
-        if let Some(form) = form {
-            let form = form.handle.as_ptr();
-            ffi::FORM_OnAfterLoadPage(handle, form);
-            ffi::FPDF_FFLDraw(
-                form,
-                raw,
-                handle,
-                start_x,
-                start_y,
-                full_w as i32,
-                full_h as i32,
-                0,
-                ffi::FPDF_ANNOT,
-            );
-            ffi::FORM_OnBeforeClosePage(handle, form);
-        }
-    }
-    let pixels = export::decode_bitmap_pixels(&bitmap, MAX_PIXELS, true).ok_or(
-        ExtractError::Operation("could not read rendered RGB bitmap"),
+            full_w: full_w as i32,
+            full_h: full_h as i32,
+            out_w,
+            out_h,
+            max_pixels: MAX_PIXELS,
+        },
     )?;
     Ok(RasterPage {
         page: index,

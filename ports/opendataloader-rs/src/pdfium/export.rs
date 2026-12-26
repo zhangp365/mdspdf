@@ -1,17 +1,21 @@
 use super::{
     ffi,
     geom::PageGeometry,
-    handles::{Bitmap, Document, Page},
+    handles::{Bitmap, Document, FormFillEnv, Page},
     objects::{PageImageHandle, collect_page_image_handles},
+    rasterizer::{RasterPixels, decode_bitmap_pixels, render_page_crop},
     watermark,
 };
-use crate::model::{
-    AssetExportConfig, BBox, DocumentReadabilityKind, ExportedPixelFormat, ExtractError,
-    ImageAssetSink, ImageBox, ImageFingerprint, ImageNode, LayoutDocument, LayoutNode, LineArtNode,
-    OwnedExportImagePayload, PageIndex, PageTextStatus, RawPage,
+use crate::{
+    layout::visitor::{LayoutNodeVisitor, VisitControl, any_node, walk_nodes},
+    model::{
+        AssetExportConfig, AssetRenderPlan, BBox, DocumentReadabilityKind, ExportedPixelFormat,
+        ExtractError, FigureNode, FigureOrigin, ImageAssetSink, ImageBox, ImageFingerprint,
+        ImageNode, LayoutDocument, LayoutNode, OwnedExportImagePayload, PageIndex, PageTextStatus,
+        RawPage,
+    },
 };
 use std::{
-    collections::{HashMap, HashSet},
     ffi::{c_int, c_ulong, c_void},
     hash::{DefaultHasher, Hasher},
     ptr::NonNull,
@@ -20,61 +24,51 @@ use std::{
 const FIGURE_PADDING_PT: f32 = 4.0;
 const MAX_RAW_JPEG_BYTES: usize = 64 * 1024 * 1024;
 const MIN_FULL_PAGE_IMAGE_OVERLAP: f32 = 0.995;
-const MARGIN_LOGO_MIN_PAGES: usize = 3;
-const MARGIN_LOGO_BAND_RATIO: f32 = 0.14;
-const MARGIN_LOGO_MAX_WIDTH_RATIO: f32 = 0.45;
-const MARGIN_LOGO_MAX_HEIGHT_RATIO: f32 = 0.15;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct RepeatedMarginLogoKey {
-    left_q: i32,
-    bottom_q: i32,
-    right_q: i32,
-    top_q: i32,
-    pixel_width: u32,
-    pixel_height: u32,
-}
-
-pub(super) struct ImageData {
-    pub(super) width: u32,
-    pub(super) height: u32,
-    pub(super) format: ExportedPixelFormat,
-    pub(super) data: Vec<u8>,
-}
 
 #[derive(Default)]
 struct FigureTextBounds(Vec<BBox>);
 
+impl LayoutNodeVisitor for FigureTextBounds {
+    fn visit_node(&mut self, node: &LayoutNode) -> VisitControl {
+        match node {
+            LayoutNode::TextLine(line) => self.0.push(line.bbox),
+            LayoutNode::Paragraph(para) => {
+                self.0.extend(para.lines.iter().map(|line| line.bbox));
+            }
+            LayoutNode::Heading(heading) => {
+                self.0
+                    .extend(heading.paragraph.lines.iter().map(|line| line.bbox));
+            }
+            LayoutNode::Caption(caption) => {
+                self.0
+                    .extend(caption.paragraph.lines.iter().map(|line| line.bbox));
+            }
+            LayoutNode::List(list) => {
+                for item in &list.items {
+                    self.0.extend(item.lines.iter().map(|line| line.bbox));
+                }
+            }
+            _ => {}
+        }
+        VisitControl::Continue
+    }
+}
+
 impl FigureTextBounds {
     fn collect(&mut self, nodes: &[LayoutNode]) {
-        for node in nodes {
-            let lines = match node {
-                LayoutNode::TextLine(line) => std::slice::from_ref(line),
-                LayoutNode::Paragraph(paragraph) => &paragraph.lines,
-                LayoutNode::Heading(heading) => &heading.paragraph.lines,
-                LayoutNode::Caption(caption) => &caption.paragraph.lines,
-                LayoutNode::List(list) => {
-                    for item in &list.items {
-                        self.0.extend(item.lines.iter().map(|line| line.bbox));
-                        self.collect(&item.contents);
-                    }
-                    continue;
-                }
-                LayoutNode::Table(table) => {
-                    for cell in &table.cells {
-                        self.collect(&cell.contents);
-                    }
-                    continue;
-                }
-                LayoutNode::HeaderFooter(hf) => {
-                    self.collect(&hf.contents);
-                    continue;
-                }
-                _ => continue,
-            };
-            self.0.extend(lines.iter().map(|line| line.bbox));
-        }
+        walk_nodes(nodes, true, self);
     }
+}
+
+struct PageExportCtx<'a> {
+    document: &'a Document<'a>,
+    form: Option<&'a FormFillEnv<'a>>,
+    pdf_page: &'a Page<'a>,
+    page_index: PageIndex,
+    geometry: &'a PageGeometry,
+    handles: &'a [PageImageHandle],
+    config: &'a AssetExportConfig,
+    text_bounds: &'a FigureTextBounds,
 }
 
 pub(super) fn export_document_assets(
@@ -87,205 +81,115 @@ pub(super) fn export_document_assets(
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     debug_assert_eq!(raw_pages.len(), layout_doc.pages.len());
-    let repeated_logos = if config.export_header_footer_images {
-        HashSet::new()
-    } else {
-        collect_repeated_margin_logos(layout_doc)
-    };
+    let form = FormFillEnv::init(document);
     for (raw, page) in raw_pages.iter().zip(&mut layout_doc.pages) {
         debug_assert_eq!(raw.index, page.index);
-        let preserve_ocr_page = readability.has_readable_pages() && page.stats.needs_ocr;
-        if !preserve_ocr_page
-            && (page.stats.needs_ocr
-                || (!page.stats.is_visual_only
-                    && !has_asset_node(
-                        &page.nodes,
-                        config.export_header_footer_images,
-                        is_exportable,
-                    )))
-        {
-            continue;
-        }
-        let raw_index = i32::try_from(page.index.zero_based())
-            .map_err(|_| ExtractError::Operation("page index overflow"))?;
-        let pdf_page = Page::load(document, raw_index)?;
-        if filter_watermarks {
-            watermark::disable_visual_watermarks(&pdf_page);
-        }
-        let geometry = PageGeometry::read(&pdf_page);
-        if preserve_ocr_page {
-            // 仅在图像成功落盘后替换版面，避免把零碎文本或局部配图视为整页交付。
-            if let Some(image) = export_ocr_page(document, &pdf_page, &geometry, raw, config, sink)?
-            {
-                page.nodes.clear();
-                page.nodes.push(image);
-            }
-            continue;
-        }
-        let handles = if has_asset_node(&page.nodes, config.export_header_footer_images, |node| {
-            matches!(node, LayoutNode::Image(_))
-        }) {
-            collect_page_image_handles(&pdf_page, &geometry)
-        } else {
-            Vec::new()
-        };
-        let mut text_bounds = FigureTextBounds::default();
-        if has_asset_node(
-            &page.nodes,
-            config.export_header_footer_images,
-            |node| matches!(node, LayoutNode::LineArt(art) if art.is_figure),
-        ) {
-            text_bounds.collect(&page.nodes);
-        }
-        export_nodes(
+        export_single_page(
             document,
-            &pdf_page,
-            page.index,
-            &geometry,
-            &handles,
-            &mut page.nodes,
+            form.as_ref(),
+            raw,
+            readability,
+            page,
             config,
-            &repeated_logos,
-            &text_bounds,
+            filter_watermarks,
             sink,
         )?;
-        if page.stats.is_visual_only
-            && !has_asset_node(
-                &page.nodes,
-                config.export_header_footer_images,
-                has_asset_file,
-            )
-            && let Some(image) = export_full_page_image(&pdf_page, &geometry, raw, config, sink)?
-        {
-            page.nodes.push(image);
-        }
     }
     Ok(())
 }
 
-fn has_asset_node(
-    nodes: &[LayoutNode],
-    include_header_footer: bool,
-    predicate: fn(&LayoutNode) -> bool,
-) -> bool {
-    nodes.iter().any(|node| {
-        predicate(node)
-            || match node {
-                LayoutNode::List(list) => list
-                    .items
-                    .iter()
-                    .any(|item| has_asset_node(&item.contents, include_header_footer, predicate)),
-                LayoutNode::Table(table) => table
-                    .cells
-                    .iter()
-                    .any(|cell| has_asset_node(&cell.contents, include_header_footer, predicate)),
-                LayoutNode::HeaderFooter(hf) if include_header_footer => {
-                    has_asset_node(&hf.contents, include_header_footer, predicate)
-                }
-                _ => false,
-            }
-    })
-}
-
-fn margin_logo_key(page_box: BBox, img: ImageBox) -> Option<RepeatedMarginLogoKey> {
-    let page_w = page_box.width().0;
-    let page_h = page_box.height().0;
-    if page_w <= 0.0 || page_h <= 0.0 {
-        return None;
-    }
-    let w = img.bbox.width().0;
-    let h = img.bbox.height().0;
-    if w <= 0.0
-        || h <= 0.0
-        || w > page_w * MARGIN_LOGO_MAX_WIDTH_RATIO
-        || h > page_h * MARGIN_LOGO_MAX_HEIGHT_RATIO
+#[allow(clippy::too_many_arguments)]
+fn export_single_page(
+    document: &Document<'_>,
+    form: Option<&FormFillEnv<'_>>,
+    raw: &RawPage,
+    readability: DocumentReadabilityKind,
+    page: &mut crate::model::LayoutPage,
+    config: &AssetExportConfig,
+    filter_watermarks: bool,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    let preserve_ocr_page = readability.has_readable_pages() && page.stats.needs_ocr;
+    let inc_hf = config.export_header_footer_images;
+    if !preserve_ocr_page
+        && (page.stats.needs_ocr
+            || (!page.stats.is_visual_only && !any_node(&page.nodes, inc_hf, is_exportable)))
     {
-        return None;
+        return Ok(());
     }
-    let top_band = page_box.top.0 - page_h * MARGIN_LOGO_BAND_RATIO;
-    let bottom_band = page_box.bottom.0 + page_h * MARGIN_LOGO_BAND_RATIO;
-    let in_margin = img.bbox.bottom.0 >= top_band || img.bbox.top.0 <= bottom_band;
-    if !in_margin {
-        return None;
+    let raw_index = i32::try_from(page.index.zero_based())
+        .map_err(|_| ExtractError::Operation("page index overflow"))?;
+    let pdf_page = Page::load(document, raw_index)?;
+    if filter_watermarks {
+        watermark::disable_visual_watermarks(&pdf_page);
     }
-    let quantize = |v: f32| (v / 4.0).round() as i32;
-    Some(RepeatedMarginLogoKey {
-        left_q: quantize(img.bbox.left.0 - page_box.left.0),
-        bottom_q: quantize(img.bbox.bottom.0 - page_box.bottom.0),
-        right_q: quantize(img.bbox.right.0 - page_box.left.0),
-        top_q: quantize(img.bbox.top.0 - page_box.bottom.0),
-        pixel_width: img.pixel_width,
-        pixel_height: img.pixel_height,
-    })
-}
-
-fn collect_page_margin_logo_keys(
-    nodes: &[LayoutNode],
-    page_box: BBox,
-    out: &mut HashSet<RepeatedMarginLogoKey>,
-) {
-    for node in nodes {
-        match node {
-            LayoutNode::Image(img) => {
-                if let Some(key) = margin_logo_key(page_box, img.image) {
-                    out.insert(key);
-                }
-            }
-            LayoutNode::List(list) => {
-                for item in &list.items {
-                    collect_page_margin_logo_keys(&item.contents, page_box, out);
-                }
-            }
-            LayoutNode::Table(table) => {
-                for cell in &table.cells {
-                    collect_page_margin_logo_keys(&cell.contents, page_box, out);
-                }
-            }
-            _ => {}
+    let geometry = PageGeometry::read(&pdf_page);
+    if preserve_ocr_page {
+        if let Some(node) =
+            export_ocr_page(document, form, &pdf_page, &geometry, raw, config, sink)?
+        {
+            page.nodes.clear();
+            page.nodes.push(node);
         }
+        return Ok(());
     }
-}
-
-fn collect_repeated_margin_logos(layout_doc: &LayoutDocument) -> HashSet<RepeatedMarginLogoKey> {
-    if layout_doc.pages.len() < MARGIN_LOGO_MIN_PAGES {
-        return HashSet::new();
+    let handles = if any_node(&page.nodes, inc_hf, needs_embedded_handle) {
+        collect_page_image_handles(&pdf_page, &geometry)
+    } else {
+        Vec::new()
+    };
+    let mut text_bounds = FigureTextBounds::default();
+    if any_node(&page.nodes, inc_hf, |node| {
+        matches!(node, LayoutNode::Figure(_))
+    }) {
+        text_bounds.collect(&page.nodes);
     }
-    let mut counts: HashMap<RepeatedMarginLogoKey, usize> = HashMap::new();
-    let mut page_keys = HashSet::new();
-    for page in &layout_doc.pages {
-        if page.stats.needs_ocr || page.stats.is_visual_only {
-            continue;
-        }
-        page_keys.clear();
-        collect_page_margin_logo_keys(&page.nodes, page.media_box, &mut page_keys);
-        for key in &page_keys {
-            *counts.entry(*key).or_insert(0) += 1;
-        }
+    let ctx = PageExportCtx {
+        document,
+        form,
+        pdf_page: &pdf_page,
+        page_index: page.index,
+        geometry: &geometry,
+        handles: &handles,
+        config,
+        text_bounds: &text_bounds,
+    };
+    export_nodes(&ctx, &mut page.nodes, sink)?;
+    if page.stats.is_visual_only
+        && !any_node(&page.nodes, inc_hf, has_asset_file)
+        && let Some(node) = export_full_page_image(&pdf_page, form, &geometry, raw, config, sink)?
+    {
+        page.nodes.push(node);
     }
-    counts
-        .into_iter()
-        .filter_map(|(key, count)| (count >= MARGIN_LOGO_MIN_PAGES).then_some(key))
-        .collect()
+    Ok(())
 }
 
 fn is_exportable(node: &LayoutNode) -> bool {
-    match node {
-        LayoutNode::Image(_) => true,
-        LayoutNode::LineArt(art) => art.is_figure,
-        _ => false,
-    }
+    matches!(node, LayoutNode::Image(_) | LayoutNode::Figure(_))
+}
+
+fn needs_embedded_handle(node: &LayoutNode) -> bool {
+    matches!(
+        node,
+        LayoutNode::Image(_)
+            | LayoutNode::Figure(FigureNode {
+                render_plan: AssetRenderPlan::ExtractEmbedded(_),
+                ..
+            })
+    )
 }
 
 fn has_asset_file(node: &LayoutNode) -> bool {
     match node {
         LayoutNode::Image(image) => image.asset_file.is_some(),
-        LayoutNode::LineArt(art) => art.is_figure && art.asset_file.is_some(),
+        LayoutNode::Figure(fig) => fig.asset_file.is_some(),
         _ => false,
     }
 }
 
 fn export_ocr_page(
     document: &Document<'_>,
+    form: Option<&FormFillEnv<'_>>,
     pdf_page: &Page<'_>,
     geometry: &PageGeometry,
     raw: &RawPage,
@@ -314,35 +218,43 @@ fn export_ocr_page(
                 alt_text: None,
                 asset_file: None,
             };
-            let empty_logos = HashSet::new();
-            export_image_node(
+            let empty_bounds = FigureTextBounds::default();
+            let ctx = PageExportCtx {
                 document,
+                form,
                 pdf_page,
-                raw.index,
+                page_index: raw.index,
                 geometry,
-                &handles,
-                &mut node,
+                handles: &handles,
                 config,
-                &empty_logos,
-                sink,
-            )?;
+                text_bounds: &empty_bounds,
+            };
+            export_image_node(&ctx, &mut node, sink)?;
             if node.asset_file.is_some() {
                 return Ok(Some(LayoutNode::Image(node)));
             }
         }
     }
-    export_full_page_image(pdf_page, geometry, raw, config, sink)
+    export_full_page_image(pdf_page, form, geometry, raw, config, sink)
 }
 
 fn export_full_page_image(
     pdf_page: &Page<'_>,
+    form: Option<&FormFillEnv<'_>>,
     geometry: &PageGeometry,
     raw: &RawPage,
     config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<Option<LayoutNode>, ExtractError> {
     let bbox = geometry.effective_box();
-    let Some(image) = render_page_crop(pdf_page, geometry, bbox, config, config.max_figure_pixels)?
+    let Some(image) = render_page_crop(
+        pdf_page,
+        form,
+        geometry,
+        bbox,
+        config,
+        config.max_figure_pixels,
+    )?
     else {
         return Ok(None);
     };
@@ -352,101 +264,37 @@ fn export_full_page_image(
     let is_vector_figure =
         raw.stats.is_visual_only || raw.stats.text_status == PageTextStatus::VectorOutlinedText;
     let file = write_exported_image(sink, raw.index, image, is_vector_figure)?;
-    Ok(Some(LayoutNode::LineArt(LineArtNode {
-        id: None,
-        page: raw.index,
-        bbox,
-        rules: Vec::new(),
-        is_figure: true,
-        alt_text: None,
-        asset_file: Some(file),
-    })))
+    let origin = if raw.stats.needs_ocr {
+        FigureOrigin::OcrFallback
+    } else {
+        FigureOrigin::FullPageVisual
+    };
+    let mut node = FigureNode::new_cropped(raw.index, bbox, origin);
+    node.asset_file = Some(file);
+    Ok(Some(LayoutNode::Figure(node)))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn export_nodes(
-    document: &Document<'_>,
-    pdf_page: &Page<'_>,
-    page_index: PageIndex,
-    geometry: &PageGeometry,
-    handles: &[PageImageHandle],
+    ctx: &PageExportCtx<'_>,
     nodes: &mut [LayoutNode],
-    config: &AssetExportConfig,
-    repeated_logos: &HashSet<RepeatedMarginLogoKey>,
-    text_bounds: &FigureTextBounds,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     for node in nodes {
         match node {
-            LayoutNode::Image(img) => {
-                export_image_node(
-                    document,
-                    pdf_page,
-                    page_index,
-                    geometry,
-                    handles,
-                    img,
-                    config,
-                    repeated_logos,
-                    sink,
-                )?;
-            }
-            LayoutNode::LineArt(art) if art.is_figure => {
-                export_figure_node(
-                    pdf_page,
-                    page_index,
-                    geometry,
-                    art,
-                    config,
-                    text_bounds,
-                    sink,
-                )?;
-            }
+            LayoutNode::Image(img) => export_image_node(ctx, img, sink)?,
+            LayoutNode::Figure(fig) => export_figure_node(ctx, fig, sink)?,
             LayoutNode::List(list) => {
                 for item in &mut list.items {
-                    export_nodes(
-                        document,
-                        pdf_page,
-                        page_index,
-                        geometry,
-                        handles,
-                        &mut item.contents,
-                        config,
-                        repeated_logos,
-                        text_bounds,
-                        sink,
-                    )?;
+                    export_nodes(ctx, &mut item.contents, sink)?;
                 }
             }
             LayoutNode::Table(table) => {
                 for cell in &mut table.cells {
-                    export_nodes(
-                        document,
-                        pdf_page,
-                        page_index,
-                        geometry,
-                        handles,
-                        &mut cell.contents,
-                        config,
-                        repeated_logos,
-                        text_bounds,
-                        sink,
-                    )?;
+                    export_nodes(ctx, &mut cell.contents, sink)?;
                 }
             }
-            LayoutNode::HeaderFooter(hf) if config.export_header_footer_images => {
-                export_nodes(
-                    document,
-                    pdf_page,
-                    page_index,
-                    geometry,
-                    handles,
-                    &mut hf.contents,
-                    config,
-                    repeated_logos,
-                    text_bounds,
-                    sink,
-                )?;
+            LayoutNode::HeaderFooter(hf) if ctx.config.export_header_footer_images => {
+                export_nodes(ctx, &mut hf.contents, sink)?;
             }
             _ => {}
         }
@@ -467,103 +315,53 @@ fn is_decorative_strip(img: ImageBox) -> bool {
     min_px > 0.0 && min_px < 24.0 && max_px / min_px > 20.0
 }
 
-fn is_raster_sub_crop(handle: &PageImageHandle, img: ImageBox) -> bool {
-    if img.fingerprint.is_some() {
-        return false;
-    }
-    let (mut raw_w, mut raw_h) = (0u32, 0u32);
-    if unsafe { ffi::FPDFImageObj_GetImagePixelSize(handle.obj, &mut raw_w, &mut raw_h) } == 0 {
-        return false;
-    }
-    let raw_px = u64::from(raw_w) * u64::from(raw_h);
-    let img_px = u64::from(img.pixel_width) * u64::from(img.pixel_height);
-    raw_px > 0 && img_px * 10 < raw_px * 9
-}
-
-#[allow(clippy::too_many_arguments)]
 fn export_image_node(
-    document: &Document<'_>,
-    pdf_page: &Page<'_>,
-    page_index: PageIndex,
-    geometry: &PageGeometry,
-    handles: &[PageImageHandle],
+    ctx: &PageExportCtx<'_>,
     node: &mut ImageNode,
-    config: &AssetExportConfig,
-    repeated_logos: &HashSet<RepeatedMarginLogoKey>,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     let img = node.image;
-    if img.pixel_width < config.min_image_pixels
-        || img.pixel_height < config.min_image_pixels
-        || img.bbox.width().0 < config.min_image_pt
-        || img.bbox.height().0 < config.min_image_pt
+    if img.pixel_width < ctx.config.min_image_pixels
+        || img.pixel_height < ctx.config.min_image_pixels
+        || img.bbox.width().0 < ctx.config.min_image_pt
+        || img.bbox.height().0 < ctx.config.min_image_pt
         || is_decorative_strip(img)
     {
-        sink.record_skipped(page_index, "decorative_image");
+        sink.record_skipped(ctx.page_index, "decorative_image");
         return Ok(());
     }
-    if !repeated_logos.is_empty()
-        && let Some(key) = margin_logo_key(geometry.effective_box(), img)
-        && repeated_logos.contains(&key)
-    {
-        sink.record_skipped(page_index, "repeated_margin_logo");
-        return Ok(());
-    }
-    if u64::from(img.pixel_width) * u64::from(img.pixel_height) > config.max_image_pixels {
-        sink.record_skipped(page_index, "pixel_limit");
+    if u64::from(img.pixel_width) * u64::from(img.pixel_height) > ctx.config.max_image_pixels {
+        sink.record_skipped(ctx.page_index, "pixel_limit");
         return Ok(());
     }
     let Some(handle) = img
         .object_slot
-        .and_then(|s| handles.get(s.value() as usize))
+        .and_then(|s| ctx.handles.get(s.value() as usize))
     else {
         return Ok(());
     };
-    if is_raster_sub_crop(handle, img) {
-        let Some(image) = render_page_crop(
-            pdf_page,
-            geometry,
-            img.bbox,
-            config,
-            config.max_image_pixels,
-        )?
-        else {
-            return Ok(());
-        };
-        if is_visually_blank_image(image.format, &image.data) {
-            sink.record_skipped(page_index, "blank_image");
-            return Ok(());
-        }
-        node.asset_file = Some(write_exported_image(sink, page_index, image, false)?);
-        return Ok(());
-    }
-    let upright_unclipped = is_upright_unclipped(geometry, handle, img.has_transparency);
-    let colorspace = read_image_colorspace(pdf_page, handle.obj);
-    if let Some(file_name) =
-        try_export_raw_jpeg(sink, page_index, handle, img, colorspace, upright_unclipped)?
-    {
-        node.asset_file = Some(file_name);
-        return Ok(());
-    }
-    let Some(image) = extract_image_pixels(
-        document,
-        pdf_page,
-        geometry,
+    let upright_unclipped = is_upright_unclipped(ctx.geometry, handle, img.has_transparency);
+    let colorspace = read_image_colorspace(ctx.pdf_page, handle.obj);
+    if let Some(file_name) = try_export_raw_jpeg(
+        sink,
+        ctx.page_index,
         handle,
         img,
         colorspace,
         upright_unclipped,
-        config,
-    )?
-    else {
-        sink.record_skipped(page_index, "bitmap_decode_failed");
+    )? {
+        node.asset_file = Some(file_name);
+        return Ok(());
+    }
+    let Some(image) = extract_image_pixels(ctx, handle, img, colorspace, upright_unclipped)? else {
+        sink.record_skipped(ctx.page_index, "bitmap_decode_failed");
         return Ok(());
     };
     if is_visually_blank_image(image.format, &image.data) {
-        sink.record_skipped(page_index, "blank_image");
+        sink.record_skipped(ctx.page_index, "blank_image");
         return Ok(());
     }
-    node.asset_file = Some(write_exported_image(sink, page_index, image, false)?);
+    node.asset_file = Some(write_exported_image(sink, ctx.page_index, image, false)?);
     Ok(())
 }
 
@@ -594,7 +392,7 @@ fn try_export_raw_jpeg(
     write_exported_image(
         sink,
         page_index,
-        ImageData {
+        RasterPixels {
             width: img.pixel_width,
             height: img.pixel_height,
             format: ExportedPixelFormat::Jpeg,
@@ -605,19 +403,15 @@ fn try_export_raw_jpeg(
     .map(Some)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn extract_image_pixels(
-    document: &Document<'_>,
-    pdf_page: &Page<'_>,
-    geometry: &PageGeometry,
+    ctx: &PageExportCtx<'_>,
     handle: &PageImageHandle,
     img: ImageBox,
     colorspace: Option<c_int>,
     upright_unclipped: bool,
-    config: &AssetExportConfig,
-) -> Result<Option<ImageData>, ExtractError> {
-    let rendered = acquire_rendered_bitmap(document, pdf_page, handle.obj)
-        .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false));
+) -> Result<Option<RasterPixels>, ExtractError> {
+    let rendered = acquire_rendered_bitmap(ctx.document, ctx.pdf_page, handle.obj)
+        .and_then(|bmp| decode_bitmap_pixels(&bmp, ctx.config.max_image_pixels, false));
     if handle.in_form {
         let needs_crop = match &rendered {
             None => true,
@@ -629,17 +423,18 @@ fn extract_image_pixels(
         };
         if needs_crop {
             return render_page_crop(
-                pdf_page,
-                geometry,
+                ctx.pdf_page,
+                ctx.form,
+                ctx.geometry,
                 img.bbox,
-                config,
-                config.max_image_pixels,
+                ctx.config,
+                ctx.config.max_image_pixels,
             );
         }
     }
     let Some(rendered) = rendered else {
         return Ok(acquire_native_bitmap(handle.obj)
-            .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false)));
+            .and_then(|bmp| decode_bitmap_pixels(&bmp, ctx.config.max_image_pixels, false)));
     };
     let can_upgrade_native = upright_unclipped
         && !is_oversampled_small_icon(img)
@@ -656,7 +451,7 @@ fn extract_image_pixels(
             > u64::from(rendered.width) * u64::from(rendered.height);
     if can_upgrade_native
         && let Some(native) = acquire_native_bitmap(handle.obj)
-            .and_then(|bmp| decode_bitmap_pixels(&bmp, config.max_image_pixels, false))
+            .and_then(|bmp| decode_bitmap_pixels(&bmp, ctx.config.max_image_pixels, false))
         && native.width >= rendered.width
         && native.height >= rendered.height
         && !is_visually_blank_image(native.format, &native.data)
@@ -675,78 +470,97 @@ fn is_oversampled_small_icon(img: ImageBox) -> bool {
 }
 
 fn export_figure_node(
-    pdf_page: &Page<'_>,
-    page_index: PageIndex,
-    geometry: &PageGeometry,
-    node: &mut LineArtNode,
-    config: &AssetExportConfig,
-    text_bounds: &FigureTextBounds,
+    ctx: &PageExportCtx<'_>,
+    node: &mut FigureNode,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
-    let crop = padded_crop_box(node.bbox, geometry.effective_box(), text_bounds);
+    match node.render_plan {
+        AssetRenderPlan::CropPageRegion => export_cropped_figure(ctx, node, sink),
+        AssetRenderPlan::ExtractEmbedded(slot) => {
+            let Some(handle) = ctx.handles.get(slot.value() as usize) else {
+                return Ok(());
+            };
+            let Some(image) = acquire_rendered_bitmap(ctx.document, ctx.pdf_page, handle.obj)
+                .and_then(|bmp| decode_bitmap_pixels(&bmp, ctx.config.max_image_pixels, false))
+            else {
+                return Ok(());
+            };
+            if is_visually_blank_image(image.format, &image.data) {
+                sink.record_skipped(ctx.page_index, "blank_image");
+                return Ok(());
+            }
+            node.asset_file = Some(write_exported_image(
+                sink,
+                ctx.page_index,
+                image,
+                node.is_vector_figure(),
+            )?);
+            Ok(())
+        }
+    }
+}
+
+fn export_cropped_figure(
+    ctx: &PageExportCtx<'_>,
+    node: &mut FigureNode,
+    sink: &mut dyn ImageAssetSink,
+) -> Result<(), ExtractError> {
+    if matches!(node.origin, FigureOrigin::RasterSubCrop { .. }) {
+        if node.bbox.width().0 < ctx.config.min_image_pt
+            || node.bbox.height().0 < ctx.config.min_image_pt
+        {
+            sink.record_skipped(ctx.page_index, "decorative_image");
+            return Ok(());
+        }
+        let Some(image) = render_page_crop(
+            ctx.pdf_page,
+            ctx.form,
+            ctx.geometry,
+            node.bbox,
+            ctx.config,
+            ctx.config.max_image_pixels,
+        )?
+        else {
+            return Ok(());
+        };
+        if is_visually_blank_image(image.format, &image.data) {
+            sink.record_skipped(ctx.page_index, "blank_image");
+            return Ok(());
+        }
+        node.asset_file = Some(write_exported_image(sink, ctx.page_index, image, false)?);
+        return Ok(());
+    }
+    let crop = padded_crop_box(node.bbox, ctx.geometry.effective_box(), ctx.text_bounds);
     if crop.width().0 < 20.0 || crop.height().0 < 20.0 {
         return Ok(());
     }
-    let Some(image) = render_page_crop(pdf_page, geometry, crop, config, config.max_figure_pixels)?
+    let Some(image) = render_page_crop(
+        ctx.pdf_page,
+        ctx.form,
+        ctx.geometry,
+        crop,
+        ctx.config,
+        ctx.config.max_figure_pixels,
+    )?
     else {
         return Ok(());
     };
-    node.asset_file = Some(write_exported_image(sink, page_index, image, true)?);
+    node.asset_file = Some(write_exported_image(
+        sink,
+        ctx.page_index,
+        image,
+        node.is_vector_figure(),
+    )?);
     Ok(())
-}
-
-pub(super) fn render_page_crop(
-    pdf_page: &Page<'_>,
-    geometry: &PageGeometry,
-    crop: BBox,
-    config: &AssetExportConfig,
-    max_pixels: u64,
-) -> Result<Option<ImageData>, ExtractError> {
-    let w_pt = crop.width().0;
-    let h_pt = crop.height().0;
-    if w_pt <= 0.0 || h_pt <= 0.0 {
-        return Ok(None);
-    }
-    let (px_w, px_h, scale) = compute_render_dimensions(w_pt, h_pt, config, max_pixels);
-    if px_w == 0 || px_h == 0 {
-        return Ok(None);
-    }
-    let bitmap = white_bitmap(px_w as c_int, px_h as c_int)?;
-    let raw = bitmap.handle.as_ptr();
-    let page_box = geometry.effective_box();
-    let fs_matrix = ffi::FsMatrix {
-        a: scale,
-        b: 0.0,
-        c: 0.0,
-        d: scale,
-        e: -scale * (crop.left.0 - page_box.left.0),
-        f: -scale * (page_box.top.0 - crop.top.0),
-    };
-    let clip = ffi::FsRectF {
-        left: 0.0,
-        top: 0.0,
-        right: px_w as f32,
-        bottom: px_h as f32,
-    };
-    unsafe {
-        ffi::FPDF_RenderPageBitmapWithMatrix(
-            raw,
-            pdf_page.handle.as_ptr(),
-            &fs_matrix,
-            &clip,
-            ffi::FPDF_ANNOT,
-        );
-    }
-    Ok(decode_bitmap_pixels(&bitmap, max_pixels, true))
 }
 
 fn write_exported_image(
     sink: &mut dyn ImageAssetSink,
     page: PageIndex,
-    image: ImageData,
+    image: RasterPixels,
     is_vector_figure: bool,
 ) -> Result<String, ExtractError> {
-    let ImageData {
+    let RasterPixels {
         width,
         height,
         format,
@@ -772,8 +586,6 @@ fn padded_crop_box(bbox: BBox, page_box: BBox, text_bounds: &FigureTextBounds) -
         bbox.right.0 + FIGURE_PADDING_PT,
         bbox.top.0 + FIGURE_PADDING_PT,
     );
-    // Padding must not reintroduce a caption/prose line that layout correctly
-    // kept outside the figure. Never trim the figure's actual content box.
     for &text in &text_bounds.0 {
         if text.right.0 > bbox.left.0 && text.left.0 < bbox.right.0 {
             if text.top.0 <= bbox.bottom.0 {
@@ -795,26 +607,6 @@ fn padded_crop_box(bbox: BBox, page_box: BBox, text_bounds: &FigureTextBounds) -
     } else {
         expanded.intersect(page_box).unwrap_or(expanded)
     }
-}
-
-fn compute_render_dimensions(
-    w_pt: f32,
-    h_pt: f32,
-    config: &AssetExportConfig,
-    max_pixels: u64,
-) -> (u32, u32, f32) {
-    let mut scale = (config.figure_dpi.value().max(72.0)) / 72.0;
-    let raw_pixels = f64::from(w_pt) * f64::from(h_pt) * f64::from(scale) * f64::from(scale);
-    let limit = max_pixels.max(1) as f64;
-    if raw_pixels > limit {
-        scale *= (limit / raw_pixels).sqrt() as f32;
-        let px_w = (w_pt * scale).floor().clamp(1.0, 16384.0) as u32;
-        let px_h = (h_pt * scale).floor().clamp(1.0, 16384.0) as u32;
-        return (px_w, px_h, scale);
-    }
-    let px_w = (w_pt * scale).round().clamp(1.0, 16384.0) as u32;
-    let px_h = (h_pt * scale).round().clamp(1.0, 16384.0) as u32;
-    (px_w, px_h, scale)
 }
 
 fn is_upright_unclipped(
@@ -999,128 +791,6 @@ fn acquire_native_bitmap(obj: *mut c_void) -> Option<Bitmap> {
     NonNull::new(native).map(|handle| Bitmap { handle })
 }
 
-pub(super) fn white_bitmap(width: c_int, height: c_int) -> Result<Bitmap, ExtractError> {
-    // 在白底上直接合成，保留 PDFium 在透明目标上会漏绘的渐变等效果。
-    let bitmap = Bitmap::opaque(width, height)?;
-    if unsafe { ffi::FPDFBitmap_FillRect(bitmap.handle.as_ptr(), 0, 0, width, height, 0xffff_ffff) }
-        == 0
-    {
-        return Err(ExtractError::Operation("FPDFBitmap_FillRect"));
-    }
-    Ok(bitmap)
-}
-
-pub(super) fn decode_bitmap_pixels(
-    bitmap: &Bitmap,
-    max_pixels: u64,
-    force_rgb: bool,
-) -> Option<ImageData> {
-    let raw = bitmap.handle.as_ptr();
-    let (w, h, stride, format, buffer) = unsafe {
-        (
-            ffi::FPDFBitmap_GetWidth(raw),
-            ffi::FPDFBitmap_GetHeight(raw),
-            ffi::FPDFBitmap_GetStride(raw),
-            ffi::FPDFBitmap_GetFormat(raw),
-            ffi::FPDFBitmap_GetBuffer(raw),
-        )
-    };
-    if w <= 0 || h <= 0 || stride <= 0 || buffer.is_null() {
-        return None;
-    }
-    let (width, height) = (w as u32, h as u32);
-    if u64::from(width) * u64::from(height) > max_pixels {
-        return None;
-    }
-    let channels: usize = match format {
-        ffi::FPDF_BITMAP_GRAY => 1,
-        ffi::FPDF_BITMAP_BGR => 3,
-        ffi::FPDF_BITMAP_BGRX | ffi::FPDF_BITMAP_BGRA => 4,
-        _ => return None,
-    };
-    let stride = stride as usize;
-    if stride < width as usize * channels {
-        return None;
-    }
-    let total_len = stride.checked_mul(height as usize)?;
-    let src = unsafe { std::slice::from_raw_parts(buffer.cast::<u8>(), total_len) };
-    let keep_alpha = !force_rgb
-        && format == ffi::FPDF_BITMAP_BGRA
-        && has_non_opaque_alpha(src, width as usize, height as usize, stride);
-    let out_fmt = if keep_alpha {
-        ExportedPixelFormat::Rgba8
-    } else {
-        ExportedPixelFormat::Rgb8
-    };
-    let out_channels = if keep_alpha { 4 } else { 3 };
-    let row_bytes = width as usize * out_channels;
-    let mut dst = vec![0; row_bytes.checked_mul(height as usize)?];
-    convert_bitmap_rows(src, &mut dst, width as usize, stride, format, keep_alpha);
-    Some(ImageData {
-        width,
-        height,
-        format: out_fmt,
-        data: dst,
-    })
-}
-
-fn convert_bitmap_rows(
-    src: &[u8],
-    dst: &mut [u8],
-    width: usize,
-    stride: usize,
-    format: c_int,
-    keep_alpha: bool,
-) {
-    let out_channels = if keep_alpha { 4 } else { 3 };
-    for (source, target) in src
-        .chunks_exact(stride)
-        .zip(dst.chunks_exact_mut(width * out_channels))
-    {
-        match format {
-            ffi::FPDF_BITMAP_GRAY => {
-                for (&gray, rgb) in source[..width].iter().zip(target.chunks_exact_mut(3)) {
-                    rgb.copy_from_slice(&[gray, gray, gray]);
-                }
-            }
-            ffi::FPDF_BITMAP_BGR => {
-                for (bgr, rgb) in source[..width * 3]
-                    .chunks_exact(3)
-                    .zip(target.chunks_exact_mut(3))
-                {
-                    rgb.copy_from_slice(&[bgr[2], bgr[1], bgr[0]]);
-                }
-            }
-            _ if keep_alpha => {
-                for (bgra, rgba) in source[..width * 4]
-                    .chunks_exact(4)
-                    .zip(target.chunks_exact_mut(4))
-                {
-                    rgba.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
-                }
-            }
-            _ => {
-                for (bgra, rgb) in source[..width * 4]
-                    .chunks_exact(4)
-                    .zip(target.chunks_exact_mut(3))
-                {
-                    rgb.copy_from_slice(&[bgra[2], bgra[1], bgra[0]]);
-                }
-            }
-        }
-    }
-}
-
-fn has_non_opaque_alpha(src: &[u8], width: usize, height: usize, stride: usize) -> bool {
-    for y in 0..height {
-        let row = &src[y * stride..y * stride + width * 4];
-        if row.chunks_exact(4).any(|px| px[3] < 255) {
-            return true;
-        }
-    }
-    false
-}
-
 fn payload_fingerprint(
     format: ExportedPixelFormat,
     width: u32,
@@ -1132,8 +802,6 @@ fn payload_fingerprint(
         ExportedPixelFormat::Rgb8 => 2,
         ExportedPixelFormat::Rgba8 => 3,
     };
-    // Document-local identity only; process bytes in blocks rather than a serial
-    // multiply for every byte of a multi-megabyte rendered figure.
     let mut hash = DefaultHasher::new();
     hash.write_u32(tag);
     hash.write_u32(width);
@@ -1145,31 +813,10 @@ fn payload_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{ImageOrigin, PaintOrder};
 
     #[test]
-    fn pixel_conversion_ignores_stride_padding_and_preserves_alpha() {
-        let src = [3, 2, 1, 0, 6, 5, 4, 200, 77, 88, 99, 100];
-        let mut rgba = [0; 8];
-        convert_bitmap_rows(&src, &mut rgba, 2, 12, ffi::FPDF_BITMAP_BGRA, true);
-        assert_eq!(rgba, [1, 2, 3, 0, 4, 5, 6, 200]);
-        let mut rgb = [0; 6];
-        convert_bitmap_rows(&src, &mut rgb, 2, 12, ffi::FPDF_BITMAP_BGRX, false);
-        assert_eq!(rgb, [1, 2, 3, 4, 5, 6]);
-        convert_bitmap_rows(
-            &[12, 34, 77, 88],
-            &mut rgb,
-            2,
-            4,
-            ffi::FPDF_BITMAP_GRAY,
-            false,
-        );
-        assert_eq!(rgb, [12, 12, 12, 34, 34, 34]);
-    }
-
-    #[test]
-    fn decorative_strip_and_repeated_margin_logo_filters_ignore_body_images() {
-        use crate::model::{LayoutPage, PageStats, PaintOrder};
-
+    fn decorative_strip_filter_ignores_body_images() {
         let strip = ImageBox {
             bbox: BBox::new(36.0, 740.0, 560.0, 752.0),
             pixel_width: 600,
@@ -1179,6 +826,7 @@ mod tests {
             paint_order: PaintOrder::default(),
             object_slot: None,
             fingerprint: None,
+            origin: ImageOrigin::Embedded,
         };
         assert!(is_decorative_strip(strip));
 
@@ -1191,56 +839,9 @@ mod tests {
             paint_order: PaintOrder::default(),
             object_slot: None,
             fingerprint: None,
+            origin: ImageOrigin::Embedded,
         };
         assert!(!is_decorative_strip(chart));
-
-        let page_box = BBox::new(0.0, 0.0, 612.0, 792.0);
-        let logo = ImageBox {
-            bbox: BBox::new(36.0, 730.0, 120.0, 770.0),
-            pixel_width: 168,
-            pixel_height: 80,
-            area_ratio: 0.007,
-            has_transparency: false,
-            paint_order: PaintOrder::default(),
-            object_slot: None,
-            fingerprint: None,
-        };
-        let make_page = |idx: u32, with_chart: bool| {
-            let page_idx = PageIndex::from_zero_based(idx);
-            let mut nodes = vec![LayoutNode::Image(ImageNode {
-                id: None,
-                page: page_idx,
-                image: logo,
-                alt_text: None,
-                asset_file: None,
-            })];
-            if with_chart {
-                nodes.push(LayoutNode::Image(ImageNode {
-                    id: None,
-                    page: page_idx,
-                    image: chart,
-                    alt_text: None,
-                    asset_file: None,
-                }));
-            }
-            LayoutPage {
-                index: page_idx,
-                media_box: page_box,
-                nodes,
-                headers_footers: Vec::new(),
-                stats: PageStats::default(),
-                hidden_text: crate::model::HiddenTextAudit::default(),
-                has_dense_math: false,
-            }
-        };
-        let doc = LayoutDocument {
-            page_count: 3,
-            pages: vec![make_page(0, true), make_page(1, false), make_page(2, false)],
-            has_encoding_issues: false,
-        };
-        let repeated = collect_repeated_margin_logos(&doc);
-        assert!(repeated.contains(&margin_logo_key(page_box, logo).unwrap()));
-        assert!(margin_logo_key(page_box, chart).is_none());
     }
 
     fn fake_jpeg(components: u8, adobe_transform: Option<u8>) -> Vec<u8> {

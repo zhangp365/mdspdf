@@ -97,7 +97,10 @@ fn build_grid_lines(xs: &[f32], ys: &[f32]) -> Vec<VectorLine> {
 
 #[test]
 fn table_border_processor_splits_text_across_cells_and_places_image() {
-    let config = LayoutConfig::default();
+    let config = LayoutConfig {
+        table_inline_images: opendataloader_rs::model::TableInlineImagePolicy::KeepAll,
+        ..LayoutConfig::default()
+    };
     let mut col = TableBordersCollection::new();
     col.push_table(build_regular_table(
         0,
@@ -124,6 +127,7 @@ fn table_border_processor_splits_text_across_cells_and_places_image() {
                 paint_order: PaintOrder::default(),
                 object_slot: None,
                 fingerprint: None,
+                origin: opendataloader_rs::model::ImageOrigin::Embedded,
             },
             alt_text: None,
             asset_file: None,
@@ -140,6 +144,88 @@ fn table_border_processor_splits_text_across_cells_and_places_image() {
         tbl.cell_at(1, 0).unwrap().contents.as_slice(),
         [LayoutNode::Image(_)]
     ));
+}
+
+#[test]
+fn table_inline_image_policy_filters_small_icons_and_keeps_meaningful_figures() {
+    use opendataloader_rs::model::{ImageOrigin, TableInlineImagePolicy};
+
+    let make_items = || {
+        vec![
+            TableInputItem::Span(make_styled_span(
+                "Item", 10.0, 110.0, 60.0, 125.0, 10.0, 110.0,
+            )),
+            TableInputItem::Span(make_styled_span(
+                "Diagram", 110.0, 110.0, 180.0, 125.0, 10.0, 110.0,
+            )),
+            TableInputItem::Image(ImageNode {
+                id: None,
+                page: PageIndex::from_zero_based(0),
+                image: ImageBox {
+                    bbox: BBox::new(10.0, 10.0, 24.0, 24.0),
+                    pixel_width: 24,
+                    pixel_height: 24,
+                    area_ratio: 0.001,
+                    has_transparency: false,
+                    paint_order: PaintOrder::default(),
+                    object_slot: None,
+                    fingerprint: None,
+                    origin: ImageOrigin::Embedded,
+                },
+                alt_text: None,
+                asset_file: None,
+            }),
+            TableInputItem::Image(ImageNode {
+                id: None,
+                page: PageIndex::from_zero_based(0),
+                image: ImageBox {
+                    bbox: BBox::new(110.0, 10.0, 190.0, 70.0),
+                    pixel_width: 160,
+                    pixel_height: 120,
+                    area_ratio: 0.02,
+                    has_transparency: false,
+                    paint_order: PaintOrder::default(),
+                    object_slot: None,
+                    fingerprint: None,
+                    origin: ImageOrigin::Embedded,
+                },
+                alt_text: None,
+                asset_file: None,
+            }),
+        ]
+    };
+
+    let run = |policy: TableInlineImagePolicy| -> (bool, bool) {
+        let config = LayoutConfig {
+            table_inline_images: policy,
+            ..LayoutConfig::default()
+        };
+        let mut col = TableBordersCollection::new();
+        col.push_table(build_regular_table(
+            0,
+            0.0,
+            0.0,
+            200.0,
+            160.0,
+            2,
+            2,
+            Some(1),
+        ));
+        let out = process_table_borders(make_items(), &mut col, &make_ctx(0, &config, false));
+        let LayoutNode::Table(tbl) = &out.emitted_nodes[0] else {
+            panic!("expected Table");
+        };
+        let has_icon = !tbl.cell_at(1, 0).unwrap().contents.is_empty();
+        let has_diagram = !tbl.cell_at(1, 1).unwrap().contents.is_empty();
+        (has_icon, has_diagram)
+    };
+
+    assert_eq!(
+        run(TableInlineImagePolicy::KeepMeaningfulOnly),
+        (false, true)
+    );
+    assert_eq!(run(TableInlineImagePolicy::KeepAll), (true, true));
+    assert_eq!(run(TableInlineImagePolicy::OmitInCells), (false, false));
 }
 
 #[test]

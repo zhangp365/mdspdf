@@ -56,6 +56,7 @@ fn collect_ast_refs(
         if let Some(id) = node.id() {
             let kind = match node {
                 LayoutNode::Image(_) => "image",
+                LayoutNode::Figure(_) => "figure",
                 LayoutNode::LineArt(_) => "line_art",
                 LayoutNode::List(_) => "list",
                 LayoutNode::Caption(_) => "caption",

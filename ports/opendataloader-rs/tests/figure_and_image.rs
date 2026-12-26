@@ -48,7 +48,7 @@ fn sparse_checkmark_matrix_survives_header_and_footer_shading() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -94,7 +94,7 @@ fn chinese_prose_inside_a_decorated_frame_stays_text() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -102,7 +102,7 @@ fn chinese_prose_inside_a_decorated_frame_stays_text() {
         !doc.pages[0]
             .nodes
             .iter()
-            .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure))
+            .any(|n| matches!(n, LayoutNode::Figure(_)))
     );
     let md = render_document(&doc, &MarkdownConfig::default()).combined_markdown();
     for line in lines {
@@ -149,7 +149,7 @@ fn a_real_table_next_to_chart_ticks_and_a_figure_caption_is_preserved() {
     let doc = layout::analyze_document(
         &make_raw_document(vec![page]),
         &LayoutConfig {
-            detect_vector_figures: true,
+            figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
             ..Default::default()
         },
     );
@@ -245,10 +245,11 @@ fn card_framed_vector_chart_becomes_figure_with_title_only_and_absorbs_ticks_and
         paint_order: PaintOrder::new(10),
         object_slot: Some(ImageSlot::new(0)),
         fingerprint: Some(ImageFingerprint::new(0x1234)),
+        origin: opendataloader_rs::model::ImageOrigin::Embedded,
     }];
 
     let layout_cfg = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         ..LayoutConfig::default()
     };
     let mut layout_doc = layout::analyze_document(&make_raw_document(vec![page]), &layout_cfg);
@@ -256,7 +257,7 @@ fn card_framed_vector_chart_becomes_figure_with_title_only_and_absorbs_ticks_and
     let mut image_count = 0usize;
     for node in &mut layout_doc.pages[0].nodes {
         match node {
-            LayoutNode::LineArt(art) if art.is_figure => {
+            LayoutNode::Figure(art) => {
                 figure_count += 1;
                 art.asset_file = Some("p0001-01.png".to_owned());
             }
@@ -318,6 +319,7 @@ fn repeated_small_logo_across_pages_is_filtered_while_inline_body_images_stay() 
             paint_order: PaintOrder::new(1),
             object_slot: Some(ImageSlot::new(0)),
             fingerprint: Some(logo_fp),
+            origin: opendataloader_rs::model::ImageOrigin::Embedded,
         });
         if idx == 1 {
             page.images.push(ImageBox {
@@ -329,13 +331,14 @@ fn repeated_small_logo_across_pages_is_filtered_while_inline_body_images_stay() 
                 paint_order: PaintOrder::new(2),
                 object_slot: Some(ImageSlot::new(1)),
                 fingerprint: Some(body_fp),
+                origin: opendataloader_rs::model::ImageOrigin::Embedded,
             });
         }
         pages.push(page);
     }
 
     let layout_cfg = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         filter_repeated_logos: true,
         ..LayoutConfig::default()
     };
@@ -415,7 +418,7 @@ fn prose_callout_box_is_not_misclassified_as_vector_figure() {
     )];
 
     let layout_cfg = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         ..LayoutConfig::default()
     };
     let doc = layout::analyze_document(&make_raw_document(vec![page]), &layout_cfg);
@@ -423,7 +426,7 @@ fn prose_callout_box_is_not_misclassified_as_vector_figure() {
         !doc.pages[0]
             .nodes
             .iter()
-            .any(|n| matches!(n, LayoutNode::LineArt(art) if art.is_figure))
+            .any(|n| matches!(n, LayoutNode::Figure(_)))
     );
     let md = render_document(&doc, &MarkdownConfig::default()).combined_markdown();
     assert!(md.contains("seasonal fuel price adjustments"), "{md}");
@@ -470,7 +473,7 @@ fn frameless_bordered_plot_expands_to_include_outside_axis_ticks_and_title() {
     ];
 
     let layout_cfg = LayoutConfig {
-        detect_vector_figures: true,
+        figure_detection: opendataloader_rs::model::FigureDetectionMode::DetectAndIsolate,
         ..LayoutConfig::default()
     };
     let doc = layout::analyze_document(&make_raw_document(vec![page]), &layout_cfg);
@@ -478,7 +481,7 @@ fn frameless_bordered_plot_expands_to_include_outside_axis_ticks_and_title() {
         .nodes
         .iter()
         .find_map(|n| match n {
-            LayoutNode::LineArt(art) if art.is_figure => Some(art),
+            LayoutNode::Figure(art) => Some(art),
             _ => None,
         })
         .expect("expected expanded vector figure");

@@ -2,10 +2,10 @@
 //! PDF image/path boundaries describe drawing operations, not figure boundaries.
 
 use super::{
-    GroupedLine, caption, expand_bbox, group_spans_into_column_lines, is_body_prose, is_near_white,
-    text_guard,
+    GroupedLine, caption, expand_bbox, group_spans_into_column_lines, is_body_prose, text_guard,
 };
 use crate::{
+    layout::color::is_near_white,
     layout::filter::FilteredPage,
     layout::table,
     model::{BBox, StyledSpan},

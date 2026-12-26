@@ -1,9 +1,9 @@
 use super::{TableBordersCollection, find_table_cells_for_bbox, is_diagonal_watermark_span, split};
-use crate::layout::{heading, line, list, paragraph};
+use crate::layout::{color::is_near_white, heading, line, list, paragraph};
 use crate::model::{
-    BBox, Bounded, CellId, FilledRect, ImageNode, LayoutConfig, LayoutNode, LineArtNode, LinkAnnot,
-    NodeId, PageIndex, Paragraph, Rgba, StyledSpan, Table, TableCell, TableCellKind,
-    TablePageSegment, TableRow, TextLine, VectorLine, is_pdf_whitespace,
+    BBox, Bounded, CellId, FilledRect, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
+    LinkAnnot, NodeId, PageIndex, Paragraph, Rgba, StyledSpan, Table, TableCell, TableCellKind,
+    TableInlineImagePolicy, TablePageSegment, TableRow, TextLine, VectorLine, is_pdf_whitespace,
 };
 use std::collections::HashMap;
 
@@ -633,10 +633,12 @@ fn emit_or_demote_table(table: Table, demote_one_cell: bool, out: &mut Vec<Layou
     }
     if table.cells.iter().all(|c| {
         c.text().trim().is_empty()
-            && !c
-                .contents
-                .iter()
-                .any(|n| matches!(n, LayoutNode::Image(_) | LayoutNode::Table(_)))
+            && !c.contents.iter().any(|n| {
+                matches!(
+                    n,
+                    LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::Table(_)
+                )
+            })
     }) {
         return;
     }
@@ -853,7 +855,9 @@ fn build_cell_initial_nodes(
     }
     let mut nodes: Vec<LayoutNode> = lines.into_iter().map(LayoutNode::TextLine).collect();
     for img in images {
-        insert_by_vertical_center(&mut nodes, LayoutNode::Image(img));
+        if should_keep_table_inline_image(&img.image, ctx.config.table_inline_images) {
+            insert_by_vertical_center(&mut nodes, LayoutNode::Image(img));
+        }
     }
     for bbox in line_arts {
         insert_by_vertical_center(
@@ -863,9 +867,6 @@ fn build_cell_initial_nodes(
                 page: ctx.page,
                 bbox,
                 rules: Vec::new(),
-                is_figure: false,
-                alt_text: None,
-                asset_file: None,
             }),
         );
     }
@@ -873,6 +874,24 @@ fn build_cell_initial_nodes(
         insert_by_vertical_center(&mut nodes, nested);
     }
     nodes
+}
+
+fn should_keep_table_inline_image(img: &ImageBox, policy: TableInlineImagePolicy) -> bool {
+    match policy {
+        TableInlineImagePolicy::KeepAll => true,
+        TableInlineImagePolicy::OmitInCells => false,
+        TableInlineImagePolicy::KeepMeaningfulOnly => {
+            let w = img.bbox.width().0.abs();
+            let h = img.bbox.height().0.abs();
+            let min_side = w.min(h);
+            let max_side = w.max(h);
+            min_side >= 36.0
+                && w * h >= 1800.0
+                && max_side <= min_side * 12.0
+                && img.pixel_width >= 40
+                && img.pixel_height >= 40
+        }
+    }
 }
 
 pub(crate) fn insert_by_vertical_center(nodes: &mut Vec<LayoutNode>, item: LayoutNode) {
@@ -2818,10 +2837,6 @@ fn dominant_row_fill_color(row_bbox: BBox, rects: &[FilledRect]) -> Option<Rgba>
     best.map(|(color, _)| color)
 }
 
-fn is_near_white(color: Rgba) -> bool {
-    color.r >= 248 && color.g >= 248 && color.b >= 248
-}
-
 fn header_rows_from_bold(table: &Table, max_scan: usize) -> Option<usize> {
     let flags: Vec<bool> = (0..table.row_count())
         .map(|r| row_is_predominantly_bold(table, r))
@@ -3042,7 +3057,7 @@ pub fn check_neighbor_tables_with_page_boxes(
                     prev_pos = Some((page_idx, node_idx));
                     saw_continuation_marker = false;
                 }
-                LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) => {}
+                LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) | LayoutNode::Figure(_) => {}
                 other if is_continuation_table_marker(other) => {
                     saw_continuation_marker = true;
                 }
@@ -3335,9 +3350,6 @@ fn dummy_empty_node(page: PageIndex) -> LayoutNode {
         page,
         bbox: BBox::default(),
         rules: Vec::new(),
-        is_figure: false,
-        alt_text: None,
-        asset_file: None,
     })
 }
 

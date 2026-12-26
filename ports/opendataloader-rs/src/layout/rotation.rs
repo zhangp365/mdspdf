@@ -191,6 +191,9 @@ impl QuarterTurnFrame {
             LayoutNode::LineArt(art) => {
                 art.bbox = self.inverse_bbox(art.bbox);
             }
+            LayoutNode::Figure(fig) => {
+                fig.bbox = self.inverse_bbox(fig.bbox);
+            }
             LayoutNode::Image(img) => {
                 img.image.bbox = self.inverse_bbox(img.image.bbox);
             }

@@ -1,5 +1,6 @@
 use super::{
     caption,
+    color::is_near_white_fill,
     filter::FilteredPage,
     text_utils::{
         TO_LINE_PROBABILITY_THRESHOLD, count_one_line_probability, is_labeled_line, is_page_label,
@@ -7,9 +8,9 @@ use super::{
     },
 };
 use crate::model::{
-    BBox, Bounded, FilledRect, ImageBox, ImageNode, LayoutConfig, LayoutNode, LineArtNode,
-    LineOrientation, LinkAnnot, PageIndex, Paragraph, Rgba, StyledSpan, TextLine, VectorLine,
-    is_pdf_whitespace, sanitize_uri,
+    BBox, Bounded, FigureNode, FigureOrigin, FilledRect, ImageBox, ImageNode, ImageOrigin,
+    ImageSlot, LayoutConfig, LayoutNode, LineArtNode, LineOrientation, LinkAnnot, PageIndex,
+    Paragraph, StyledSpan, TextLine, VectorLine, is_pdf_whitespace, sanitize_uri,
 };
 
 const VERTICAL_CENTER_TOLERANCE: f32 = 0.2;
@@ -1365,16 +1366,23 @@ fn interleave_images(
             .iter()
             .position(|node| node.bbox().center().1.0 < img_mid)
             .unwrap_or(nodes.len());
-        nodes.insert(
-            insert_pos,
+        let node = if image.origin == ImageOrigin::RasterSubCrop {
+            let source_slot = image.object_slot.unwrap_or_else(|| ImageSlot::new(0));
+            LayoutNode::Figure(FigureNode::new_cropped(
+                page,
+                image.bbox,
+                FigureOrigin::RasterSubCrop { source_slot },
+            ))
+        } else {
             LayoutNode::Image(ImageNode {
                 id: None,
                 page,
                 image,
                 alt_text: None,
                 asset_file: None,
-            }),
-        );
+            })
+        };
+        nodes.insert(insert_pos, node);
     }
     nodes
 }
@@ -1540,10 +1548,6 @@ fn classify_filled_rect(
     FilledRectRole::VisualFigure
 }
 
-fn is_near_white_fill(color: Rgba) -> bool {
-    color.r >= 245 && color.g >= 245 && color.b >= 245
-}
-
 fn is_background_slab(page_box: BBox, bbox: BBox) -> bool {
     let pw = page_box.width().0;
     let ph = page_box.height().0;
@@ -1640,9 +1644,6 @@ fn build_clustered_line_art_node(
         page,
         bbox,
         rules,
-        is_figure: false,
-        alt_text: None,
-        asset_file: None,
     })
 }
 

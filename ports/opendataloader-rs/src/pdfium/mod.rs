@@ -8,6 +8,7 @@ mod objects;
 mod outline;
 mod probe;
 mod raster_text;
+mod rasterizer;
 mod render;
 mod text;
 mod watermark;

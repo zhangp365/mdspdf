@@ -1,24 +1,26 @@
 use crate::{
     layout::{
         caption,
+        color::{is_light_neutral_gray, is_near_white},
         filter::FilteredPage,
         line,
         rotation::QuarterTurnFrame,
         table::{TableExtractionHints, chart_guard},
+        visitor::any_node,
     },
     model::{
-        BBox, Bounded, Caption, FilledRect, ImageBox, ImageFingerprint, LayoutConfig, LayoutNode,
-        LineArtNode, LineOrientation, NodeId, PageIndex, PageStats, PageTextStatus, Paragraph,
-        RawPage, StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
+        BBox, Bounded, Caption, FigureNode, FigureOrigin, FilledRect, LayoutConfig, LayoutNode,
+        LineOrientation, NodeId, PageIndex, PageStats, PageTextStatus, Paragraph, RawPage,
+        StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
     },
 };
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-};
+use std::borrow::Cow;
 
 mod caption_region;
+mod logo_filter;
 mod text_guard;
+
+pub(crate) use logo_filter::prune_document_images;
 
 const MIN_CORE_WIDTH: f32 = 55.0;
 const MIN_CORE_HEIGHT: f32 = 40.0;
@@ -27,10 +29,6 @@ const MIN_FRAME_WIDTH: f32 = 140.0;
 const MIN_FRAME_HEIGHT: f32 = 95.0;
 const MAX_FIGURE_PAGE_RATIO: f32 = 0.88;
 const MAX_ALT_TEXT_CHARS: usize = 200;
-const MAX_LOGO_AREA_RATIO: f32 = 0.04;
-const MAX_LOGO_WIDTH_PT: f32 = 140.0;
-const MAX_LOGO_HEIGHT_PT: f32 = 100.0;
-const MIN_LOGO_REPEAT_PAGES: usize = 3;
 const MIN_VISUAL_FIGURE_SIDE_PT: f32 = 20.0;
 const MIN_COMPOSITE_OVERLAY_ARTS: usize = 10;
 
@@ -49,9 +47,9 @@ struct VerifiedCore {
     bbox: BBox,
 }
 
-/// Only validated regions may take ownership of text and drawing primitives.
 struct AcceptedFigureRegion {
     bbox: BBox,
+    origin: FigureOrigin,
     alt_text: Option<String>,
     caption_anchored: bool,
 }
@@ -96,32 +94,25 @@ pub(super) fn stats_with_rendered_figure_labels(raw: &RawPage, nodes: &[LayoutNo
 }
 
 fn is_rendered_by_figure(nodes: &[LayoutNode], bbox: BBox) -> bool {
-    nodes.iter().any(|node| match node {
-        LayoutNode::LineArt(art) => art.is_figure && art.bbox.contains_box(bbox),
-        LayoutNode::List(list) => list
-            .items
-            .iter()
-            .any(|item| is_rendered_by_figure(&item.contents, bbox)),
-        LayoutNode::Table(table) => table
-            .cells
-            .iter()
-            .any(|cell| is_rendered_by_figure(&cell.contents, bbox)),
-        LayoutNode::HeaderFooter(hf) => is_rendered_by_figure(&hf.contents, bbox),
-        _ => false,
-    })
+    any_node(
+        nodes,
+        true,
+        |node| matches!(node, LayoutNode::Figure(fig) if fig.bbox.contains_box(bbox)),
+    )
 }
 
 pub(crate) fn extract_page_caption_figures(
     filtered: &mut FilteredPage,
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
-    if !config.detect_vector_figures {
+    if !config.detect_figures() {
         return Vec::new();
     }
     let regions: Vec<_> = caption_region::collect_caption_figures(filtered, &filtered.spans)
         .into_iter()
         .map(|bbox| AcceptedFigureRegion {
             bbox,
+            origin: FigureOrigin::CaptionedComposite,
             alt_text: extract_figure_title(bbox, &filtered.spans),
             caption_anchored: true,
         })
@@ -154,7 +145,7 @@ pub(crate) fn extract_page_vector_figures(
     hints: &TableExtractionHints,
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
-    if !config.detect_vector_figures {
+    if !config.detect_figures() {
         return Vec::new();
     }
     let all_spans = collect_all_available_spans(&filtered.spans, table_nodes);
@@ -207,6 +198,7 @@ pub(crate) fn extract_page_vector_figures(
         })
         .map(|bbox| AcceptedFigureRegion {
             bbox,
+            origin: FigureOrigin::VectorPlot,
             alt_text: extract_figure_title(bbox, &all_spans),
             caption_anchored: false,
         })
@@ -365,35 +357,6 @@ fn collect_node_spans(node: &LayoutNode, out: &mut Vec<StyledSpan>) {
     }
 }
 
-pub(crate) fn prune_document_images(
-    raw_pages: &[RawPage],
-    page_boxes: &[Option<BBox>],
-    page_nodes: &mut [Vec<LayoutNode>],
-    config: &LayoutConfig,
-) {
-    for nodes in page_nodes.iter_mut() {
-        deduplicate_page_images(nodes);
-    }
-    if !config.filter_repeated_logos || raw_pages.len() < MIN_LOGO_REPEAT_PAGES {
-        return;
-    }
-    let repeated_keys = find_repeated_logo_keys(raw_pages);
-    let repeated_slots = find_repeated_margin_logo_slots(raw_pages, page_boxes);
-    if repeated_keys.is_empty() && repeated_slots.is_empty() {
-        return;
-    }
-    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
-        let page_box = page_boxes.get(idx).copied().flatten();
-        nodes
-            .retain(|node| !is_repeated_logo_node(node, page_box, &repeated_keys, &repeated_slots));
-    }
-}
-
-/// 视觉页切图兜底：仅对 `is_visual_only && !needs_ocr` 的页面生效。
-/// 常规位图页直接复用 export.rs 原图导出；多图拼接/叠加矢量图形的整页
-/// 视觉页与无图无图表节点的全页矢量图（地图/示意图）合并/生成单个
-/// `LineArtNode { is_figure: true }`，交由 export.rs 一次性渲染落盘。
-/// 不改变常规图文混排页的 `MAX_FIGURE_PAGE_RATIO` 防误框保护。
 pub(crate) fn ensure_visual_page_figures(
     raw_pages: &[RawPage],
     page_boxes: &[Option<BBox>],
@@ -520,15 +483,9 @@ fn merge_single_page_composite_images(
     for (idx, node) in std::mem::take(nodes).into_iter().enumerate() {
         while next_ins < insertions.len() && insertions[next_ins].0 == idx {
             let bbox = insertions[next_ins].1;
-            rebuilt.push(LayoutNode::LineArt(LineArtNode {
-                id: Some(NodeId(*next_id)),
-                page,
-                bbox,
-                rules: Vec::new(),
-                is_figure: true,
-                alt_text: None,
-                asset_file: None,
-            }));
+            let mut fig = FigureNode::new_cropped(page, bbox, FigureOrigin::TiledImages);
+            fig.id = Some(NodeId(*next_id));
+            rebuilt.push(LayoutNode::Figure(fig));
             *next_id += 1;
             next_ins += 1;
         }
@@ -624,22 +581,23 @@ pub(crate) fn absorb_overlay_labels_in_cropped_images(
     page_nodes: &mut [Vec<LayoutNode>],
 ) {
     for (idx, nodes) in page_nodes.iter_mut().enumerate() {
-        if raw_pages.get(idx).is_some_and(|raw| {
-            raw.stats.has_ocr_text_layer || raw.stats.needs_ocr || raw.stats.is_visual_only
-        }) {
+        let Some(raw) = raw_pages.get(idx) else {
+            continue;
+        };
+        if raw.stats.has_ocr_text_layer || raw.stats.needs_ocr || raw.stats.is_visual_only {
             continue;
         }
+        let page_area = raw.effective_box().area().max(1.0);
         let crop_boxes: Vec<BBox> = nodes
             .iter()
             .filter_map(|node| match node {
-                LayoutNode::Image(img)
-                    if img.image.fingerprint.is_none()
-                        && img.image.object_slot.is_some()
-                        && img.image.area_ratio < 0.75
-                        && img.image.bbox.width().0 >= 60.0
-                        && img.image.bbox.height().0 >= 60.0 =>
+                LayoutNode::Figure(fig)
+                    if matches!(fig.origin, FigureOrigin::RasterSubCrop { .. })
+                        && fig.bbox.area() < page_area * 0.75
+                        && fig.bbox.width().0 >= 60.0
+                        && fig.bbox.height().0 >= 60.0 =>
                 {
-                    Some(img.image.bbox)
+                    Some(fig.bbox)
                 }
                 _ => None,
             })
@@ -735,35 +693,11 @@ fn ensure_single_visual_page(
 }
 
 fn contains_image_node(nodes: &[LayoutNode]) -> bool {
-    nodes.iter().any(|node| match node {
-        LayoutNode::Image(_) => true,
-        LayoutNode::List(list) => list
-            .items
-            .iter()
-            .any(|item| contains_image_node(&item.contents)),
-        LayoutNode::Table(table) => table
-            .cells
-            .iter()
-            .any(|cell| contains_image_node(&cell.contents)),
-        LayoutNode::HeaderFooter(hf) => contains_image_node(&hf.contents),
-        _ => false,
-    })
+    any_node(nodes, true, |node| matches!(node, LayoutNode::Image(_)))
 }
 
 fn contains_figure_line_art(nodes: &[LayoutNode]) -> bool {
-    nodes.iter().any(|node| match node {
-        LayoutNode::LineArt(art) => art.is_figure,
-        LayoutNode::List(list) => list
-            .items
-            .iter()
-            .any(|item| contains_figure_line_art(&item.contents)),
-        LayoutNode::Table(table) => table
-            .cells
-            .iter()
-            .any(|cell| contains_figure_line_art(&cell.contents)),
-        LayoutNode::HeaderFooter(hf) => contains_figure_line_art(&hf.contents),
-        _ => false,
-    })
+    any_node(nodes, true, |node| matches!(node, LayoutNode::Figure(_)))
 }
 
 fn remove_image_nodes(nodes: &mut Vec<LayoutNode>) {
@@ -823,15 +757,9 @@ fn insert_visual_figure_node(
     nodes: &mut Vec<LayoutNode>,
     next_id: &mut usize,
 ) {
-    let node = LayoutNode::LineArt(LineArtNode {
-        id: Some(NodeId(*next_id)),
-        page,
-        bbox,
-        rules: Vec::new(),
-        is_figure: true,
-        alt_text: None,
-        asset_file: None,
-    });
+    let mut fig = FigureNode::new_cropped(page, bbox, FigureOrigin::FullPageVisual);
+    fig.id = Some(NodeId(*next_id));
+    let node = LayoutNode::Figure(fig);
     *next_id += 1;
     let mid_y = bbox.center().1.0;
     let insert_pos = nodes
@@ -2045,16 +1973,16 @@ fn consume_figures_and_build_nodes(
         }
     }
     let mut nodes = Vec::with_capacity(figure_boxes.len());
-    for AcceptedFigureRegion { bbox, alt_text, .. } in regions {
-        nodes.push(LayoutNode::LineArt(LineArtNode {
-            id: None,
-            page: filtered.page,
-            bbox,
-            rules: Vec::new(),
-            is_figure: true,
-            alt_text,
-            asset_file: None,
-        }));
+    for AcceptedFigureRegion {
+        bbox,
+        origin,
+        alt_text,
+        ..
+    } in regions
+    {
+        let mut fig = FigureNode::new_cropped(filtered.page, bbox, origin);
+        fig.alt_text = alt_text;
+        nodes.push(LayoutNode::Figure(fig));
     }
     filtered.spans = std::mem::take(&mut filtered.spans)
         .into_iter()
@@ -2323,193 +2251,6 @@ fn clean_alt_text(raw: &str) -> String {
     }
 }
 
-fn deduplicate_page_images(nodes: &mut Vec<LayoutNode>) {
-    let mut kept_indices: Vec<usize> = Vec::new();
-    let mut drop_mask = vec![false; nodes.len()];
-    for (idx, node) in nodes.iter().enumerate() {
-        let LayoutNode::Image(img) = node else {
-            continue;
-        };
-        let mut replaced = false;
-        for slot in &mut kept_indices {
-            let LayoutNode::Image(prev) = &nodes[*slot] else {
-                continue;
-            };
-            if images_heavily_overlap(prev.image.bbox, img.image.bbox) {
-                let cur_score = (
-                    img.image.paint_order.value(),
-                    u64::from(img.image.pixel_width) * u64::from(img.image.pixel_height),
-                );
-                let prev_score = (
-                    prev.image.paint_order.value(),
-                    u64::from(prev.image.pixel_width) * u64::from(prev.image.pixel_height),
-                );
-                if cur_score > prev_score {
-                    drop_mask[*slot] = true;
-                    *slot = idx;
-                } else {
-                    drop_mask[idx] = true;
-                }
-                replaced = true;
-                break;
-            }
-        }
-        if !replaced {
-            kept_indices.push(idx);
-        }
-    }
-    let mut cursor = 0usize;
-    nodes.retain(|_| {
-        let keep = !drop_mask[cursor];
-        cursor += 1;
-        keep
-    });
-}
-
-fn images_heavily_overlap(a: BBox, b: BBox) -> bool {
-    let inter = a.overlap_area(b);
-    if inter <= 0.0 {
-        return false;
-    }
-    let min_area = a.area().min(b.area()).max(1.0);
-    let union_area = (a.area() + b.area() - inter).max(1.0);
-    inter / min_area >= 0.85 && inter / union_area >= 0.80
-}
-
-type LogoKey = (ImageFingerprint, u32, u32);
-
-#[derive(Clone, Copy)]
-struct MarginLogoSlot {
-    is_header: bool,
-    mirror_x: f32,
-    edge_y: f32,
-    width: f32,
-    height: f32,
-}
-
-impl MarginLogoSlot {
-    fn from_image(img: &ImageBox, page_box: BBox) -> Option<Self> {
-        let b = img.bbox;
-        if img.area_ratio >= MAX_LOGO_AREA_RATIO
-            || b.width().0 >= MAX_LOGO_WIDTH_PT
-            || b.height().0 >= MAX_LOGO_HEIGHT_PT
-        {
-            return None;
-        }
-        let page_h = page_box.height().0;
-        let page_w = page_box.width().0;
-        if page_h <= 100.0 || page_w <= 100.0 {
-            return None;
-        }
-        let band = page_h * 0.14;
-        let dist_top = (page_box.top.0 - b.top.0).max(0.0);
-        let dist_bot = (b.bottom.0 - page_box.bottom.0).max(0.0);
-        let (is_header, edge_y) = if b.bottom.0 >= page_box.top.0 - band {
-            (true, dist_top)
-        } else if b.top.0 <= page_box.bottom.0 + band {
-            (false, dist_bot)
-        } else {
-            return None;
-        };
-        let left_margin = (b.left.0 - page_box.left.0).max(0.0);
-        let right_margin = (page_box.right.0 - b.right.0).max(0.0);
-        Some(Self {
-            is_header,
-            mirror_x: left_margin.min(right_margin),
-            edge_y,
-            width: b.width().0,
-            height: b.height().0,
-        })
-    }
-
-    fn matches(self, other: Self) -> bool {
-        self.is_header == other.is_header
-            && (self.mirror_x - other.mirror_x).abs() <= 10.0
-            && (self.edge_y - other.edge_y).abs() <= 12.0
-            && (self.width - other.width).abs() <= 6.0
-            && (self.height - other.height).abs() <= 6.0
-    }
-}
-
-fn find_repeated_margin_logo_slots(
-    raw_pages: &[RawPage],
-    page_boxes: &[Option<BBox>],
-) -> Vec<MarginLogoSlot> {
-    let mut clusters: Vec<(MarginLogoSlot, usize)> = Vec::new();
-    for (idx, page) in raw_pages.iter().enumerate() {
-        let Some(page_box) = page_boxes.get(idx).copied().flatten() else {
-            continue;
-        };
-        let mut hit_clusters = vec![false; clusters.len()];
-        for img in &page.images {
-            let Some(slot) = MarginLogoSlot::from_image(img, page_box) else {
-                continue;
-            };
-            if let Some(ci) = clusters.iter().position(|(rep, _)| rep.matches(slot)) {
-                if !hit_clusters[ci] {
-                    hit_clusters[ci] = true;
-                    clusters[ci].1 += 1;
-                }
-            } else {
-                clusters.push((slot, 1));
-                hit_clusters.push(true);
-            }
-        }
-    }
-    clusters
-        .into_iter()
-        .filter_map(|(slot, count)| (count >= MIN_LOGO_REPEAT_PAGES).then_some(slot))
-        .collect()
-}
-
-fn find_repeated_logo_keys(raw_pages: &[RawPage]) -> HashSet<LogoKey> {
-    let mut page_hits: HashMap<LogoKey, usize> = HashMap::new();
-    for page in raw_pages {
-        let mut seen_on_page: HashSet<LogoKey> = HashSet::new();
-        for img in &page.images {
-            if let Some(key) = small_logo_key_from_box(img) {
-                seen_on_page.insert(key);
-            }
-        }
-        for key in seen_on_page {
-            *page_hits.entry(key).or_insert(0) += 1;
-        }
-    }
-    page_hits
-        .into_iter()
-        .filter_map(|(key, count)| (count >= MIN_LOGO_REPEAT_PAGES).then_some(key))
-        .collect()
-}
-
-fn small_logo_key_from_box(img: &ImageBox) -> Option<LogoKey> {
-    let b = img.bbox;
-    if img.area_ratio >= MAX_LOGO_AREA_RATIO
-        || b.width().0 >= MAX_LOGO_WIDTH_PT
-        || b.height().0 >= MAX_LOGO_HEIGHT_PT
-    {
-        return None;
-    }
-    let fp = img.fingerprint?;
-    Some((fp, img.pixel_width, img.pixel_height))
-}
-
-fn is_repeated_logo_node(
-    node: &LayoutNode,
-    page_box: Option<BBox>,
-    repeated: &HashSet<LogoKey>,
-    repeated_slots: &[MarginLogoSlot],
-) -> bool {
-    let LayoutNode::Image(img) = node else {
-        return false;
-    };
-    if small_logo_key_from_box(&img.image).is_some_and(|key| repeated.contains(&key)) {
-        return true;
-    }
-    page_box
-        .and_then(|pb| MarginLogoSlot::from_image(&img.image, pb))
-        .is_some_and(|slot| repeated_slots.iter().any(|rep| rep.matches(slot)))
-}
-
 fn overlaps_any_table(bbox: BBox, table_boxes: &[BBox]) -> bool {
     table_boxes
         .iter()
@@ -2541,22 +2282,12 @@ fn is_trailing_prose_fragment(text: &str) -> bool {
     starts_lower || trimmed.split_whitespace().count() >= 4
 }
 
-fn is_near_white(color: crate::model::Rgba) -> bool {
-    color.r >= 248 && color.g >= 248 && color.b >= 248
-}
-
-fn is_light_neutral_gray(color: crate::model::Rgba) -> bool {
-    let min_c = color.r.min(color.g).min(color.b);
-    let max_c = color.r.max(color.g).max(color.b);
-    min_c >= 224 && max_c.saturating_sub(min_c) <= 8
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{
-        FillGeometry, FontSize, ImageNode, LooseBBox, PageIndex, PageStats, PageTextStatus,
-        PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
+        FillGeometry, FontSize, ImageBox, ImageNode, ImageOrigin, LooseBBox, PageIndex, PageStats,
+        PageTextStatus, PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
     };
 
     fn make_span(
@@ -2714,10 +2445,7 @@ mod tests {
             filtered.spans.push(span);
         }
         let mut used = vec![false; filtered.lines.len()];
-        let config = LayoutConfig {
-            detect_vector_figures: true,
-            ..Default::default()
-        };
+        let config = LayoutConfig::default();
         let figures = extract_page_vector_figures(
             &mut filtered,
             &mut used,
@@ -2726,11 +2454,7 @@ mod tests {
             &TableExtractionHints::default(),
             &config,
         );
-        assert!(
-            figures
-                .iter()
-                .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure))
-        );
+        assert!(figures.iter().any(|n| matches!(n, LayoutNode::Figure(_))));
         assert!(
             figures.iter().any(
                 |n| matches!(n, LayoutNode::Caption(c) if c.paragraph.text().contains("图23"))
@@ -2803,10 +2527,7 @@ mod tests {
                 rejected_chart_boxes: vec![BBox::new(60.0, 230.0, 410.0, 430.0)],
                 ..Default::default()
             };
-            let config = LayoutConfig {
-                detect_vector_figures: true,
-                ..Default::default()
-            };
+            let config = LayoutConfig::default();
             let mut used = vec![false; filtered.lines.len()];
             let figures = extract_page_vector_figures(
                 &mut filtered,
@@ -2817,9 +2538,9 @@ mod tests {
                 &config,
             );
             assert!(
-                figures.iter().any(
-                    |n| matches!(n, LayoutNode::LineArt(a) if a.is_figure && a.bbox.left.0 >= 220.0)
-                ),
+                figures
+                    .iter()
+                    .any(|n| matches!(n, LayoutNode::Figure(f) if f.bbox.left.0 >= 220.0)),
                 "numeric_axes={numeric_axes}"
             );
             assert!(
@@ -2870,16 +2591,13 @@ mod tests {
             rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 400.0, 430.0)],
             ..Default::default()
         };
-        let cfg = LayoutConfig {
-            detect_vector_figures: true,
-            ..LayoutConfig::default()
-        };
+        let cfg = LayoutConfig::default();
         let figures =
             extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
         assert!(
-            figures.iter().any(
-                |n| matches!(n,LayoutNode::LineArt(a) if a.is_figure && a.bbox.left.0 >=190.0)
-            )
+            figures
+                .iter()
+                .any(|n| matches!(n, LayoutNode::Figure(f) if f.bbox.left.0 >= 190.0))
         );
         assert!(
             filtered
@@ -2913,10 +2631,7 @@ mod tests {
             rejected_chart_boxes: vec![BBox::new(80.0, 300.0, 220.0, 410.0)],
             ..Default::default()
         };
-        let cfg = LayoutConfig {
-            detect_vector_figures: true,
-            ..LayoutConfig::default()
-        };
+        let cfg = LayoutConfig::default();
         let figures =
             extract_page_vector_figures(&mut filtered, &mut [], &mut Vec::new(), &[], &hints, &cfg);
         assert!(figures.is_empty());
@@ -2960,6 +2675,7 @@ mod tests {
             &mut Vec::new(),
             vec![AcceptedFigureRegion {
                 bbox: BBox::new(60.0, 400.0, 300.0, 675.0),
+                origin: FigureOrigin::VectorPlot,
                 alt_text: None,
                 caption_anchored: false,
             }],
@@ -2999,6 +2715,7 @@ mod tests {
             &mut Vec::new(),
             vec![AcceptedFigureRegion {
                 bbox: BBox::new(70.0, 200.0, 400.0, 450.0),
+                origin: FigureOrigin::VectorPlot,
                 alt_text: None,
                 caption_anchored: false,
             }],
@@ -3035,6 +2752,7 @@ mod tests {
             &mut Vec::new(),
             vec![AcceptedFigureRegion {
                 bbox,
+                origin: FigureOrigin::VectorPlot,
                 alt_text,
                 caption_anchored: false,
             }],
@@ -3052,8 +2770,8 @@ mod tests {
         crate::layout::assign_document_node_ids(&mut pages);
         caption::process_captions(&mut pages[0]);
         let figure_id = pages[0].iter().find_map(|n| {
-            if let LayoutNode::LineArt(a) = n {
-                a.id
+            if let LayoutNode::Figure(f) = n {
+                f.id
             } else {
                 None
             }
@@ -3072,10 +2790,7 @@ mod tests {
             "Organization for Economic Cooperation and Development (OECD)".into();
         filtered.spans[3].text = "commercial inventories of crude oil and other liquids".into();
         let mut used = vec![false; filtered.lines.len()];
-        let config = LayoutConfig {
-            detect_vector_figures: true,
-            ..LayoutConfig::default()
-        };
+        let config = LayoutConfig::default();
         let figures = extract_page_vector_figures(
             &mut filtered,
             &mut used,
@@ -3092,10 +2807,7 @@ mod tests {
         let mut filtered = make_three_panel_line_chart_page();
         let mut used_lines = vec![false; filtered.lines.len()];
         let mut table_nodes = Vec::new();
-        let config = LayoutConfig {
-            detect_vector_figures: true,
-            ..LayoutConfig::default()
-        };
+        let config = LayoutConfig::default();
         let figures = extract_page_vector_figures(
             &mut filtered,
             &mut used_lines,
@@ -3105,8 +2817,8 @@ mod tests {
             &config,
         );
         assert_eq!(figures.len(), 1);
-        let LayoutNode::LineArt(fig) = &figures[0] else {
-            panic!("expected LineArt figure");
+        let LayoutNode::Figure(fig) = &figures[0] else {
+            panic!("expected Figure node");
         };
         assert!(fig.bbox.left.0 <= 105.0 && fig.bbox.right.0 >= 745.0);
         assert!(fig.bbox.top.0 >= 460.0 && fig.bbox.top.0 < 475.0);
@@ -3163,6 +2875,7 @@ mod tests {
             paint_order: PaintOrder::default(),
             object_slot: None,
             fingerprint: None,
+            origin: ImageOrigin::Embedded,
         }
     }
 
@@ -3191,19 +2904,16 @@ mod tests {
             crate::scan::reconcile_document_readability(&mut doc),
             crate::model::DocumentReadabilityKind::BornDigital
         );
-        let cfg = LayoutConfig {
-            detect_vector_figures: true,
-            ..LayoutConfig::default()
-        };
+        let cfg = LayoutConfig::default();
         let layout = crate::layout::analyze_document(&doc, &cfg);
         let visual = &layout.pages[3];
         assert!(visual.stats.is_visual_only);
         assert!(!visual.stats.needs_ocr);
-        let figures: Vec<&LineArtNode> = visual
+        let figures: Vec<&FigureNode> = visual
             .nodes
             .iter()
             .filter_map(|n| match n {
-                LayoutNode::LineArt(art) if art.is_figure => Some(art),
+                LayoutNode::Figure(fig) => Some(fig),
                 _ => None,
             })
             .collect();
@@ -3214,7 +2924,7 @@ mod tests {
                 !layout.pages[idx]
                     .nodes
                     .iter()
-                    .any(|n| matches!(n, LayoutNode::LineArt(a) if a.is_figure)),
+                    .any(|n| matches!(n, LayoutNode::Figure(_))),
                 "正文页不应被兜底切图"
             );
         }
@@ -3269,10 +2979,10 @@ mod tests {
         let mut next_id = 100usize;
         ensure_visual_page_figures(&pages, &[None::<BBox>], &mut nodes, &mut next_id);
         assert_eq!(nodes[0].len(), 1, "多图拼接封面应合并为单个合成切图");
-        let LayoutNode::LineArt(art) = &nodes[0][0] else {
-            panic!("expected composite LineArt");
+        let LayoutNode::Figure(fig) = &nodes[0][0] else {
+            panic!("expected composite Figure");
         };
-        assert!(art.is_figure);
-        assert!((art.bbox.area() / (600.0 * 800.0) - 1.0).abs() < 1e-3);
+        assert_eq!(fig.origin, FigureOrigin::FullPageVisual);
+        assert!((fig.bbox.area() / (600.0 * 800.0) - 1.0).abs() < 1e-3);
     }
 }

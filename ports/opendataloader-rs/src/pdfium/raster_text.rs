@@ -1,7 +1,7 @@
 use super::{
-    export::{ImageData, render_page_crop},
     geom::PageGeometry,
     handles::Page,
+    rasterizer::{RasterPixels, render_page_crop},
 };
 use crate::model::{AssetExportConfig, ExportedPixelFormat, ExtractError};
 
@@ -12,12 +12,13 @@ pub(super) fn contains_text_bands(page: &Page<'_>) -> Result<bool, ExtractError>
     let geometry = PageGeometry::read(page);
     let thumbnail = render_page_crop(
         page,
+        None,
         &geometry,
         geometry.effective_box(),
         &AssetExportConfig::default(),
         THUMBNAIL_MAX_PIXELS,
     )?;
-    let Some(ImageData {
+    let Some(RasterPixels {
         width,
         height,
         format: ExportedPixelFormat::Rgb8,

@@ -42,7 +42,7 @@ fn collect_leaf_contents(nodes: &[LayoutNode], out: &mut Vec<String>) {
                 }
             }
             LayoutNode::HeaderFooter(hf) => collect_leaf_contents(&hf.contents, out),
-            LayoutNode::Image(_) | LayoutNode::LineArt(_) => {}
+            LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::LineArt(_) => {}
         }
     }
 }

@@ -182,14 +182,21 @@ fn collect_images(
                 &mut image.alt_text,
                 ImageKind::Embedded,
             ),
-            LayoutNode::LineArt(art) => (
-                art.page,
-                art.id,
-                art.bbox,
-                &art.asset_file,
-                &mut art.alt_text,
-                ImageKind::VectorFigure,
-            ),
+            LayoutNode::Figure(fig) => {
+                let kind = if fig.is_vector_figure() {
+                    ImageKind::VectorFigure
+                } else {
+                    ImageKind::Embedded
+                };
+                (
+                    fig.page,
+                    fig.id,
+                    fig.bbox,
+                    &fig.asset_file,
+                    &mut fig.alt_text,
+                    kind,
+                )
+            }
             LayoutNode::List(list) => {
                 for item in &mut list.items {
                     collect_images(

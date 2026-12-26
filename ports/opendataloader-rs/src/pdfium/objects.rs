@@ -4,7 +4,7 @@ use super::{
     handles::Page,
 };
 use crate::model::{
-    BBox, FillGeometry, FillRule, FilledRect, ImageBox, ImageFingerprint, ImageSlot,
+    BBox, FillGeometry, FillRule, FilledRect, ImageBox, ImageFingerprint, ImageOrigin, ImageSlot,
     LineOrientation, PaintOrder, PolygonPath, Pt, Rgba, VectorLine,
 };
 use std::{
@@ -343,6 +343,7 @@ fn extract_image_object(
         paint_order,
         object_slot: Some(object_slot),
         fingerprint,
+        origin: ImageOrigin::Embedded,
     })
 }
 
