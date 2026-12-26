@@ -303,6 +303,15 @@ pub(super) fn upright_page(page: &RawPage) -> Cow<'_, RawPage> {
     for image in &mut page.images {
         image.bbox = frame.forward_bbox(image.bbox);
     }
+    for cand in &mut page.raster_candidates {
+        cand.bbox = frame.forward_bbox(cand.bbox);
+        for line in &mut cand.grid_lines {
+            *line = frame.forward_line(line);
+        }
+        for res in &mut cand.residual_boxes {
+            *res = frame.forward_bbox(*res);
+        }
+    }
     for link in &mut page.links {
         link.bbox = frame.forward_bbox(link.bbox);
     }

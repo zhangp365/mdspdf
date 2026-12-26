@@ -3,10 +3,11 @@ mod bordered_refine;
 pub(crate) mod chart_guard;
 pub mod cluster;
 pub mod grid;
+pub(crate) mod proposers;
 mod rotated;
 pub mod split;
 
-use crate::layout::{figure, filter::FilteredPage};
+use crate::layout::{features, filter::FilteredPage};
 pub use crate::markdown::{render_gfm_table, render_html_table};
 use crate::model::{
     BBox, CellId, ImageNode, LayoutConfig, LayoutNode, RotationDeg, StyledSpan, Table, TableMethod,
@@ -342,53 +343,7 @@ pub fn extract_page_tables(
     extract_page_tables_with_hints(filtered, used_lines, config).0
 }
 
-const CAD_LARGE_SHEET_MIN_LONG_SIDE_PT: f32 = 1100.0;
-const CAD_LARGE_SHEET_MIN_SHORT_SIDE_PT: f32 = 800.0;
-const CAD_LARGE_SHEET_MIN_AREA_PT2: f32 = 1_200_000.0;
-const CAD_EXTREME_LINE_COUNT: usize = 1500;
-const CAD_HARD_LINE_LIMIT: usize = 5000;
-const CAD_REGULAR_GRID_MAX_AXES: usize = 160;
-const CAD_REGULAR_GRID_MAX_LINE_ARTS: usize = 150;
-const CAD_LARGE_SHEET_VECTOR_THRESHOLD: usize = 300;
-
-fn is_dense_regular_table_lines(filtered: &FilteredPage) -> bool {
-    if filtered.lines.len() >= CAD_HARD_LINE_LIMIT
-        || filtered.line_arts.len() >= CAD_REGULAR_GRID_MAX_LINE_ARTS
-    {
-        return false;
-    }
-    let mut axes: Vec<(bool, i32)> = filtered
-        .lines
-        .iter()
-        .map(|l| {
-            let b = l.bbox();
-            let is_h = l.orientation == crate::model::LineOrientation::Horizontal;
-            let coord = if is_h { b.center().1.0 } else { b.center().0.0 };
-            (is_h, (coord * 0.5).round() as i32)
-        })
-        .collect();
-    axes.sort_unstable();
-    axes.dedup();
-    axes.len() <= CAD_REGULAR_GRID_MAX_AXES
-}
-
-pub(crate) fn is_cad_blueprint_page(filtered: &FilteredPage) -> bool {
-    let w = filtered.page_box.width().0;
-    let h = filtered.page_box.height().0;
-    let long_side = w.max(h);
-    let short_side = w.min(h);
-    let area = w * h;
-    if filtered.lines.len() >= CAD_EXTREME_LINE_COUNT && !is_dense_regular_table_lines(filtered) {
-        return true;
-    }
-    let is_large_format = long_side >= CAD_LARGE_SHEET_MIN_LONG_SIDE_PT
-        && short_side >= CAD_LARGE_SHEET_MIN_SHORT_SIDE_PT
-        && area >= CAD_LARGE_SHEET_MIN_AREA_PT2;
-    if !is_large_format {
-        return false;
-    }
-    filtered.lines.len() + filtered.line_arts.len() >= CAD_LARGE_SHEET_VECTOR_THRESHOLD
-}
+pub(crate) use features::is_cad_blueprint_page;
 
 pub fn extract_page_tables_with_hints(
     filtered: &mut FilteredPage,
@@ -438,58 +393,6 @@ pub(super) fn extract_upright_page_tables_with_hints(
     mark_table_interior_lines(&output.emitted_nodes, &filtered.lines, used_lines);
     unpack_remaining_items(output.remaining_items, filtered);
     (output.emitted_nodes, hints)
-}
-
-/// Filled form outlines can pass through the loose font boxes of field labels.
-/// Protect their connected rules before underlining/strikethrough consumes them.
-pub(crate) fn protect_filled_form_rules(filtered: &FilteredPage) -> Vec<bool> {
-    if is_cad_blueprint_page(filtered) {
-        return Vec::new();
-    }
-    let has_outline = filtered.rects.iter().any(|r| {
-        matches!(r.geometry, crate::model::FillGeometry::OpaqueApprox)
-            && r.bbox.width().0 >= 40.0
-            && r.bbox.height().0 >= 40.0
-    });
-    if !has_outline {
-        return Vec::new();
-    }
-    let mut protected = vec![false; filtered.lines.len()];
-    for grid in detect_filtered_page_grids(filtered, &protected) {
-        if grid.table.is_one_cell_table()
-            || !filtered.rects.iter().any(|r| {
-                matches!(r.geometry, crate::model::FillGeometry::OpaqueApprox)
-                    && grid.table.bbox.intersection_percent(r.bbox) > 0.95
-                    && r.bbox.area() < grid.table.bbox.area() * 1.25
-            })
-        {
-            continue;
-        }
-        for i in grid.used_line_indices {
-            protected[i] = true;
-        }
-    }
-    protected
-}
-
-fn detect_filtered_page_grids(
-    filtered: &FilteredPage,
-    used_lines: &[bool],
-) -> Vec<grid::DetectedGrid> {
-    detect_filtered_page_grids_with_rejected(filtered, used_lines).0
-}
-
-pub(crate) fn caption_protected_table_boxes(filtered: &FilteredPage) -> Vec<BBox> {
-    let used_lines = vec![false; filtered.lines.len()];
-    let grids = detect_filtered_page_grids(filtered, &used_lines);
-    let mut collection = TableBordersCollection::from_grids(grids);
-    collect_ruled_and_shaded_tables(filtered, &used_lines, &mut collection);
-    collection
-        .entries()
-        .iter()
-        .filter(|entry| chart_guard::has_tabular_cell_content(&entry.table, &filtered.spans))
-        .map(|entry| entry.table.bbox)
-        .collect()
 }
 
 fn detect_filtered_page_grids_with_rejected(
@@ -593,7 +496,7 @@ fn build_table_collection_with_hints(
 
 fn collect_framed_chart_boxes(filtered: &FilteredPage, one_cell_frames: &[BBox]) -> Vec<BBox> {
     let mut candidates: Vec<BBox> = one_cell_frames.to_vec();
-    for frame in figure::detect_rect_frames(&filtered.lines) {
+    for frame in features::detect_rect_frames(&filtered.lines) {
         if !candidates.iter().any(|b| b.is_close_to(frame, 3.0)) {
             candidates.push(frame);
         }
@@ -765,7 +668,7 @@ fn push_cluster_tables(
     }
 }
 
-fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputItem> {
+pub(crate) fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputItem> {
     let page = filtered.page;
     let spans = std::mem::take(&mut filtered.spans);
     let images = std::mem::take(&mut filtered.images);
@@ -785,7 +688,10 @@ fn pack_filtered_items(filtered: &mut FilteredPage) -> Vec<bordered::TableInputI
     items
 }
 
-fn unpack_remaining_items(items: Vec<bordered::TableInputItem>, filtered: &mut FilteredPage) {
+pub(crate) fn unpack_remaining_items(
+    items: Vec<bordered::TableInputItem>,
+    filtered: &mut FilteredPage,
+) {
     for item in items {
         match item {
             bordered::TableInputItem::Span(s) => filtered.spans.push(s),
@@ -796,7 +702,11 @@ fn unpack_remaining_items(items: Vec<bordered::TableInputItem>, filtered: &mut F
     }
 }
 
-fn mark_table_interior_lines(nodes: &[LayoutNode], lines: &[VectorLine], used_lines: &mut [bool]) {
+pub(crate) fn mark_table_interior_lines(
+    nodes: &[LayoutNode],
+    lines: &[VectorLine],
+    used_lines: &mut [bool],
+) {
     let table_boxes: Vec<BBox> = nodes
         .iter()
         .filter_map(|node| match node {
@@ -865,7 +775,7 @@ mod cad_guard_tests {
                 }
             }
         }
-        assert!(lines.len() >= CAD_EXTREME_LINE_COUNT);
+        assert!(lines.len() >= 1500);
         let filtered = FilteredPage {
             page: PageIndex::from_zero_based(0),
             page_box: BBox::new(0.0, 0.0, 595.0, 842.0),
@@ -873,6 +783,7 @@ mod cad_guard_tests {
             lines,
             rects: Vec::new(),
             images: Vec::new(),
+            raster_candidates: Vec::new(),
             line_arts: Vec::new(),
             chart_line_arts: Vec::new(),
             links: Vec::new(),

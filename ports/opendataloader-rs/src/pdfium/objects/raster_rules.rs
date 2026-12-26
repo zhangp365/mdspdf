@@ -1,6 +1,6 @@
 use super::{Affine2D, ImageBox, PageGeometry, ffi, read_object_matrix};
 use crate::{
-    model::{BBox, ImageOrigin, ImageSlot, LineOrientation, Pt, Rgba, TextSpan, VectorLine},
+    model::{BBox, ImageSlot, LineOrientation, Pt, RawRasterCandidate, Rgba, TextSpan, VectorLine},
     pdfium::handles::Bitmap,
 };
 use std::{ffi::c_void, ptr::NonNull};
@@ -577,16 +577,14 @@ fn pad_crop_avoiding_outside_text(
     padded
 }
 
-pub(in crate::pdfium) fn apply_with_text(
+pub(in crate::pdfium) fn probe_with_text(
     candidates: &[RasterRules],
     texts: &[TextSpan],
     page_box: BBox,
     is_ocr_layered: bool,
-    lines: &mut Vec<VectorLine>,
-    images: &mut Vec<ImageBox>,
-) {
+) -> Vec<RawRasterCandidate> {
     if candidates.is_empty() || is_ocr_layered {
-        return;
+        return Vec::new();
     }
     let visible_texts: Vec<&TextSpan> = texts
         .iter()
@@ -597,49 +595,50 @@ pub(in crate::pdfium) fn apply_with_text(
         .map(|span| span.text.chars().filter(|c| !c.is_whitespace()).count())
         .sum();
     if visible_chars < 10 {
-        return;
+        return Vec::new();
     }
     let page_area = page_box.area().max(1.0);
-    let mut remove_slots: Vec<ImageSlot> = Vec::new();
-    let mut replacement_images: Vec<ImageBox> = Vec::new();
+    let mut probed = Vec::new();
     for candidate in candidates {
-        let (grid_lines, grid_boxes) = collect_verified_grid_lines(candidate, &visible_texts);
-        if !grid_lines.is_empty() {
-            lines.extend(grid_lines);
-        } else {
-            collect_numeric_table_lines(candidate, texts, lines);
+        let (mut grid_lines, grid_boxes) = collect_verified_grid_lines(candidate, &visible_texts);
+        if grid_lines.is_empty() {
+            collect_numeric_table_lines(candidate, texts, &mut grid_lines);
         }
-        if !candidate.is_white_background
-            || visible_chars < 15
-            || candidate.bbox.area() < page_area * 0.50
+        let mut residual_boxes = Vec::new();
+        let mut should_strip_source = false;
+        if candidate.is_white_background
+            && visible_chars >= 15
+            && candidate.bbox.area() >= page_area * 0.50
         {
-            continue;
+            let residuals = candidate
+                .grid
+                .as_ref()
+                .map(|grid| {
+                    extract_residual_boxes(
+                        grid,
+                        candidate.bbox,
+                        page_box,
+                        &grid_boxes,
+                        &visible_texts,
+                    )
+                })
+                .unwrap_or_default();
+            residual_boxes = filter_residual_boxes(&residuals, &grid_boxes, &visible_texts);
+            should_strip_source = (!grid_boxes.is_empty() || residual_boxes.is_empty())
+                && candidate.image_slot.is_some();
         }
-        let residuals = candidate
-            .grid
-            .as_ref()
-            .map(|grid| {
-                extract_residual_boxes(grid, candidate.bbox, page_box, &grid_boxes, &visible_texts)
-            })
-            .unwrap_or_default();
-        let filtered_residuals = filter_residual_boxes(&residuals, &grid_boxes, &visible_texts);
-        let should_strip = !grid_boxes.is_empty() || filtered_residuals.is_empty();
-        if should_strip && let Some(slot) = candidate.image_slot {
-            remove_slots.push(slot);
-            if let Some(orig) = images.iter().find(|img| img.object_slot == Some(slot)) {
-                for &res_box in &filtered_residuals {
-                    replacement_images.push(build_cropped_image(orig, res_box, page_area));
-                }
-            }
+        if !grid_lines.is_empty() || !residual_boxes.is_empty() || should_strip_source {
+            probed.push(RawRasterCandidate {
+                source_slot: candidate.image_slot,
+                bbox: candidate.bbox,
+                is_white_background: candidate.is_white_background,
+                grid_lines,
+                residual_boxes,
+                should_strip_source,
+            });
         }
     }
-    if !remove_slots.is_empty() {
-        images.retain(|img| {
-            img.object_slot
-                .is_none_or(|slot| !remove_slots.contains(&slot))
-        });
-        images.extend(replacement_images);
-    }
+    probed
 }
 
 fn collect_verified_grid_lines(
@@ -854,22 +853,6 @@ fn filter_residual_boxes(
             !covered_by_text
         })
         .collect()
-}
-
-fn build_cropped_image(orig: &ImageBox, crop_box: BBox, page_area: f32) -> ImageBox {
-    let w_ratio = (crop_box.width().0 / orig.bbox.width().0.max(1.0)).clamp(0.0, 1.0);
-    let h_ratio = (crop_box.height().0 / orig.bbox.height().0.max(1.0)).clamp(0.0, 1.0);
-    ImageBox {
-        bbox: crop_box,
-        pixel_width: ((orig.pixel_width as f32 * w_ratio).round() as u32).max(1),
-        pixel_height: ((orig.pixel_height as f32 * h_ratio).round() as u32).max(1),
-        area_ratio: crop_box.area() / page_area,
-        has_transparency: orig.has_transparency,
-        paint_order: orig.paint_order,
-        object_slot: orig.object_slot,
-        fingerprint: None,
-        origin: ImageOrigin::RasterSubCrop,
-    }
 }
 
 fn collect_numeric_table_lines(

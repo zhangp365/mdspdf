@@ -2,6 +2,11 @@ use crate::{
     layout::{
         caption,
         color::{is_light_neutral_gray, is_near_white},
+        features::{
+            BaseLine, PageFeatures, coalesce_adjacent_same_color_rects, detect_rect_frames,
+            group_spans_into_column_lines, group_spans_into_lines, is_body_prose,
+            is_prose_sentence,
+        },
         filter::FilteredPage,
         line,
         rotation::QuarterTurnFrame,
@@ -11,13 +16,14 @@ use crate::{
     model::{
         BBox, Bounded, Caption, FigureNode, FigureOrigin, FilledRect, LayoutConfig, LayoutNode,
         LineOrientation, NodeId, PageIndex, PageStats, PageTextStatus, Paragraph, RawPage,
-        StyledSpan, VectorLine, VisualPageKind, is_pdf_whitespace,
+        StyledSpan, VisualPageKind, is_pdf_whitespace,
     },
 };
 use std::borrow::Cow;
 
 mod caption_region;
 mod logo_filter;
+pub(crate) mod proposers;
 mod text_guard;
 
 pub(crate) use logo_filter::prune_document_images;
@@ -47,11 +53,12 @@ struct VerifiedCore {
     bbox: BBox,
 }
 
-struct AcceptedFigureRegion {
-    bbox: BBox,
-    origin: FigureOrigin,
-    alt_text: Option<String>,
-    caption_anchored: bool,
+pub(crate) struct AcceptedFigureRegion {
+    pub bbox: BBox,
+    pub origin: FigureOrigin,
+    pub alt_text: Option<String>,
+    pub caption_anchored: bool,
+    pub is_framed_card: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -101,42 +108,96 @@ fn is_rendered_by_figure(nodes: &[LayoutNode], bbox: BBox) -> bool {
     )
 }
 
-pub(crate) fn extract_page_caption_figures(
+pub(crate) fn materialize_figure_regions(
     filtered: &mut FilteredPage,
+    used_lines: &mut [bool],
+    table_nodes: &mut Vec<LayoutNode>,
+    regions: Vec<AcceptedFigureRegion>,
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
-    if !config.detect_figures() {
-        return Vec::new();
-    }
-    let regions: Vec<_> = caption_region::collect_caption_figures(filtered, &filtered.spans)
-        .into_iter()
-        .map(|bbox| AcceptedFigureRegion {
-            bbox,
-            origin: FigureOrigin::CaptionedComposite,
-            alt_text: extract_figure_title(bbox, &filtered.spans),
-            caption_anchored: true,
-        })
-        .collect();
-    if regions.is_empty() {
-        return Vec::new();
-    }
-    let mut used_lines = vec![false; filtered.lines.len()];
-    let nodes = consume_figures_and_build_nodes(
-        filtered,
-        &mut used_lines,
-        &mut Vec::new(),
-        regions,
-        config,
-    );
-    let mut line_index = 0;
-    filtered.lines.retain(|_| {
-        let keep = !used_lines[line_index];
-        line_index += 1;
-        keep
-    });
-    nodes
+    consume_figures_and_build_nodes(filtered, used_lines, table_nodes, regions, config)
 }
 
+pub(super) fn propose_vector_figure_regions(
+    features: &PageFeatures<'_>,
+    config: &LayoutConfig,
+) -> Vec<AcceptedFigureRegion> {
+    if !config.detect_figures() || features.is_cad_blueprint {
+        return Vec::new();
+    }
+    let filtered = features.filtered;
+    let all_spans = &filtered.spans;
+    let table_boxes: Vec<BBox> = features
+        .detected_grids
+        .iter()
+        .filter(|g| !g.table.is_one_cell_table())
+        .map(|g| g.table.bbox)
+        .collect();
+    let mut rejected_boxes = features.rejected_chart_grids.clone();
+    for &frame in &features.framed_chart_boxes {
+        if !rejected_boxes.iter().any(|b| b.is_close_to(frame, 3.0)) {
+            rejected_boxes.push(frame);
+        }
+    }
+    let frames = collect_candidate_frames_from_features(features, all_spans, &table_boxes);
+    let mut seeds = collect_plot_seeds_from_features(
+        features,
+        all_spans,
+        &table_boxes,
+        &rejected_boxes,
+        &frames,
+    );
+    if seeds.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let protected = &features.protected_text;
+    let protected_boxes: Vec<BBox> = protected.all().collect();
+    seeds = split_coarse_seeds(seeds, &protected_boxes, filtered, all_spans);
+    if seeds.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let cores = cluster_and_verify_cores(
+        filtered,
+        &features.coalesced_rects,
+        all_spans,
+        &seeds,
+        &protected_boxes,
+    );
+    if cores.is_empty() && frames.is_empty() {
+        return Vec::new();
+    }
+    let figure_boxes = build_figure_boxes(
+        filtered,
+        all_spans,
+        &table_boxes,
+        &frames,
+        &cores,
+        &protected_boxes,
+    );
+    figure_boxes
+        .into_iter()
+        .filter(|&bbox| {
+            !has_prose_paragraphs(bbox, all_spans, 2)
+                && !protected
+                    .headings
+                    .iter()
+                    .any(|h| h.intersection_percent(bbox) > 0.15)
+                && !protected
+                    .multi_line_prose
+                    .iter()
+                    .any(|p| p.intersection_percent(bbox) > 0.20)
+        })
+        .map(|bbox| AcceptedFigureRegion {
+            bbox,
+            origin: FigureOrigin::VectorPlot,
+            alt_text: extract_figure_title(bbox, all_spans),
+            caption_anchored: false,
+            is_framed_card: frames.iter().any(|&f| f.is_close_to(bbox, 4.0)),
+        })
+        .collect()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn extract_page_vector_figures(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
@@ -149,13 +210,15 @@ pub(crate) fn extract_page_vector_figures(
         return Vec::new();
     }
     let all_spans = collect_all_available_spans(&filtered.spans, table_nodes);
+    let coalesced_rects = coalesce_adjacent_same_color_rects(&filtered.rects);
     let frames = collect_candidate_frames(filtered, &all_spans, table_boxes, hints);
     let mut seeds = collect_plot_seeds(
         filtered,
         used_lines,
+        &coalesced_rects,
         &all_spans,
         table_boxes,
-        hints,
+        &hints.rejected_chart_boxes,
         &frames,
     );
     if seeds.is_empty() && frames.is_empty() {
@@ -168,7 +231,13 @@ pub(crate) fn extract_page_vector_figures(
     if seeds.is_empty() && frames.is_empty() {
         return Vec::new();
     }
-    let cores = cluster_and_verify_cores(filtered, &all_spans, &seeds, &protected_boxes);
+    let cores = cluster_and_verify_cores(
+        filtered,
+        &coalesced_rects,
+        &all_spans,
+        &seeds,
+        &protected_boxes,
+    );
     if cores.is_empty() && frames.is_empty() {
         return Vec::new();
     }
@@ -201,6 +270,7 @@ pub(crate) fn extract_page_vector_figures(
             origin: FigureOrigin::VectorPlot,
             alt_text: extract_figure_title(bbox, &all_spans),
             caption_anchored: false,
+            is_framed_card: frames.iter().any(|&f| f.is_close_to(bbox, 4.0)),
         })
         .collect();
     drop(all_spans);
@@ -576,79 +646,6 @@ fn composite_swallows_body_content(crop: BBox, nodes: &[LayoutNode]) -> bool {
     false
 }
 
-pub(crate) fn absorb_overlay_labels_in_cropped_images(
-    raw_pages: &[RawPage],
-    page_nodes: &mut [Vec<LayoutNode>],
-) {
-    for (idx, nodes) in page_nodes.iter_mut().enumerate() {
-        let Some(raw) = raw_pages.get(idx) else {
-            continue;
-        };
-        if raw.stats.has_ocr_text_layer || raw.stats.needs_ocr || raw.stats.is_visual_only {
-            continue;
-        }
-        let page_area = raw.effective_box().area().max(1.0);
-        let crop_boxes: Vec<BBox> = nodes
-            .iter()
-            .filter_map(|node| match node {
-                LayoutNode::Figure(fig)
-                    if matches!(fig.origin, FigureOrigin::RasterSubCrop { .. })
-                        && fig.bbox.area() < page_area * 0.75
-                        && fig.bbox.width().0 >= 60.0
-                        && fig.bbox.height().0 >= 60.0 =>
-                {
-                    Some(fig.bbox)
-                }
-                _ => None,
-            })
-            .collect();
-        if crop_boxes.is_empty() {
-            continue;
-        }
-        nodes.retain(|node| !is_overlay_label_inside_crops(node, &crop_boxes));
-    }
-}
-
-fn is_overlay_label_inside_crops(node: &LayoutNode, crop_boxes: &[BBox]) -> bool {
-    let (bbox, line_count, char_count) = match node {
-        LayoutNode::Paragraph(para) if !para.is_code_block => {
-            let text = para.text();
-            let trimmed = text.trim();
-            if para.lines.len() >= 2 && is_prose_sentence(trimmed) {
-                return false;
-            }
-            let chars = trimmed.chars().filter(|c| !is_pdf_whitespace(*c)).count();
-            (para.bbox, para.lines.len(), chars)
-        }
-        LayoutNode::Heading(heading) => {
-            let text = heading.paragraph.text();
-            let trimmed = text.trim();
-            if heading.paragraph.font_size().0 >= 14.5
-                || text_guard::has_section_heading_prefix(trimmed)
-            {
-                return false;
-            }
-            let chars = trimmed.chars().filter(|c| !is_pdf_whitespace(*c)).count();
-            (heading.bbox(), heading.paragraph.lines.len(), chars)
-        }
-        LayoutNode::TextLine(line) => {
-            let chars = line
-                .text()
-                .chars()
-                .filter(|c| !is_pdf_whitespace(*c))
-                .count();
-            (line.bbox, 1, chars)
-        }
-        _ => return false,
-    };
-    if line_count > 3 || char_count == 0 || char_count > 120 {
-        return false;
-    }
-    crop_boxes
-        .iter()
-        .any(|&crop| crop.contains_center_of(bbox) && bbox.intersection_percent(crop) >= 0.85)
-}
-
 fn visual_page_box(raw: &RawPage) -> BBox {
     let frame = QuarterTurnFrame::for_page(raw);
     frame.forward_bbox(raw.effective_box())
@@ -769,6 +766,27 @@ fn insert_visual_figure_node(
     nodes.insert(insert_pos, node);
 }
 
+fn collect_candidate_frames_from_features(
+    features: &PageFeatures<'_>,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) -> Vec<BBox> {
+    let page_area = features.page_box.area().max(1.0);
+    let mut frames: Vec<BBox> = Vec::new();
+    for &frame in features
+        .one_cell_frames
+        .iter()
+        .chain(features.rect_frames.iter())
+    {
+        if is_valid_card_frame(frame, page_area, all_spans, table_boxes)
+            && !frames.iter().any(|b| b.is_close_to(frame, 3.0))
+        {
+            frames.push(frame);
+        }
+    }
+    frames
+}
+
 fn collect_candidate_frames(
     filtered: &FilteredPage,
     all_spans: &[StyledSpan],
@@ -814,68 +832,36 @@ fn is_valid_card_frame(
         .any(|tb| tb.intersection_percent(frame) > 0.15 || frame.intersection_percent(*tb) > 0.15)
 }
 
-pub(crate) fn detect_rect_frames(lines: &[VectorLine]) -> Vec<BBox> {
-    let mut horizontals: Vec<VectorLine> = Vec::new();
-    let mut verticals: Vec<VectorLine> = Vec::new();
-    for &line in lines {
-        match line.orientation {
-            LineOrientation::Horizontal if line.length().0 >= MIN_FRAME_WIDTH => {
-                horizontals.push(line);
-            }
-            LineOrientation::Vertical if line.length().0 >= MIN_FRAME_HEIGHT => {
-                verticals.push(line);
-            }
-            _ => {}
-        }
-    }
-    let mut frames = Vec::new();
-    for (i, top) in horizontals.iter().enumerate() {
-        let top_y = top.start.1.0;
-        let x0 = top.start.0.0.min(top.end.0.0);
-        let x1 = top.start.0.0.max(top.end.0.0);
-        for bot in horizontals.iter().skip(i + 1) {
-            let bot_y = bot.start.1.0;
-            let bx0 = bot.start.0.0.min(bot.end.0.0);
-            let bx1 = bot.start.0.0.max(bot.end.0.0);
-            let (y_lo, y_hi) = if bot_y < top_y {
-                (bot_y, top_y)
-            } else {
-                (top_y, bot_y)
-            };
-            if y_hi - y_lo < MIN_FRAME_HEIGHT || (x0 - bx0).abs() > 4.0 || (x1 - bx1).abs() > 4.0 {
-                continue;
-            }
-            let has_left = verticals.iter().any(|v| {
-                let vx = v.start.0.0;
-                let vy0 = v.start.1.0.min(v.end.1.0);
-                let vy1 = v.start.1.0.max(v.end.1.0);
-                (vx - x0).abs() <= 4.0 && vy0 <= y_lo + 4.0 && vy1 >= y_hi - 4.0
-            });
-            let has_right = verticals.iter().any(|v| {
-                let vx = v.start.0.0;
-                let vy0 = v.start.1.0.min(v.end.1.0);
-                let vy1 = v.start.1.0.max(v.end.1.0);
-                (vx - x1).abs() <= 4.0 && vy0 <= y_lo + 4.0 && vy1 >= y_hi - 4.0
-            });
-            if has_left && has_right {
-                frames.push(BBox::new(x0.min(bx0), y_lo, x1.max(bx1), y_hi));
-            }
-        }
-    }
-    frames
+fn collect_plot_seeds_from_features(
+    features: &PageFeatures<'_>,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+    rejected_chart_boxes: &[BBox],
+    frames: &[BBox],
+) -> Vec<PlotSeed> {
+    collect_plot_seeds(
+        features.filtered,
+        &features.used_lines,
+        &features.coalesced_rects,
+        all_spans,
+        table_boxes,
+        rejected_chart_boxes,
+        frames,
+    )
 }
 
 fn collect_plot_seeds(
     filtered: &FilteredPage,
     used_lines: &[bool],
+    coalesced_rects: &[FilledRect],
     all_spans: &[StyledSpan],
     table_boxes: &[BBox],
-    hints: &TableExtractionHints,
+    rejected_chart_boxes: &[BBox],
     frames: &[BBox],
 ) -> Vec<PlotSeed> {
     let page_area = filtered.page_box.area().max(1.0);
     let mut seeds = Vec::new();
-    for &bbox in &hints.rejected_chart_boxes {
+    for &bbox in rejected_chart_boxes {
         if !overlaps_any_table(bbox, table_boxes) {
             seeds.push(PlotSeed {
                 bbox,
@@ -902,8 +888,7 @@ fn collect_plot_seeds(
             });
         }
     }
-    let coalesced_rects = chart_guard::coalesce_adjacent_same_color_rects(&filtered.rects);
-    for rect in &coalesced_rects {
+    for rect in coalesced_rects {
         if is_chart_fill_rect(rect, page_area, all_spans, table_boxes) {
             seeds.push(PlotSeed {
                 bbox: rect.bbox,
@@ -1121,6 +1106,7 @@ fn is_on_frame_border(line_box: BBox, frames: &[BBox]) -> bool {
 
 fn cluster_and_verify_cores(
     filtered: &FilteredPage,
+    coalesced_rects: &[FilledRect],
     all_spans: &[StyledSpan],
     seeds: &[PlotSeed],
     prose: &[BBox],
@@ -1159,7 +1145,7 @@ fn cluster_and_verify_cores(
         }
         let has_ticks = has_nearby_axis_ticks(bbox, all_spans);
         let strong_signal = has_rejected
-            || chart_guard::has_chart_bar_rects(bbox, &filtered.rects)
+            || chart_guard::has_chart_bar_rects_with_coalesced(bbox, coalesced_rects)
             || chart_guard::has_chart_area_polygons(bbox, &filtered.rects)
             || ((line_art_count >= 3 || colored_rect_count >= 3)
                 && (has_ticks || grid_line_count >= 3))
@@ -1252,13 +1238,12 @@ fn text_area_ratio(bbox: BBox, spans: &[StyledSpan]) -> f32 {
     (text_area / area).clamp(0.0, 1.0)
 }
 
-fn is_cjk_character(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
-}
-
 fn has_prose_paragraphs(region: BBox, spans: &[StyledSpan], min_lines: usize) -> bool {
     let lines = group_spans_into_column_lines(region, spans);
-    if !text_guard::consecutive_prose_blocks(&lines).is_empty() {
+    if !text_guard::collect_protected_regions(&lines)
+        .multi_line_prose
+        .is_empty()
+    {
         return true;
     }
     let mut in_note_block = false;
@@ -1717,7 +1702,7 @@ fn absorb_top_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) -> 
         box_acc.top.0 + 92.0,
     );
     let lines = group_spans_into_column_lines(probe, ctx.all_spans);
-    let mut above_lines: Vec<&GroupedLine> = lines
+    let mut above_lines: Vec<&BaseLine> = lines
         .iter()
         .filter(|line| {
             let horiz_ok = line.bbox.right.0 >= box_acc.left.0 - 24.0
@@ -1765,7 +1750,7 @@ fn absorb_bottom_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) 
         box_acc.bottom.0 + 2.0,
     );
     let lines = group_spans_into_lines(probe, ctx.all_spans);
-    let mut below_lines: Vec<&GroupedLine> = lines
+    let mut below_lines: Vec<&BaseLine> = lines
         .iter()
         .filter(|line| {
             line.bbox.top.0 <= box_acc.bottom.0 + 2.0
@@ -1811,7 +1796,7 @@ fn estimate_inner_font_size(region: BBox, spans: &[StyledSpan]) -> f32 {
     sizes[sizes.len() / 2]
 }
 
-fn has_tight_same_size_line_above(above_lines: &[&GroupedLine], idx: usize) -> bool {
+fn has_tight_same_size_line_above(above_lines: &[&BaseLine], idx: usize) -> bool {
     let Some(next) = above_lines.get(idx + 1) else {
         return false;
     };
@@ -1822,11 +1807,7 @@ fn has_tight_same_size_line_above(above_lines: &[&GroupedLine], idx: usize) -> b
         && (next.font_size - cur.font_size).abs() <= 1.2
 }
 
-fn has_unabsorbable_continuation_above(
-    above_lines: &[&GroupedLine],
-    idx: usize,
-    page_w: f32,
-) -> bool {
+fn has_unabsorbable_continuation_above(above_lines: &[&BaseLine], idx: usize, page_w: f32) -> bool {
     if !has_tight_same_size_line_above(above_lines, idx) {
         return false;
     }
@@ -1930,7 +1911,16 @@ fn consume_figures_and_build_nodes(
     for line in column_lines {
         let trimmed = line.text.trim();
         let is_hard_protected = protected.overlaps_hard_protected(line.bbox, 0.25);
-        let role = if caption::is_figure_caption_text(trimmed)
+        let is_card_internal_source = caption::is_source_or_note_line(trimmed)
+            && !caption::is_figure_caption_text(trimmed)
+            && regions.iter().any(|region| {
+                region.is_framed_card
+                    && !region.caption_anchored
+                    && region.bbox.contains_center_of(line.bbox)
+            });
+        let role = if is_card_internal_source {
+            FigureTextRole::Label
+        } else if caption::is_figure_caption_text(trimmed)
             || caption::is_source_or_note_line(trimmed)
         {
             FigureTextRole::Caption
@@ -2060,153 +2050,10 @@ fn consume_figures_and_build_nodes(
     nodes
 }
 
-fn is_body_prose(text: &str) -> bool {
-    let text = text.trim();
-    if caption::is_figure_caption_text(text) || caption::is_source_or_note_line(text) {
-        return false;
-    }
-    let chars = text.chars().count();
-    let cjk = text
-        .chars()
-        .filter(|&c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
-        .count();
-    let alpha = text.chars().filter(|c| c.is_alphabetic()).count();
-    let spaces = text.chars().filter(|c| c.is_whitespace()).count();
-    // Chinese prose has no word spaces. Count characters rather than UTF-8 bytes.
-    (cjk * 2 >= chars
-        && (cjk >= 36 || (cjk >= 18 && text.contains(['，', '。', '；', '！', '？']))))
-        || (chars >= 48 && alpha * 10 >= chars * 6 && spaces >= 6)
-}
-
-struct GroupedLine {
-    bbox: BBox,
-    baseline: f32,
-    font_size: f32,
-    is_bold: bool,
-    text: String,
-    segments: Vec<String>,
-}
-
-fn group_spans_into_column_lines(region: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine> {
-    let rows = group_spans_into_rows(region, spans);
-    let mut out = Vec::with_capacity(rows.len());
-    for mut row in rows {
-        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-        let mut chunk: Vec<&StyledSpan> = vec![row[0]];
-        let mut prev_right = row[0].bbox.right.0;
-        for span in row.into_iter().skip(1) {
-            let split_gap = (span.font_size.0.max(8.0) * 2.0).max(20.0);
-            if span.bbox.left.0 - prev_right > split_gap {
-                out.push(build_grouped_line(std::mem::take(&mut chunk)));
-            }
-            prev_right = prev_right.max(span.bbox.right.0);
-            chunk.push(span);
-        }
-        if !chunk.is_empty() {
-            out.push(build_grouped_line(chunk));
-        }
-    }
-    out
-}
-
-fn group_spans_into_lines(region: BBox, spans: &[StyledSpan]) -> Vec<GroupedLine> {
-    group_spans_into_rows(region, spans)
-        .into_iter()
-        .map(build_grouped_line)
-        .collect()
-}
-
-fn group_spans_into_rows(region: BBox, spans: &[StyledSpan]) -> Vec<Vec<&StyledSpan>> {
-    let mut inside: Vec<&StyledSpan> = spans
-        .iter()
-        .filter(|s| {
-            !s.is_whitespace_only()
-                && expand_bbox(region, 2.0, 2.0, 2.0, 2.0).contains_center_of(s.bbox)
-        })
-        .collect();
-    if inside.is_empty() {
-        return Vec::new();
-    }
-    inside.sort_by(|a, b| {
-        b.baseline
-            .0
-            .total_cmp(&a.baseline.0)
-            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
-    });
-    let mut rows: Vec<Vec<&StyledSpan>> = Vec::new();
-    for span in inside {
-        if let Some(last) = rows.last_mut() {
-            let ref_span = last[0];
-            let tol = ref_span.font_size.0.min(span.font_size.0).max(5.0) * 0.55;
-            // Rotated word labels share an origin row without forming prose.
-            if ref_span.rotation.0.to_radians().sin().abs() < 0.1
-                && span.rotation.0.to_radians().sin().abs() < 0.1
-                && (ref_span.baseline.0 - span.baseline.0).abs() <= tol
-            {
-                last.push(span);
-                continue;
-            }
-        }
-        rows.push(vec![span]);
-    }
-    rows
-}
-
-fn build_grouped_line(mut row: Vec<&StyledSpan>) -> GroupedLine {
-    row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-    let mut bbox = row[0].bbox;
-    let mut text = String::new();
-    let mut segments: Vec<String> = Vec::new();
-    let mut current_seg = String::new();
-    let mut prev_right: Option<f32> = None;
-    let mut bold_chars = 0usize;
-    let mut total_chars = 0usize;
-    let mut max_size = 0.0_f32;
-    for span in &row {
-        bbox = bbox.union(span.bbox);
-        max_size = max_size.max(span.font_size.0);
-        let chars = span.text.chars().filter(|&c| !is_pdf_whitespace(c)).count();
-        total_chars += chars;
-        if span.is_bold {
-            bold_chars += chars;
-        }
-        if let Some(pr) = prev_right {
-            let gap = span.bbox.left.0 - pr;
-            if gap > span.font_size.0.max(8.0) * 2.5 && !current_seg.trim().is_empty() {
-                segments.push(current_seg.trim().to_string());
-                current_seg.clear();
-            } else if gap > span.font_size.0 * 0.18
-                && !current_seg.ends_with(' ')
-                && !span.text.starts_with(' ')
-            {
-                current_seg.push(' ');
-            }
-            if gap > span.font_size.0 * 0.18 && !text.ends_with(' ') && !span.text.starts_with(' ')
-            {
-                text.push(' ');
-            }
-        }
-        text.push_str(&span.text);
-        current_seg.push_str(&span.text);
-        prev_right = Some(span.bbox.right.0);
-    }
-    if !current_seg.trim().is_empty() {
-        segments.push(current_seg.trim().to_string());
-    }
-    GroupedLine {
-        bbox,
-        baseline: row[0].baseline.0,
-        font_size: max_size,
-        is_bold: total_chars > 0 && bold_chars * 2 >= total_chars,
-        text,
-        segments,
-    }
-}
-
 fn extract_figure_title(region: BBox, spans: &[StyledSpan]) -> Option<String> {
     let lines = group_spans_into_lines(region, spans);
     let top_cutoff = region.top.0 - region.height().0 * 0.35;
-    let candidates: Vec<&GroupedLine> = lines
+    let candidates: Vec<&BaseLine> = lines
         .iter()
         .filter(|line| {
             let trimmed = line.text.trim();
@@ -2266,10 +2113,6 @@ fn expand_bbox(bbox: BBox, left: f32, bottom: f32, right: f32, top: f32) -> BBox
     )
 }
 
-fn is_prose_sentence(text: &str) -> bool {
-    text.len() >= 55 && (text.ends_with('.') || text.contains(". "))
-}
-
 fn is_trailing_prose_fragment(text: &str) -> bool {
     let trimmed = text.trim();
     if !(trimmed.ends_with('.') || trimmed.ends_with('。')) {
@@ -2287,7 +2130,7 @@ mod tests {
     use super::*;
     use crate::model::{
         FillGeometry, FontSize, ImageBox, ImageNode, ImageOrigin, LooseBBox, PageIndex, PageStats,
-        PageTextStatus, PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode,
+        PageTextStatus, PaintOrder, Pt, Rgba, RotationDeg, TextFormat, TextRenderMode, VectorLine,
     };
 
     fn make_span(
@@ -2413,6 +2256,7 @@ mod tests {
             line_arts: Vec::new(),
             chart_line_arts,
             images: Vec::new(),
+            raster_candidates: Vec::new(),
             links: Vec::new(),
             replacement_char_ratio: 0.0,
             hidden_text: crate::model::HiddenTextAudit::default(),
@@ -2678,6 +2522,7 @@ mod tests {
                 origin: FigureOrigin::VectorPlot,
                 alt_text: None,
                 caption_anchored: false,
+                is_framed_card: false,
             }],
             &LayoutConfig::default(),
         );
@@ -2718,6 +2563,7 @@ mod tests {
                 origin: FigureOrigin::VectorPlot,
                 alt_text: None,
                 caption_anchored: false,
+                is_framed_card: false,
             }],
             &LayoutConfig::default(),
         );
@@ -2755,6 +2601,7 @@ mod tests {
                 origin: FigureOrigin::VectorPlot,
                 alt_text,
                 caption_anchored: false,
+                is_framed_card: false,
             }],
             &LayoutConfig::default(),
         );
@@ -2841,6 +2688,7 @@ mod tests {
             rects: Vec::new(),
             line_arts: Vec::new(),
             images: Vec::new(),
+            raster_candidates: Vec::new(),
             links: Vec::new(),
             stats,
         }

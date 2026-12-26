@@ -975,6 +975,7 @@ mod tests {
             rects: Vec::new(),
             line_arts: Vec::new(),
             images: Vec::new(),
+            raster_candidates: Vec::new(),
             links: Vec::new(),
             stats,
         }

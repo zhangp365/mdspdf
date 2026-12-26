@@ -23,14 +23,74 @@ use crate::{
     layout,
     markdown::{DocumentOutput, MarkdownConfig, render_document},
     model::{
-        AssetExportConfig, DocumentReadabilityKind, ExtractError, ImageAssetSink, LayoutConfig,
-        PageIndex, PageTextStatus, PdfPrimitiveSource, RawDocument, RawPage, VisualPageKind,
+        AssetExportConfig, DocumentReadabilityKind, ExtractError, ImageAssetSink, ImageBox,
+        ImageSlot, LayoutConfig, PageIndex, PageTextStatus, PdfPrimitiveSource, RawDocument,
+        RawPage, RawRasterCandidate, VisualPageKind,
     },
     scan::{evaluate_page_content_with_annotations, reconcile_document_readability},
 };
 use geom::PageGeometry;
 use handles::{Bitmap, Document, FormFillEnv, LibrarySession, Page, TextPage, load_error};
-use std::{ffi::c_ulong, path::Path};
+use std::{borrow::Cow, ffi::c_ulong, path::Path};
+
+const MAX_CACHED_PAGES: usize = 24;
+
+struct PageSessionCache<'a> {
+    pages: Vec<Option<Page<'a>>>,
+    watermark_indices: Vec<Vec<i32>>,
+    geometries: Vec<PageGeometry>,
+}
+
+impl<'a> PageSessionCache<'a> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            pages: Vec::with_capacity(capacity),
+            watermark_indices: Vec::with_capacity(capacity),
+            geometries: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn push(
+        &mut self,
+        page: Option<Page<'a>>,
+        watermark_indices: Vec<i32>,
+        geometry: PageGeometry,
+    ) {
+        self.pages.push(page);
+        self.watermark_indices.push(watermark_indices);
+        self.geometries.push(geometry);
+    }
+
+    fn take_or_load(
+        &mut self,
+        document: &'a Document<'a>,
+        slot: usize,
+        page_index: PageIndex,
+        filter_watermarks: bool,
+    ) -> Result<(Page<'a>, PageGeometry), ExtractError> {
+        if let Some(page) = self.pages.get_mut(slot).and_then(Option::take)
+            && let Some(&geometry) = self.geometries.get(slot)
+        {
+            return Ok((page, geometry));
+        }
+        let raw_index = i32::try_from(page_index.zero_based())
+            .map_err(|_| ExtractError::Operation("page index overflow"))?;
+        let page = Page::load(document, raw_index)?;
+        if filter_watermarks {
+            if let Some(indices) = self.watermark_indices.get(slot) {
+                watermark::disable_object_indices(&page, indices);
+            } else {
+                watermark::disable_visual_watermarks(&page);
+            }
+        }
+        let geometry = self
+            .geometries
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| PageGeometry::read(&page));
+        Ok((page, geometry))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageCount(pub u32);
@@ -178,10 +238,19 @@ fn analyze_export_and_render(
     asset_config: &AssetExportConfig,
     sink: &mut dyn ImageAssetSink,
 ) -> Result<DocumentOutput, ExtractError> {
-    let (raw, readability) = extract_document(document, pages, layout_config.filter_watermarks)?;
+    let form_env = FormFillEnv::init(document);
+    let (raw, readability, mut cache) = extract_document_with_cache(
+        document,
+        form_env.as_ref(),
+        pages,
+        layout_config.filter_watermarks,
+        true,
+    )?;
     let mut layout_doc = layout::analyze_document(&raw, layout_config);
     export::export_document_assets(
         document,
+        form_env.as_ref(),
+        &mut cache,
         &raw.pages,
         readability,
         &mut layout_doc,
@@ -215,15 +284,36 @@ fn extract_document(
     pages: Option<&[PageIndex]>,
     filter_watermarks: bool,
 ) -> Result<(RawDocument, DocumentReadabilityKind), ExtractError> {
+    let form_env = FormFillEnv::init(document);
+    let (raw, readability, _) =
+        extract_document_with_cache(document, form_env.as_ref(), pages, filter_watermarks, false)?;
+    Ok((raw, readability))
+}
+
+fn extract_document_with_cache<'a>(
+    document: &'a Document<'a>,
+    form_env: Option<&FormFillEnv<'a>>,
+    pages: Option<&[PageIndex]>,
+    filter_watermarks: bool,
+    keep_handles_for_export: bool,
+) -> Result<(RawDocument, DocumentReadabilityKind, PageSessionCache<'a>), ExtractError> {
     let page_count = document.page_count()?;
     let selected = resolve_pages(page_count, pages)?;
-    let form_env = FormFillEnv::init(document);
+    let retain_pages = keep_handles_for_export && selected.len() <= MAX_CACHED_PAGES;
+    let mut cache = PageSessionCache::new(selected.len());
     let mut extracted = Vec::with_capacity(selected.len());
     let mut doc_encoding_issues = false;
     for index in selected {
-        let page = extract_single_page(document, form_env.as_ref(), index, filter_watermarks)?;
+        let (page, cached_handle, wm_indices, geometry) = extract_single_page_with_cache(
+            document,
+            form_env,
+            index,
+            filter_watermarks,
+            retain_pages,
+        )?;
         doc_encoding_issues |= page.stats.has_encoding_issues;
         extracted.push(page);
+        cache.push(cached_handle, wm_indices, geometry);
     }
     let mut raw = RawDocument {
         page_count,
@@ -232,16 +322,24 @@ fn extract_document(
     };
     let readability = reconcile_document_readability(&mut raw);
     if readability.is_born_digital() {
-        mark_raster_text_pages(document, &mut raw.pages)?;
+        mark_raster_text_pages_with_cache(document, Some(&cache), &mut raw.pages)?;
     }
-    Ok((raw, readability))
+    Ok((raw, readability, cache))
 }
 
 fn mark_raster_text_pages(
     document: &Document<'_>,
     pages: &mut [RawPage],
 ) -> Result<(), ExtractError> {
-    for raw in pages {
+    mark_raster_text_pages_with_cache(document, None, pages)
+}
+
+fn mark_raster_text_pages_with_cache(
+    document: &Document<'_>,
+    cache: Option<&PageSessionCache<'_>>,
+    pages: &mut [RawPage],
+) -> Result<(), ExtractError> {
+    for (slot, raw) in pages.iter_mut().enumerate() {
         if !matches!(
             raw.stats.text_status,
             PageTextStatus::VisualOnly(
@@ -250,10 +348,16 @@ fn mark_raster_text_pages(
         ) {
             continue;
         }
-        let index = i32::try_from(raw.index.zero_based())
-            .map_err(|_| ExtractError::Operation("page index overflow"))?;
-        let page = Page::load(document, index)?;
-        if raster_text::contains_text_bands(&page)? {
+        let has_bands =
+            if let Some(cached) = cache.and_then(|c| c.pages.get(slot).and_then(Option::as_ref)) {
+                raster_text::contains_text_bands(cached)?
+            } else {
+                let index = i32::try_from(raw.index.zero_based())
+                    .map_err(|_| ExtractError::Operation("page index overflow"))?;
+                let page = Page::load(document, index)?;
+                raster_text::contains_text_bands(&page)?
+            };
+        if has_bands {
             raw.stats.text_status = PageTextStatus::RasterText;
             raw.stats.needs_ocr = true;
             raw.stats.is_visual_only = false;
@@ -285,65 +389,69 @@ fn extract_single_page(
     index: PageIndex,
     filter_watermarks: bool,
 ) -> Result<RawPage, ExtractError> {
+    extract_single_page_with_cache(document, form_env, index, filter_watermarks, false)
+        .map(|(raw, _, _, _)| raw)
+}
+
+fn extract_single_page_with_cache<'a>(
+    document: &'a Document<'a>,
+    form_env: Option<&FormFillEnv<'a>>,
+    index: PageIndex,
+    filter_watermarks: bool,
+    retain_page: bool,
+) -> Result<(RawPage, Option<Page<'a>>, Vec<i32>, PageGeometry), ExtractError> {
     let raw_index = i32::try_from(index.zero_based())
         .map_err(|_| ExtractError::Operation("page index overflow"))?;
     let mut page = Page::load(document, raw_index)?;
-    if filter_watermarks {
-        watermark::disable_visual_watermarks(&page);
-    }
+    let mut wm_indices = disable_watermarks_if_enabled(&page, filter_watermarks);
     let geometry = PageGeometry::read(&page);
     let page_links = links::extract_links(document, &page, &geometry);
     let page_annots = annots::inspect_page_annotations(&page, form_env, &geometry);
-
-    let mut text_page = TextPage::load(&page)?;
-    // SAFETY: text_page 在会话锁内有效。
-    let initial_chars = unsafe { ffi::FPDFText_CountChars(text_page.handle.as_ptr()) };
-    let needs_flatten = page_annots.should_flatten_for_ap
-        || (initial_chars <= 0 && page_annots.has_visible_non_link_annots);
-    if needs_flatten {
-        drop(text_page);
-        // SAFETY: page 在会话锁内有效；将 Stamp/FreeText 等注释外观流扁平化至页面内容流以便提取文本与坐标。
-        let flatten_rc =
-            unsafe { ffi::FPDFPage_Flatten(page.handle.as_ptr(), ffi::FLAT_NORMALDISPLAY) };
-        if flatten_rc == ffi::FLATTEN_SUCCESS {
-            drop(page);
-            page = Page::load(document, raw_index)?;
-            if filter_watermarks {
-                watermark::disable_visual_watermarks(&page);
-            }
-        }
-        text_page = TextPage::load(&page)?;
-    }
-
-    let mut extracted_objects = objects::extract_page_objects(&page, &geometry);
-    let (mut texts, mut char_counts) = text::extract_text_page(
+    flatten_page_if_needed(
         document,
-        &page,
-        &text_page,
-        &geometry,
-        &extracted_objects.text_paint_orders,
-    );
+        raw_index,
+        &mut page,
+        &mut wm_indices,
+        filter_watermarks,
+        page_annots.should_flatten_for_ap,
+        page_annots.has_visible_non_link_annots,
+    )?;
+
+    let extracted_objects = objects::extract_page_objects(&page, &geometry);
+    let (mut texts, mut char_counts) = {
+        let text_page = TextPage::load(&page)?;
+        text::extract_text_page(
+            document,
+            &page,
+            &text_page,
+            &geometry,
+            &extracted_objects.text_paint_orders,
+        )
+    };
     annots::append_annotation_spans(&page_annots.entries, &mut texts, &mut char_counts);
     objects::vector_marks::append_table_marks(&extracted_objects.vector_marks, &mut texts);
     let is_ocr_layered = char_counts.visible_non_whitespace_chars == 0
         && char_counts.invisible_non_whitespace_chars > 0;
-    objects::raster_rules::apply_with_text(
+    let raster_candidates = objects::raster_rules::probe_with_text(
         &extracted_objects.raster_rules,
         &texts,
         geometry.effective_box(),
         is_ocr_layered,
-        &mut extracted_objects.lines,
-        &mut extracted_objects.images,
+    );
+    let stats_images = effective_images_for_stats(
+        &extracted_objects.images,
+        &raster_candidates,
+        geometry.effective_box().area().max(1.0),
     );
     let stats = evaluate_page_content_with_annotations(
         geometry.effective_box(),
         char_counts,
-        &extracted_objects.images,
+        &stats_images,
         &extracted_objects.line_arts,
         &extracted_objects.rects,
         page_annots.has_visible_non_link_annots,
     );
-    Ok(RawPage {
+    let raw_page = RawPage {
         index,
         media_box: geometry.media_box,
         crop_box: geometry.crop_box,
@@ -353,9 +461,85 @@ fn extract_single_page(
         rects: extracted_objects.rects,
         line_arts: extracted_objects.line_arts,
         images: extracted_objects.images,
+        raster_candidates,
         links: page_links,
         stats,
-    })
+    };
+    Ok((raw_page, retain_page.then_some(page), wm_indices, geometry))
+}
+
+fn disable_watermarks_if_enabled(page: &Page<'_>, filter_watermarks: bool) -> Vec<i32> {
+    if filter_watermarks {
+        watermark::disable_visual_watermarks(page)
+    } else {
+        Vec::new()
+    }
+}
+
+fn flatten_page_if_needed<'a>(
+    document: &'a Document<'a>,
+    raw_index: i32,
+    page: &mut Page<'a>,
+    wm_indices: &mut Vec<i32>,
+    filter_watermarks: bool,
+    should_flatten_for_ap: bool,
+    has_visible_non_link_annots: bool,
+) -> Result<(), ExtractError> {
+    let needs_flatten = if should_flatten_for_ap {
+        true
+    } else if has_visible_non_link_annots {
+        let text_page = TextPage::load(page)?;
+        unsafe { ffi::FPDFText_CountChars(text_page.handle.as_ptr()) <= 0 }
+    } else {
+        false
+    };
+    if needs_flatten {
+        let flatten_rc =
+            unsafe { ffi::FPDFPage_Flatten(page.handle.as_ptr(), ffi::FLAT_NORMALDISPLAY) };
+        if flatten_rc == ffi::FLATTEN_SUCCESS {
+            *page = Page::load(document, raw_index)?;
+            *wm_indices = disable_watermarks_if_enabled(page, filter_watermarks);
+        }
+    }
+    Ok(())
+}
+
+fn effective_images_for_stats<'a>(
+    images: &'a [ImageBox],
+    candidates: &[RawRasterCandidate],
+    page_area: f32,
+) -> Cow<'a, [ImageBox]> {
+    let strip_slots: Vec<ImageSlot> = candidates
+        .iter()
+        .filter(|cand| cand.should_strip_source)
+        .filter_map(|cand| cand.source_slot)
+        .collect();
+    if strip_slots.is_empty() {
+        return Cow::Borrowed(images);
+    }
+    let mut out: Vec<ImageBox> = images
+        .iter()
+        .copied()
+        .filter(|img| {
+            img.object_slot
+                .is_none_or(|slot| !strip_slots.contains(&slot))
+        })
+        .collect();
+    for cand in candidates.iter().filter(|c| c.should_strip_source) {
+        let Some(slot) = cand.source_slot else {
+            continue;
+        };
+        let Some(orig) = images.iter().find(|img| img.object_slot == Some(slot)) else {
+            continue;
+        };
+        for &crop_box in &cand.residual_boxes {
+            let mut sub = *orig;
+            sub.bbox = crop_box;
+            sub.area_ratio = crop_box.area() / page_area;
+            out.push(sub);
+        }
+    }
+    Cow::Owned(out)
 }
 
 pub fn probe(input: &[u8]) -> Result<ProbeReport, PdfiumError> {

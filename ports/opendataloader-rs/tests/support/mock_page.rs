@@ -234,6 +234,7 @@ pub fn make_raw_page(page: u32, width: f32, height: f32, texts: Vec<TextSpan>) -
         rects: Vec::new(),
         line_arts: Vec::new(),
         images: Vec::new(),
+        raster_candidates: Vec::new(),
         links: Vec::new(),
         stats: PageStats::default(),
     }

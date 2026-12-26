@@ -1,5 +1,7 @@
+pub(crate) mod arbiter;
 pub mod caption;
 pub(crate) mod color;
+pub(crate) mod features;
 pub mod figure;
 pub mod filter;
 pub mod header_footer;
@@ -97,10 +99,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
                 hidden_text: filtered.hidden_text,
                 has_dense_math: filtered.has_dense_math,
             };
-            (
-                build_page_layout(filtered, config, page.stats.has_ocr_text_layer),
-                summary,
-            )
+            (build_page_layout(filtered, config, &page.stats), summary)
         })
         .into_iter()
         .unzip();
@@ -146,7 +145,6 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
             &mut provisional_id,
         );
     }
-    figure::absorb_overlay_labels_in_cropped_images(&doc.pages, &mut page_nodes);
 
     let mut next_id = assign_document_node_ids(&mut page_nodes);
     for nodes in &mut page_nodes {
@@ -241,60 +239,30 @@ fn merge_continuation_code_blocks(page_nodes: &mut [Vec<LayoutNode>]) {
 fn build_page_layout(
     mut filtered: filter::FilteredPage,
     config: &LayoutConfig,
-    has_ocr_text_layer: bool,
+    stats: &crate::model::PageStats,
 ) -> Vec<LayoutNode> {
-    // Resolve explicit captioned figures before tables or dense CAD guards can
-    // claim their labels, heatmap meshes and workflow modules.
-    let mut figure_nodes = figure::extract_page_caption_figures(&mut filtered, config);
-    if figure_nodes.is_empty() && table::is_cad_blueprint_page(&filtered) {
-        let used_lines = vec![false; filtered.lines.len()];
-        return line::build_page_lines_with_context(
-            filtered,
-            &used_lines,
-            &[],
-            config,
-            has_ocr_text_layer,
-        );
-    }
-    let protected_rules = table::protect_filled_form_rules(&filtered);
-    let mut used_lines = line::apply_text_decorations_with_protected_lines(
-        &mut filtered.spans,
-        &filtered.lines,
-        config.detect_strikethrough,
-        &protected_rules,
-    );
-    let (mut table_nodes, table_hints) =
-        table::extract_page_tables_with_hints(&mut filtered, &mut used_lines, config);
-    let table_boxes: Vec<BBox> = table_nodes
-        .iter()
-        .filter_map(|node| match node {
-            LayoutNode::Table(table) if !table.is_text_block() => Some(table.bbox),
-            _ => None,
-        })
-        .collect();
-    figure_nodes.extend(figure::extract_page_vector_figures(
+    let prepared = features::prepare_page_decorations_and_grids(&mut filtered, config);
+    let (accepted, mut used_lines, base_lines, text_roles) = {
+        let page_features = features::PageFeatures::from_prepared(&filtered, prepared);
+        let accepted = arbiter::propose_and_arbitrate_page(&page_features, config);
+        (
+            accepted,
+            page_features.used_lines,
+            page_features.base_lines,
+            page_features.text_roles,
+        )
+    };
+    let skip_overlay_absorb = stats.has_ocr_text_layer || stats.needs_ocr || stats.is_visual_only;
+    arbiter::materialize_page(
         &mut filtered,
         &mut used_lines,
-        &mut table_nodes,
-        &table_boxes,
-        &table_hints,
+        &base_lines,
+        &text_roles,
+        accepted,
         config,
-    ));
-    let mut nodes = line::build_page_lines_with_context(
-        filtered,
-        &used_lines,
-        &table_boxes,
-        config,
-        has_ocr_text_layer,
-    );
-    nodes = table::bordered::detect_special_tables(nodes, config);
-    for table_node in table_nodes {
-        table::bordered::insert_by_vertical_center(&mut nodes, table_node);
-    }
-    for figure_node in figure_nodes {
-        table::bordered::insert_by_vertical_center(&mut nodes, figure_node);
-    }
-    nodes
+        stats.has_ocr_text_layer,
+        skip_overlay_absorb,
+    )
 }
 
 fn build_document_text_statistics(

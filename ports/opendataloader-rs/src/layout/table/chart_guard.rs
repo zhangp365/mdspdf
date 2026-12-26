@@ -1,3 +1,4 @@
+pub(crate) use crate::layout::features::coalesce_adjacent_same_color_rects;
 use crate::layout::{
     caption,
     color::{is_light_neutral_gray, is_near_white},
@@ -9,52 +10,34 @@ const X_AXIS_BAND_BELOW: f32 = 24.0;
 const Y_AXIS_BAND_LEFT: f32 = 38.0;
 const FIG_CAPTION_GAP: f32 = 55.0;
 
-/// Populated cells distinguish data grids from empty plot meshes. This is used
-/// before caption grouping, while the original cell text is still available.
-pub(crate) fn has_tabular_cell_content(table: &Table, spans: &[StyledSpan]) -> bool {
-    if table.row_count() < 2 || table.is_one_cell_table() {
-        return false;
-    }
-    let profile = inspect_grid_content(table, spans, &[]);
-    profile.occupied_ratio >= 0.6
-        && profile.empty_rows == 0
-        && profile.empty_cols == 0
-        && profile.split_ratio < 0.25
-}
-
 pub(crate) fn looks_like_chart_plot_grid(
     table: &Table,
     spans: &[StyledSpan],
     rects: &[FilledRect],
     line_arts: &[BBox],
 ) -> bool {
+    let coalesced = coalesce_adjacent_same_color_rects(rects);
+    looks_like_chart_plot_grid_with_coalesced(table, spans, rects, &coalesced, line_arts)
+}
+
+pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
+    table: &Table,
+    spans: &[StyledSpan],
+    rects: &[FilledRect],
+    coalesced_rects: &[FilledRect],
+    line_arts: &[BBox],
+) -> bool {
     if table.is_one_cell_table() || table.row_count() == 0 || table.col_count() == 0 {
         return false;
     }
-    if table.col_count() >= 3 && table.row_count() >= 3 {
-        let mut rows = vec![false; table.row_count()];
-        let mut checks = 0;
-        for span in spans.iter().filter(|s| is_checkmark_cell(&s.text)) {
-            if let Some(cell) = table
-                .cells
-                .iter()
-                .find(|c| c.bbox.contains_center_of(span.bbox))
-            {
-                checks += 1;
-                rows[cell.row] = true;
-            }
-        }
-        if checks >= 3 && rows.iter().filter(|&&hit| hit).count() >= 2 {
-            return false;
-        }
+    if is_checkmark_matrix(table, spans) {
+        return false;
     }
-    let has_x_ticks = has_x_axis_ticks(table, spans);
-    let has_y_ticks = has_y_axis_ticks(table, spans);
-    let has_axis_ticks = has_x_ticks || has_y_ticks;
+    let has_axis_ticks = has_x_axis_ticks(table, spans) || has_y_axis_ticks(table, spans);
     let has_fig_cap = has_nearby_figure_caption(table.bbox, spans);
     let profile = inspect_grid_content(table, spans, line_arts);
-    let has_bars_or_area =
-        has_chart_bar_rects(table.bbox, rects) || has_chart_area_polygons(table.bbox, rects);
+    let has_bars_or_area = has_chart_bar_rects_with_coalesced(table.bbox, coalesced_rects)
+        || has_chart_area_polygons(table.bbox, rects);
 
     if !has_fig_cap
         && !has_bars_or_area
@@ -81,8 +64,26 @@ pub(crate) fn looks_like_chart_plot_grid(
     {
         return true;
     }
-    (has_chart_bar_rects(table.bbox, rects) || has_chart_area_polygons(table.bbox, rects))
-        && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+    has_bars_or_area && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+fn is_checkmark_matrix(table: &Table, spans: &[StyledSpan]) -> bool {
+    if table.col_count() < 3 || table.row_count() < 3 {
+        return false;
+    }
+    let mut rows = vec![false; table.row_count()];
+    let mut checks = 0;
+    for span in spans.iter().filter(|s| is_checkmark_cell(&s.text)) {
+        if let Some(cell) = table
+            .cells
+            .iter()
+            .find(|c| c.bbox.contains_center_of(span.bbox))
+        {
+            checks += 1;
+            rows[cell.row] = true;
+        }
+    }
+    checks >= 3 && rows.iter().filter(|&&hit| hit).count() >= 2
 }
 
 pub(crate) fn is_checkmark_cell(text: &str) -> bool {
@@ -98,77 +99,18 @@ pub(crate) fn has_chart_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> boo
         return false;
     }
     let coalesced = coalesce_adjacent_same_color_rects(rects);
-    has_vertical_bar_rects(table_bbox, &coalesced)
-        || has_horizontal_bar_rects(table_bbox, &coalesced)
+    has_chart_bar_rects_with_coalesced(table_bbox, &coalesced)
 }
 
-pub(crate) fn coalesce_adjacent_same_color_rects(rects: &[FilledRect]) -> Vec<FilledRect> {
-    let mut exact: Vec<FilledRect> = Vec::new();
-    let mut others: Vec<FilledRect> = Vec::new();
-    for rect in rects {
-        if rect.is_exact_rect && !rect.color_uncertain && !rect.fill_color.is_transparent() {
-            exact.push(rect.clone());
-        } else {
-            others.push(rect.clone());
-        }
-    }
-    let h_merged = coalesce_rects_pass(exact, true);
-    let mut v_merged = coalesce_rects_pass(h_merged, false);
-    v_merged.extend(others);
-    v_merged
-}
-
-fn coalesce_rects_pass(mut rects: Vec<FilledRect>, horizontal: bool) -> Vec<FilledRect> {
-    if rects.len() < 2 {
-        return rects;
-    }
-    if horizontal {
-        rects.sort_by(|a, b| {
-            b.bbox
-                .top
-                .0
-                .total_cmp(&a.bbox.top.0)
-                .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
-        });
-    } else {
-        rects.sort_by(|a, b| {
-            a.bbox
-                .left
-                .0
-                .total_cmp(&b.bbox.left.0)
-                .then_with(|| b.bbox.top.0.total_cmp(&a.bbox.top.0))
-        });
-    }
-    let mut out: Vec<FilledRect> = Vec::with_capacity(rects.len());
-    for rect in rects {
-        if let Some(target) = out
-            .iter_mut()
-            .rev()
-            .find(|prev| can_coalesce_rects(prev, &rect, horizontal))
-        {
-            target.bbox = target.bbox.union(rect.bbox);
-            continue;
-        }
-        out.push(rect);
-    }
-    out
-}
-
-fn can_coalesce_rects(a: &FilledRect, b: &FilledRect, horizontal: bool) -> bool {
-    if !a.fill_color.is_near(b.fill_color, 12) {
+pub(crate) fn has_chart_bar_rects_with_coalesced(
+    table_bbox: BBox,
+    coalesced_rects: &[FilledRect],
+) -> bool {
+    if coalesced_rects.is_empty() {
         return false;
     }
-    if horizontal {
-        (a.bbox.top.0 - b.bbox.top.0).abs() <= 1.5
-            && (a.bbox.bottom.0 - b.bbox.bottom.0).abs() <= 1.5
-            && b.bbox.left.0 <= a.bbox.right.0 + 1.5
-            && a.bbox.left.0 <= b.bbox.right.0 + 1.5
-    } else {
-        (a.bbox.left.0 - b.bbox.left.0).abs() <= 1.5
-            && (a.bbox.right.0 - b.bbox.right.0).abs() <= 1.5
-            && a.bbox.bottom.0 <= b.bbox.top.0 + 1.5
-            && b.bbox.bottom.0 <= a.bbox.top.0 + 1.5
-    }
+    has_vertical_bar_rects(table_bbox, coalesced_rects)
+        || has_horizontal_bar_rects(table_bbox, coalesced_rects)
 }
 
 fn has_vertical_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {

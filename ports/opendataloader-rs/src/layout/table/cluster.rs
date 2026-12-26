@@ -3058,19 +3058,53 @@ fn has_glossary_pair_records(bands: &[RowBand], cols: &[ColInterval], page_width
     let mut valid_rows = 0usize;
     let mut left_chars = 0usize;
     let mut right_chars = 0usize;
+    let mut left_cells: Vec<&str> = Vec::with_capacity(bands.len());
+    let mut right_cells: Vec<&str> = Vec::with_capacity(bands.len());
     for band in bands {
         if band.runs.len() != 2 {
             continue;
         }
         let left = band.runs[0].text.trim();
         let right = band.runs[1].text.trim();
+        left_cells.push(left);
+        right_cells.push(right);
         if is_glossary_term_cell(left) && is_glossary_definition_cell(right) {
             valid_rows += 1;
             left_chars += left.chars().count();
             right_chars += right.chars().count();
         }
     }
-    valid_rows >= 3 && valid_rows * 5 >= bands.len() * 4 && right_chars > left_chars
+    if valid_rows < 3 || valid_rows * 5 < bands.len() * 4 || right_chars <= left_chars {
+        return false;
+    }
+    !looks_like_wrapped_prose_column(&left_cells, false)
+        && !looks_like_wrapped_prose_column(&right_cells, true)
+}
+
+fn looks_like_wrapped_prose_column(cells: &[&str], require_prose_punct: bool) -> bool {
+    if cells.len() < 3 {
+        return false;
+    }
+    let mut wraps = 0usize;
+    let mut punct_rows = 0usize;
+    for (idx, &cur) in cells.iter().enumerate() {
+        if cur.contains(". ") || cur.ends_with(['.', ',', ';', '?', '!', '-', '。', '，', '；'])
+        {
+            punct_rows += 1;
+        }
+        if idx == 0 {
+            continue;
+        }
+        let prev = cells[idx - 1];
+        let prev_continues =
+            !prev.ends_with(['.', '?', '!', ':', ';', '。', '？', '！', '：', '；']);
+        let cur_lower = cur.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+        let has_multi_word = prev.contains(' ') || cur.contains(' ');
+        if prev_continues && cur_lower && has_multi_word {
+            wraps += 1;
+        }
+    }
+    wraps >= 2 && wraps * 3 >= cells.len() && (!require_prose_punct || punct_rows >= 2)
 }
 
 fn is_glossary_term_cell(text: &str) -> bool {

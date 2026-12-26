@@ -457,6 +457,16 @@ pub struct PageStats {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct RawRasterCandidate {
+    pub source_slot: Option<ImageSlot>,
+    pub bbox: BBox,
+    pub is_white_background: bool,
+    pub grid_lines: Vec<VectorLine>,
+    pub residual_boxes: Vec<BBox>,
+    pub should_strip_source: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct RawPage {
     pub index: PageIndex,
     pub media_box: BBox,
@@ -467,6 +477,7 @@ pub struct RawPage {
     pub rects: Vec<FilledRect>,
     pub line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
+    pub raster_candidates: Vec<RawRasterCandidate>,
     pub links: Vec<LinkAnnot>,
     pub stats: PageStats,
 }

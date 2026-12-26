@@ -52,6 +52,7 @@ fn empty_page(
         rects: Vec::new(),
         line_arts: Vec::new(),
         images,
+        raster_candidates: Vec::new(),
         links: Vec::new(),
         stats: PageStats::default(),
     }
@@ -642,6 +643,49 @@ fn borderless_two_column_glossary_becomes_tables_without_merging_headings() {
     let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
     assert!(md.contains("|NVM|NonVolatile Memory|"));
     assert!(md.contains("|APDU|Application Protocol Data Unit|"));
+}
+
+#[test]
+fn narrow_wrapped_sidebar_beside_body_column_is_not_a_glossary_table() {
+    let rows = [
+        ("In this", "article or book) are correct. For"),
+        ("context, we are", "example, they may contact a person"),
+        ("talking about", "who is quoted in a proposed news"),
+        ("fact-checking", "article and ask the person whether"),
+        ("that is done", "this quotation is correct, or how to"),
+        ("before a source", "spell the person's name. Fact-"),
+        ("is published.", "checkers are primarily useful in"),
+    ];
+    let mut texts = Vec::new();
+    for (idx, (left, right)) in rows.iter().enumerate() {
+        let y = 650.0 - idx as f32 * 16.0;
+        texts.push(make_span(
+            left,
+            BBox::new(60.0, y, 145.0, y + 10.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ));
+        texts.push(make_span(
+            right,
+            BBox::new(190.0, y, 470.0, y + 10.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ));
+    }
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, texts, Vec::new(), Vec::new())],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let tables = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::Table(_)))
+        .count();
+    assert_eq!(tables, 0);
 }
 
 #[test]

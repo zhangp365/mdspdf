@@ -1,0 +1,378 @@
+mod materialize;
+mod proposal;
+mod rules;
+
+pub(crate) use materialize::materialize_page;
+pub(crate) use proposal::{
+    ArbitrationRule, Confidence, FigureCandidate, ProposalId, ProposalKind, ProposalState,
+    RegionProposal, RegionProposer, RotatedTableBundle, TableCandidate, TableProposalSource,
+};
+pub(crate) use rules::{
+    ChartGridHandoffRule, DeduplicateAndNestRule, ProtectTitleAndProseRule,
+    StructuredTablePriorityRule,
+};
+
+use crate::{
+    layout::{
+        features::PageFeatures,
+        figure::proposers::{CaptionedFigureProposer, RasterSubCropProposer, VectorPlotProposer},
+        table::proposers::{
+            BorderedGridTableProposer, BorderlessClusterTableProposer, RotatedTableProposer,
+            RuledAndShadedTableProposer,
+        },
+    },
+    model::{LayoutConfig, Table},
+};
+
+pub(crate) fn propose_and_arbitrate_page(
+    features: &PageFeatures<'_>,
+    config: &LayoutConfig,
+) -> Vec<RegionProposal> {
+    let mut proposals = collect_page_proposals(features, config);
+    assign_unique_proposal_ids(&mut proposals);
+    let mut states: Vec<ProposalState> = proposals.into_iter().map(ProposalState::new).collect();
+    run_arbitration_rules(features, &mut states);
+    states
+        .into_iter()
+        .filter(ProposalState::is_active)
+        .map(|s| s.proposal)
+        .collect()
+}
+
+fn collect_page_proposals(
+    features: &PageFeatures<'_>,
+    config: &LayoutConfig,
+) -> Vec<RegionProposal> {
+    let primary_proposers: [&dyn RegionProposer; 6] = [
+        &RotatedTableProposer,
+        &BorderedGridTableProposer,
+        &RuledAndShadedTableProposer,
+        &CaptionedFigureProposer,
+        &VectorPlotProposer,
+        &RasterSubCropProposer,
+    ];
+    let mut proposals = Vec::new();
+    for proposer in primary_proposers {
+        let _ = proposer.name();
+        proposals.extend(proposer.propose(features, config));
+    }
+    let occupied = collect_occupied_structured_tables(&proposals);
+    let borderless = BorderlessClusterTableProposer::new(&occupied);
+    proposals.extend(borderless.propose(features, config));
+    proposals
+}
+
+fn collect_occupied_structured_tables(proposals: &[RegionProposal]) -> Vec<Table> {
+    let mut tables = Vec::new();
+    for proposal in proposals {
+        let ProposalKind::Table(table) = &proposal.kind else {
+            continue;
+        };
+        if table.is_one_cell {
+            continue;
+        }
+        if let Some(entry) = &table.entry {
+            tables.push(entry.table.clone());
+        } else if let Some(rotated) = &table.rotated {
+            for node in &rotated.nodes {
+                if let crate::model::LayoutNode::Table(t) = node
+                    && !t.is_text_block()
+                {
+                    tables.push(t.clone());
+                }
+            }
+        }
+    }
+    tables
+}
+
+fn assign_unique_proposal_ids(proposals: &mut [RegionProposal]) {
+    for (idx, proposal) in proposals.iter_mut().enumerate() {
+        proposal.id = ProposalId((idx + 1) as u32);
+    }
+}
+
+pub(crate) fn run_arbitration_rules(features: &PageFeatures<'_>, states: &mut [ProposalState]) {
+    let rules: [&dyn ArbitrationRule; 4] = [
+        &ProtectTitleAndProseRule,
+        &ChartGridHandoffRule,
+        &StructuredTablePriorityRule,
+        &DeduplicateAndNestRule,
+    ];
+    for rule in rules {
+        rule.resolve(features, states);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        layout::{
+            features::{PageFeatures, prepare_page_decorations_and_grids},
+            filter::FilteredPage,
+            table::TableBorderEntry,
+        },
+        model::{
+            BBox, FigureOrigin, FontSize, HiddenTextAudit, ImageSlot, LineOrientation, LooseBBox,
+            PageIndex, PaintOrder, Pt, RawRasterCandidate, Rgba, RotationDeg, StyledSpan, Table,
+            TableCell, TextFormat, TextRenderMode, VectorLine,
+        },
+    };
+
+    fn make_span(text: &str, bbox: BBox, size: f32, bold: bool) -> StyledSpan {
+        StyledSpan {
+            text: text.to_string(),
+            bbox,
+            loose_bbox: LooseBBox::new(bbox),
+            origin_x: bbox.left,
+            baseline: Pt(bbox.bottom.0 + 2.0),
+            font_name: if bold { "Helvetica-Bold" } else { "Helvetica" }.to_string(),
+            font_size: FontSize(size),
+            font_weight: if bold { 700.0 } else { 400.0 },
+            is_bold: bold,
+            is_italic: false,
+            is_monospace: false,
+            rotation: RotationDeg::ZERO,
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::new(1),
+            format: TextFormat::Normal,
+            is_strikethrough: false,
+            is_underlined: false,
+            is_hidden: false,
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            preceded_by_space: false,
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+            uri: None,
+        }
+    }
+
+    fn make_filtered(spans: Vec<StyledSpan>) -> FilteredPage {
+        FilteredPage {
+            page: PageIndex::from_zero_based(0),
+            page_box: BBox::new(0.0, 0.0, 600.0, 800.0),
+            spans,
+            lines: Vec::new(),
+            rects: Vec::new(),
+            line_arts: Vec::new(),
+            chart_line_arts: Vec::new(),
+            images: Vec::new(),
+            raster_candidates: Vec::new(),
+            links: Vec::new(),
+            replacement_char_ratio: 0.0,
+            hidden_text: HiddenTextAudit::default(),
+            has_dense_math: false,
+        }
+    }
+
+    fn make_figure_proposal(
+        id: u32,
+        bbox: BBox,
+        origin: FigureOrigin,
+        confidence: u16,
+    ) -> ProposalState {
+        let caption_anchored = matches!(origin, FigureOrigin::CaptionedComposite);
+        ProposalState::new(RegionProposal {
+            id: ProposalId(id),
+            bbox,
+            kind: ProposalKind::Figure(FigureCandidate {
+                origin,
+                alt_text: None,
+                caption_anchored,
+                is_framed_card: false,
+            }),
+            confidence: Confidence::new(confidence),
+        })
+    }
+
+    #[test]
+    fn r1_trims_raster_subcrop_to_protect_large_heading_and_r3_prioritizes_structured_table() {
+        let mut filtered = make_filtered(vec![
+            make_span(
+                "1. Executive Overview of System Architecture",
+                BBox::new(60.0, 700.0, 420.0, 720.0),
+                18.0,
+                true,
+            ),
+            make_span(
+                "This body line establishes baseline font size for the document.",
+                BBox::new(60.0, 660.0, 420.0, 670.0),
+                10.0,
+                false,
+            ),
+            make_span(
+                "Second body line ensures body font median remains ten points.",
+                BBox::new(60.0, 646.0, 420.0, 656.0),
+                10.0,
+                false,
+            ),
+        ]);
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &LayoutConfig::default());
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+
+        let page = PageIndex::from_zero_based(0);
+        let table = Table::from_cells(
+            page,
+            2,
+            2,
+            vec![
+                TableCell::new(page, 0, 0, 1, 1, BBox::new(60.0, 280.0, 280.0, 360.0)),
+                TableCell::new(page, 0, 1, 1, 1, BBox::new(280.0, 280.0, 500.0, 360.0)),
+                TableCell::new(page, 1, 0, 1, 1, BBox::new(60.0, 200.0, 280.0, 280.0)),
+                TableCell::new(page, 1, 1, 1, 1, BBox::new(280.0, 200.0, 500.0, 280.0)),
+            ],
+        )
+        .unwrap();
+        let mut states = vec![
+            make_figure_proposal(
+                1,
+                BBox::new(50.0, 450.0, 450.0, 730.0),
+                FigureOrigin::RasterSubCrop {
+                    source_slot: ImageSlot::new(0),
+                },
+                740,
+            ),
+            ProposalState::new(RegionProposal {
+                id: ProposalId(2),
+                bbox: table.bbox,
+                kind: ProposalKind::Table(Box::new(TableCandidate {
+                    source: TableProposalSource::BorderlessCluster,
+                    entry: Some(TableBorderEntry {
+                        table,
+                        double_rule_ys: Vec::new(),
+                        used_line_indices: Vec::new(),
+                        allow_col_subdivide: false,
+                    }),
+                    rotated: None,
+                    is_one_cell: false,
+                    is_chart_suspect: false,
+                })),
+                confidence: Confidence::new(760),
+            }),
+            make_figure_proposal(
+                3,
+                BBox::new(55.0, 195.0, 505.0, 365.0),
+                FigureOrigin::CaptionedComposite,
+                860,
+            ),
+        ];
+        run_arbitration_rules(&features, &mut states);
+        assert!(states[0].is_active());
+        assert!(states[0].proposal.bbox.top.0 < 646.0);
+        assert!(states[1].is_active());
+        assert!(!states[2].is_active());
+    }
+
+    #[test]
+    fn raster_candidate_materializes_subcrop_and_absorbs_only_short_labels() {
+        let mut filtered = make_filtered(vec![
+            make_span(
+                "Outer paragraph above diagram.",
+                BBox::new(60.0, 560.0, 320.0, 572.0),
+                10.0,
+                false,
+            ),
+            make_span("Step A", BBox::new(200.0, 420.0, 240.0, 430.0), 10.0, false),
+            make_span("Step B", BBox::new(200.0, 320.0, 240.0, 330.0), 10.0, false),
+        ]);
+        filtered.raster_candidates.push(RawRasterCandidate {
+            source_slot: Some(ImageSlot::new(0)),
+            bbox: BBox::new(0.0, 0.0, 600.0, 800.0),
+            is_white_background: true,
+            grid_lines: Vec::new(),
+            residual_boxes: vec![BBox::new(120.0, 260.0, 480.0, 500.0)],
+            should_strip_source: true,
+        });
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let (accepted, mut used_lines, base_lines, text_roles) = {
+            let features = PageFeatures::from_prepared(&filtered, prepared);
+            let accepted = propose_and_arbitrate_page(&features, &config);
+            (
+                accepted,
+                features.used_lines,
+                features.base_lines,
+                features.text_roles,
+            )
+        };
+        let nodes = materialize_page(
+            &mut filtered,
+            &mut used_lines,
+            &base_lines,
+            &text_roles,
+            accepted,
+            &config,
+            false,
+            false,
+        );
+        let text: String = nodes.iter().map(crate::model::LayoutNode::text).collect();
+        assert!(text.contains("Outer paragraph above diagram."));
+        assert!(!text.contains("Step A"));
+        assert!(!text.contains("Step B"));
+        assert!(nodes.iter().any(|n| matches!(
+            n,
+            crate::model::LayoutNode::Figure(f)
+                if matches!(f.origin, FigureOrigin::RasterSubCrop { .. })
+        )));
+    }
+
+    #[test]
+    fn upper_ruled_table_above_lower_bordered_grid_is_not_dropped_by_sort_order() {
+        let hline = |x0: f32, x1: f32, y: f32| VectorLine {
+            start: (Pt(x0), Pt(y)),
+            end: (Pt(x1), Pt(y)),
+            thickness: Pt(0.8),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        };
+        let vline = |x: f32, y0: f32, y1: f32| VectorLine {
+            start: (Pt(x), Pt(y0)),
+            end: (Pt(x), Pt(y1)),
+            thickness: Pt(0.8),
+            orientation: LineOrientation::Vertical,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        };
+        let mut filtered = make_filtered(vec![
+            make_span("Class", BBox::new(66.0, 725.0, 96.0, 735.0), 9.5, true),
+            make_span("Score", BBox::new(180.0, 725.0, 215.0, 735.0), 9.5, true),
+            make_span("DREB", BBox::new(66.0, 705.0, 96.0, 715.0), 9.5, false),
+            make_span("0.89", BBox::new(180.0, 705.0, 205.0, 715.0), 9.5, false),
+            make_span("OREB", BBox::new(66.0, 685.0, 96.0, 695.0), 9.5, false),
+            make_span("0.87", BBox::new(180.0, 685.0, 205.0, 695.0), 9.5, false),
+            make_span("A", BBox::new(80.0, 265.0, 90.0, 275.0), 9.5, true),
+            make_span("B", BBox::new(180.0, 265.0, 190.0, 275.0), 9.5, true),
+            make_span("1", BBox::new(80.0, 225.0, 90.0, 235.0), 9.5, false),
+            make_span("2", BBox::new(180.0, 225.0, 190.0, 235.0), 9.5, false),
+        ]);
+        filtered.lines = vec![
+            hline(60.0, 250.0, 742.0),
+            hline(60.0, 250.0, 720.0),
+            hline(60.0, 250.0, 678.0),
+            hline(60.0, 260.0, 290.0),
+            hline(60.0, 260.0, 250.0),
+            hline(60.0, 260.0, 210.0),
+            vline(60.0, 210.0, 290.0),
+            vline(160.0, 210.0, 290.0),
+            vline(260.0, 210.0, 290.0),
+        ];
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let accepted = propose_and_arbitrate_page(&features, &config);
+        let tables: Vec<BBox> = accepted
+            .iter()
+            .filter_map(|p| matches!(p.kind, ProposalKind::Table(_)).then_some(p.bbox))
+            .collect();
+        assert_eq!(tables.len(), 2);
+        assert!(tables.iter().any(|b| b.top.0 > 700.0));
+        assert!(tables.iter().any(|b| b.top.0 < 320.0));
+    }
+}

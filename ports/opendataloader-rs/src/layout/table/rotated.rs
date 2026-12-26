@@ -2,6 +2,11 @@ use super::{
     TableExtractionHints, extract_upright_page_tables_with_hints, mark_table_interior_lines,
 };
 use crate::layout::{
+    arbiter::{
+        Confidence, ProposalId, ProposalKind, RegionProposal, RotatedTableBundle, TableCandidate,
+        TableProposalSource,
+    },
+    features::PageFeatures,
     filter::{self, FilteredPage},
     line, paragraph,
     rotation::QuarterTurnFrame,
@@ -78,6 +83,238 @@ struct LocalRotatedBundle {
     orig_line_indices: Vec<usize>,
     orig_image_indices: Vec<usize>,
     orig_line_art_indices: Vec<usize>,
+}
+
+pub(crate) fn propose_local_rotated_tables(
+    features: &PageFeatures<'_>,
+    config: &LayoutConfig,
+) -> Vec<RegionProposal> {
+    let filtered = features.filtered;
+    let (count_90, count_270) = count_rotated_candidates(&filtered.spans);
+    if count_90 < MIN_CLUSTER_SPANS && count_270 < MIN_CLUSTER_SPANS {
+        return Vec::new();
+    }
+    let mut local_used_lines = features.used_lines.clone();
+    let mut consumed_spans = vec![false; filtered.spans.len()];
+    let mut consumed_images = vec![false; filtered.images.len()];
+    let mut consumed_line_arts = vec![false; filtered.line_arts.len()];
+    let mut proposals = Vec::new();
+    let mut next_id = 1u32;
+
+    for (turn, count) in [
+        (RotatedQuarterTurn::CCW_90, count_90),
+        (RotatedQuarterTurn::CCW_270, count_270),
+    ] {
+        if count < MIN_CLUSTER_SPANS {
+            continue;
+        }
+        collect_turn_proposals(
+            filtered,
+            &mut local_used_lines,
+            config,
+            turn,
+            &mut consumed_spans,
+            &mut consumed_images,
+            &mut consumed_line_arts,
+            &mut proposals,
+            &mut next_id,
+        );
+    }
+    proposals
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_turn_proposals(
+    filtered: &FilteredPage,
+    used_lines: &mut [bool],
+    config: &LayoutConfig,
+    turn: RotatedQuarterTurn,
+    consumed_spans: &mut [bool],
+    consumed_images: &mut [bool],
+    consumed_line_arts: &mut [bool],
+    proposals: &mut Vec<RegionProposal>,
+    next_id: &mut u32,
+) {
+    let frame = LocalRotatedFrame::new(turn, filtered.page_box);
+    let clusters = find_rotated_span_clusters(filtered, used_lines, turn, consumed_spans);
+    for cluster in clusters {
+        if let Some(proposal) = try_build_rotated_proposal(
+            filtered,
+            used_lines,
+            config,
+            turn,
+            frame,
+            cluster,
+            consumed_spans,
+            consumed_images,
+            consumed_line_arts,
+            next_id,
+        ) {
+            proposals.push(proposal);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_build_rotated_proposal(
+    filtered: &FilteredPage,
+    used_lines: &mut [bool],
+    config: &LayoutConfig,
+    turn: RotatedQuarterTurn,
+    frame: LocalRotatedFrame,
+    cluster: Vec<usize>,
+    consumed_spans: &mut [bool],
+    consumed_images: &mut [bool],
+    consumed_line_arts: &mut [bool],
+    next_id: &mut u32,
+) -> Option<RegionProposal> {
+    let cluster_bbox = union_span_boxes(&filtered.spans, &cluster)?;
+    let fs = median_font_size(&filtered.spans, &cluster);
+    if !cluster_passes_guardrails(
+        filtered,
+        used_lines,
+        &cluster,
+        cluster_bbox,
+        turn,
+        frame,
+        fs,
+    ) {
+        return None;
+    }
+    let capture_box = build_capture_box(filtered, cluster_bbox, turn, fs);
+    let mut bundle = build_local_bundle(
+        filtered,
+        used_lines,
+        &cluster,
+        capture_box,
+        frame,
+        consumed_images,
+        consumed_line_arts,
+    );
+    let initial_span_count = bundle.page.spans.len();
+    let mut local_used = vec![false; bundle.page.lines.len()];
+    let (mut local_nodes, _) =
+        extract_upright_page_tables_with_hints(&mut bundle.page, &mut local_used, config);
+    let consumed_local = initial_span_count.saturating_sub(bundle.page.spans.len());
+    if !has_valid_rotated_table(&local_nodes, consumed_local) {
+        return None;
+    }
+    let local_table_boxes = collect_real_table_boxes(&local_nodes);
+    let companion_nodes =
+        build_companion_paragraphs(bundle.page, &local_used, &local_table_boxes, config);
+    let proposal_lines = collect_rotated_used_lines(
+        filtered,
+        &mut local_nodes,
+        &local_used,
+        &bundle.orig_line_indices,
+        frame,
+        used_lines,
+    );
+    let (proposal_images, proposal_arts) = collect_rotated_media(
+        filtered,
+        &local_nodes,
+        &bundle.orig_image_indices,
+        &bundle.orig_line_art_indices,
+        consumed_images,
+        consumed_line_arts,
+    );
+    for &span_idx in &cluster {
+        consumed_spans[span_idx] = true;
+    }
+    let mut nodes = local_nodes;
+    for mut comp in companion_nodes {
+        frame.inverse_node(&mut comp);
+        nodes.push(comp);
+    }
+    let bbox = nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Table(t) if !t.is_text_block() => Some(t.bbox),
+            _ => None,
+        })
+        .reduce(BBox::union)
+        .unwrap_or(cluster_bbox);
+    let id = ProposalId(*next_id);
+    *next_id = next_id.saturating_add(1);
+    Some(RegionProposal {
+        id,
+        bbox,
+        kind: ProposalKind::Table(Box::new(TableCandidate {
+            source: TableProposalSource::Rotated,
+            entry: None,
+            rotated: Some(RotatedTableBundle {
+                nodes,
+                consumed_spans: cluster,
+                consumed_lines: proposal_lines,
+                consumed_images: proposal_images,
+                consumed_line_arts: proposal_arts,
+            }),
+            is_one_cell: false,
+            is_chart_suspect: false,
+        })),
+        confidence: Confidence::new(920),
+    })
+}
+
+fn collect_rotated_used_lines(
+    filtered: &FilteredPage,
+    local_nodes: &mut [LayoutNode],
+    local_used: &[bool],
+    orig_line_indices: &[usize],
+    frame: LocalRotatedFrame,
+    used_lines: &mut [bool],
+) -> Vec<usize> {
+    let mut proposal_lines = Vec::new();
+    for (local_idx, &used) in local_used.iter().enumerate() {
+        if used && let Some(&orig_idx) = orig_line_indices.get(local_idx) {
+            used_lines[orig_idx] = true;
+            proposal_lines.push(orig_idx);
+        }
+    }
+    for node in local_nodes.iter_mut() {
+        frame.inverse_node(node);
+    }
+    let before_lines = used_lines.to_vec();
+    mark_table_interior_lines(local_nodes, &filtered.lines, used_lines);
+    for (idx, (&was, &now)) in before_lines.iter().zip(used_lines.iter()).enumerate() {
+        if !was && now {
+            proposal_lines.push(idx);
+        }
+    }
+    proposal_lines
+}
+
+fn collect_rotated_media(
+    filtered: &FilteredPage,
+    local_nodes: &[LayoutNode],
+    orig_image_indices: &[usize],
+    orig_line_art_indices: &[usize],
+    consumed_images: &mut [bool],
+    consumed_line_arts: &mut [bool],
+) -> (Vec<usize>, Vec<usize>) {
+    let before_images = consumed_images.to_vec();
+    let before_arts = consumed_line_arts.to_vec();
+    mark_consumed_media(
+        filtered,
+        local_nodes,
+        orig_image_indices,
+        orig_line_art_indices,
+        consumed_images,
+        consumed_line_arts,
+    );
+    let proposal_images = before_images
+        .iter()
+        .zip(consumed_images.iter())
+        .enumerate()
+        .filter_map(|(i, (&was, &now))| (!was && now).then_some(i))
+        .collect();
+    let proposal_arts = before_arts
+        .iter()
+        .zip(consumed_line_arts.iter())
+        .enumerate()
+        .filter_map(|(i, (&was, &now))| (!was && now).then_some(i))
+        .collect();
+    (proposal_images, proposal_arts)
 }
 
 pub(super) fn extract_local_rotated_tables(
@@ -512,6 +749,7 @@ fn build_local_bundle(
             line_arts: local_line_arts,
             chart_line_arts: local_chart_line_arts,
             images: local_images,
+            raster_candidates: Vec::new(),
             links: local_links,
             replacement_char_ratio: filtered.replacement_char_ratio,
             hidden_text: filtered.hidden_text,

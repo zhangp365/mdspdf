@@ -1,10 +1,9 @@
 use super::{
-    ffi,
+    PageSessionCache, ffi,
     geom::PageGeometry,
     handles::{Bitmap, Document, FormFillEnv, Page},
     objects::{PageImageHandle, collect_page_image_handles},
     rasterizer::{RasterPixels, decode_bitmap_pixels, render_page_crop},
-    watermark,
 };
 use crate::{
     layout::visitor::{LayoutNodeVisitor, VisitControl, any_node, walk_nodes},
@@ -71,8 +70,11 @@ struct PageExportCtx<'a> {
     text_bounds: &'a FigureTextBounds,
 }
 
-pub(super) fn export_document_assets(
-    document: &Document<'_>,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn export_document_assets<'a>(
+    document: &'a Document<'a>,
+    form: Option<&FormFillEnv<'a>>,
+    cache: &mut PageSessionCache<'a>,
     raw_pages: &[RawPage],
     readability: DocumentReadabilityKind,
     layout_doc: &mut LayoutDocument,
@@ -81,12 +83,13 @@ pub(super) fn export_document_assets(
     sink: &mut dyn ImageAssetSink,
 ) -> Result<(), ExtractError> {
     debug_assert_eq!(raw_pages.len(), layout_doc.pages.len());
-    let form = FormFillEnv::init(document);
-    for (raw, page) in raw_pages.iter().zip(&mut layout_doc.pages) {
+    for (slot, (raw, page)) in raw_pages.iter().zip(&mut layout_doc.pages).enumerate() {
         debug_assert_eq!(raw.index, page.index);
         export_single_page(
             document,
-            form.as_ref(),
+            form,
+            cache,
+            slot,
             raw,
             readability,
             page,
@@ -99,9 +102,11 @@ pub(super) fn export_document_assets(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn export_single_page(
-    document: &Document<'_>,
-    form: Option<&FormFillEnv<'_>>,
+fn export_single_page<'a>(
+    document: &'a Document<'a>,
+    form: Option<&FormFillEnv<'a>>,
+    cache: &mut PageSessionCache<'a>,
+    slot: usize,
     raw: &RawPage,
     readability: DocumentReadabilityKind,
     page: &mut crate::model::LayoutPage,
@@ -117,13 +122,7 @@ fn export_single_page(
     {
         return Ok(());
     }
-    let raw_index = i32::try_from(page.index.zero_based())
-        .map_err(|_| ExtractError::Operation("page index overflow"))?;
-    let pdf_page = Page::load(document, raw_index)?;
-    if filter_watermarks {
-        watermark::disable_visual_watermarks(&pdf_page);
-    }
-    let geometry = PageGeometry::read(&pdf_page);
+    let (pdf_page, geometry) = cache.take_or_load(document, slot, page.index, filter_watermarks)?;
     if preserve_ocr_page {
         if let Some(node) =
             export_ocr_page(document, form, &pdf_page, &geometry, raw, config, sink)?

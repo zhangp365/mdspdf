@@ -8,10 +8,10 @@ const LOW_CONTRAST_LIMIT: f32 = 1.65;
 const MIN_WATERMARK_EXTENT_PT: f32 = 60.0;
 const MAX_FORM_DEPTH: usize = 8;
 
-pub(super) fn disable_visual_watermarks(page: &Page<'_>) {
+pub(super) fn disable_visual_watermarks(page: &Page<'_>) -> Vec<i32> {
     let count = unsafe { ffi::FPDFPage_CountObjects(page.handle.as_ptr()) };
     if count <= 0 {
-        return;
+        return Vec::new();
     }
     let identity = ffi::FsMatrix {
         a: 1.0,
@@ -21,6 +21,7 @@ pub(super) fn disable_visual_watermarks(page: &Page<'_>) {
         e: 0.0,
         f: 0.0,
     };
+    let mut disabled = Vec::new();
     for idx in 0..count {
         let obj = unsafe { ffi::FPDFPage_GetObject(page.handle.as_ptr(), idx) };
         if obj.is_null() || !is_active(obj) {
@@ -33,6 +34,19 @@ pub(super) fn disable_visual_watermarks(page: &Page<'_>) {
             _ => false,
         };
         if disable {
+            unsafe {
+                ffi::FPDFPageObj_SetIsActive(obj, 0);
+            }
+            disabled.push(idx);
+        }
+    }
+    disabled
+}
+
+pub(super) fn disable_object_indices(page: &Page<'_>, indices: &[i32]) {
+    for &idx in indices {
+        let obj = unsafe { ffi::FPDFPage_GetObject(page.handle.as_ptr(), idx) };
+        if !obj.is_null() {
             unsafe {
                 ffi::FPDFPageObj_SetIsActive(obj, 0);
             }

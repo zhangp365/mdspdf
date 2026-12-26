@@ -7,8 +7,8 @@ use super::{
 };
 use crate::model::{
     BBox, FillGeometry, FillRule, FilledRect, HiddenTextAudit, ImageBox, LayoutConfig, LinkAnnot,
-    PageIndex, PageStats, PolygonPath, Pt, RawPage, Rgba, StyledSpan, TextRenderMode, VectorLine,
-    is_pdf_whitespace,
+    PageIndex, PageStats, PolygonPath, Pt, RawPage, RawRasterCandidate, Rgba, StyledSpan,
+    TextRenderMode, VectorLine, is_pdf_whitespace,
 };
 
 const MIN_TEXT_INTERSECTION_PERCENT: f32 = 0.5;
@@ -57,6 +57,7 @@ pub struct FilteredPage {
     pub line_arts: Vec<BBox>,
     pub chart_line_arts: Vec<BBox>,
     pub images: Vec<ImageBox>,
+    pub raster_candidates: Vec<RawRasterCandidate>,
     pub links: Vec<LinkAnnot>,
     pub replacement_char_ratio: f32,
     pub hidden_text: HiddenTextAudit,
@@ -110,6 +111,9 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         filter_backgrounds(page_box, &mut line_arts);
     }
     let mut lines = raw.lines.clone();
+    for cand in &raw.raster_candidates {
+        lines.extend_from_slice(&cand.grid_lines);
+    }
     filter_invisible_lines(&mut lines, &raw.rects);
     FilteredPage {
         page: raw.index,
@@ -120,6 +124,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         line_arts,
         chart_line_arts,
         images,
+        raster_candidates: raw.raster_candidates.clone(),
         links: raw.links.clone(),
         replacement_char_ratio,
         hidden_text,
