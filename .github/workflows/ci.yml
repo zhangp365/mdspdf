@@ -279,3 +279,31 @@ jobs:
             --tag "$INPUT_RELEASE_TAG" \
             --source-run-id "$GITHUB_RUN_ID" \
             "${EXTRA_ARGS[@]}"
+  publish_npm:
+    name: Stage npm packages
+    needs: [version, release]
+    if: >-
+      ${{ (github.event_name == 'push' && needs.version.outputs.should_release == 'true') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.draft) }}
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Upgrade npm CLI for staged Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          node -v
+          npm -v
+      - name: Download Release archives, pack, and stage to npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: python3 xtask/publish_npm.py --mode stage --tag "$RELEASE_TAG"
