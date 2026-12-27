@@ -5,16 +5,25 @@ use crate::{
             Confidence, ProposalId, ProposalKind, RegionProposal, TableCandidate,
             TableProposalSource,
         },
-        features::{BaseLine, PageFeatures, group_spans_into_lines},
+        features::{BaseLine, PageFeatures, group_spans_into_column_lines},
     },
     model::{BBox, Table, TableCell, TableCellKind},
 };
 
-/// Reuse established column geometry for nearby date headers and independent
-/// summary records. Font or shading changes alone must not turn aligned data
-/// into an ordinary paragraph.
+const MAX_SUMMARY_VERTICAL_GAP: f32 = 48.0;
+
 pub(crate) fn recover(features: &PageFeatures<'_>, proposals: &mut Vec<RegionProposal>) {
-    let lines = group_spans_into_lines(features.page_box, &features.filtered.spans);
+    let lines = group_spans_into_column_lines(features.page_box, &features.filtered.spans);
+    recover_date_headers(features, &lines, proposals);
+    let summaries = recover_summary_rows(features, &lines, proposals);
+    proposals.extend(summaries);
+}
+
+fn recover_date_headers(
+    features: &PageFeatures<'_>,
+    lines: &[BaseLine],
+    proposals: &mut [RegionProposal],
+) {
     for proposal in proposals.iter_mut() {
         let ProposalKind::Table(candidate) = &mut proposal.kind else {
             continue;
@@ -73,118 +82,173 @@ pub(crate) fn recover(features: &PageFeatures<'_>, proposals: &mut Vec<RegionPro
             proposal.bbox = entry.table.bbox;
         }
     }
+}
+
+fn recover_summary_rows(
+    features: &PageFeatures<'_>,
+    lines: &[BaseLine],
+    proposals: &[RegionProposal],
+) -> Vec<RegionProposal> {
     let mut summaries = Vec::new();
-    for line in &lines {
-        if line
-            .span_indices
+    for line in lines {
+        if !summary_line_eligible(features, line, proposals) {
+            continue;
+        }
+        let Some(template) = find_summary_template(features, line, proposals) else {
+            continue;
+        };
+        let local_box = local_line_box_in_table(features, line, template);
+        if proposals.iter().chain(&summaries).any(|p| {
+            matches!(p.kind, ProposalKind::Table(_))
+                && (local_box.intersection_percent(p.bbox) > 0.25
+                    || p.bbox.contains_center_of(local_box))
+        }) {
+            continue;
+        }
+        if let Some(proposal) = build_summary_row_proposal(line, template, proposals, &summaries) {
+            summaries.push(proposal);
+        }
+    }
+    summaries
+}
+
+fn summary_line_eligible(
+    features: &PageFeatures<'_>,
+    line: &BaseLine,
+    proposals: &[RegionProposal],
+) -> bool {
+    let digit_spans = line
+        .span_indices
+        .iter()
+        .filter(|i| {
+            features.filtered.spans[i.0]
+                .text
+                .chars()
+                .any(|c| c.is_ascii_digit())
+        })
+        .count();
+    digit_spans >= 3
+        && !proposals.iter().any(|p| {
+            matches!(p.kind, ProposalKind::Table(_))
+                && line.bbox.intersection_percent(p.bbox) > 0.25
+        })
+        && !features
+            .diagram_regions
             .iter()
-            .filter(|i| {
-                features.filtered.spans[i.0]
-                    .text
-                    .chars()
-                    .any(|c| c.is_ascii_digit())
-            })
-            .count()
-            < 3
-            || proposals.iter().any(|p| {
-                matches!(p.kind, ProposalKind::Table(_))
-                    && line.bbox.intersection_percent(p.bbox) > 0.5
-            })
-            || features
-                .diagram_regions
-                .iter()
-                .chain(&features.math_regions)
-                .any(|&b| b.contains_center_of(line.bbox))
+            .chain(&features.math_regions)
+            .any(|&b| b.contains_center_of(line.bbox))
+}
+
+fn find_summary_template<'a>(
+    features: &PageFeatures<'_>,
+    line: &BaseLine,
+    proposals: &'a [RegionProposal],
+) -> Option<&'a Table> {
+    proposals
+        .iter()
+        .filter_map(|p| match &p.kind {
+            ProposalKind::Table(t) => t.entry.as_ref().map(|e| &e.table),
+            _ => None,
+        })
+        .filter(|table| {
+            (4..=12).contains(&table.col_count())
+                && table.x_coords.len() == table.col_count() + 1
+                && table.bbox.vertical_gap(line.bbox) <= MAX_SUMMARY_VERTICAL_GAP
+                && line.bbox.horizontal_overlap(table.bbox) >= table.bbox.width().0 * 0.5
+        })
+        .filter(|table| {
+            let cells = column_texts(features, line, table);
+            let label = cells[0].trim();
+            label.chars().filter(|c| c.is_alphabetic()).count() >= 2
+                && label.chars().count() <= 120
+                && cells.iter().skip(1).all(|text| is_value(text))
+                && cells
+                    .iter()
+                    .skip(1)
+                    .filter(|text| text.chars().any(|c| c.is_ascii_digit()))
+                    .count()
+                    >= 3
+        })
+        .min_by(|a, b| {
+            a.bbox
+                .vertical_gap(line.bbox)
+                .total_cmp(&b.bbox.vertical_gap(line.bbox))
+        })
+}
+
+fn local_line_box_in_table(features: &PageFeatures<'_>, line: &BaseLine, table: &Table) -> BBox {
+    line.span_indices
+        .iter()
+        .map(|i| features.filtered.spans[i.0].bbox)
+        .filter(|b| {
+            let cx = b.center().0.0;
+            cx >= table.bbox.left.0 - 2.0 && cx <= table.bbox.right.0 + 2.0
+        })
+        .reduce(BBox::union)
+        .unwrap_or(line.bbox)
+}
+
+fn build_summary_row_proposal(
+    line: &BaseLine,
+    template: &Table,
+    proposals: &[RegionProposal],
+    summaries: &[RegionProposal],
+) -> Option<RegionProposal> {
+    let center_y = line.bbox.center().1.0;
+    let mut bottom = line.bbox.bottom.0 - 1.0;
+    let mut top = line.bbox.top.0 + 1.0;
+    for proposal in proposals.iter().chain(summaries) {
+        if !matches!(proposal.kind, ProposalKind::Table(_))
+            || proposal.bbox.horizontal_overlap(template.bbox) <= 0.0
         {
             continue;
         }
-        let template = proposals
-            .iter()
-            .filter_map(|p| match &p.kind {
-                ProposalKind::Table(t) => t.entry.as_ref().map(|e| &e.table),
-                _ => None,
-            })
-            .filter(|table| {
-                (4..=12).contains(&table.col_count())
-                    && table.x_coords.len() == table.col_count() + 1
-            })
-            .filter(|table| {
-                let cells = column_texts(features, line, table);
-                let label = cells[0].trim();
-                label.chars().filter(|c| c.is_alphabetic()).count() >= 2
-                    && label.chars().count() <= 120
-                    && cells.iter().skip(1).all(|text| is_value(text))
-                    && cells
-                        .iter()
-                        .skip(1)
-                        .filter(|text| text.chars().any(|c| c.is_ascii_digit()))
-                        .count()
-                        >= 3
-            })
-            .min_by(|a, b| {
-                a.bbox
-                    .vertical_gap(line.bbox)
-                    .total_cmp(&b.bbox.vertical_gap(line.bbox))
-            });
-        let Some(template) = template else { continue };
-        // Neighboring table bounds include font padding. Trim that padding at
-        // an empty seam instead of letting the arbiter reject a distinct row
-        // because its ascender/descender envelope slightly overlaps a table.
-        let center_y = line.bbox.center().1.0;
-        let mut bottom = line.bbox.bottom.0 - 1.0;
-        let mut top = line.bbox.top.0 + 1.0;
-        for proposal in proposals.iter().chain(&summaries) {
-            if !matches!(proposal.kind, ProposalKind::Table(_)) {
-                continue;
-            }
-            if proposal.bbox.bottom.0 > center_y {
-                top = top.min(proposal.bbox.bottom.0);
-            }
-            if proposal.bbox.top.0 < center_y {
-                bottom = bottom.max(proposal.bbox.top.0);
-            }
+        if proposal.bbox.bottom.0 > center_y {
+            top = top.min(proposal.bbox.bottom.0);
         }
-        let cells = (0..template.col_count())
-            .map(|col| {
-                TableCell::new(
-                    template.page,
-                    0,
-                    col,
-                    1,
-                    1,
-                    BBox::new(
-                        template.x_coords[col],
-                        bottom,
-                        template.x_coords[col + 1],
-                        top,
-                    ),
-                )
-            })
-            .collect();
-        let Some(mut table) = Table::from_cells(template.page, 1, template.col_count(), cells)
-        else {
-            continue;
-        };
-        table.is_borderless = true;
-        summaries.push(RegionProposal {
-            id: ProposalId(0),
-            bbox: table.bbox,
-            kind: ProposalKind::Table(Box::new(TableCandidate {
-                source: TableProposalSource::BorderlessCluster,
-                entry: Some(TableBorderEntry {
-                    table,
-                    double_rule_ys: Vec::new(),
-                    used_line_indices: Vec::new(),
-                    allow_col_subdivide: false,
-                }),
-                rotated: None,
-                is_one_cell: false,
-                is_chart_suspect: false,
-            })),
-            confidence: Confidence::new(780),
-        });
+        if proposal.bbox.top.0 < center_y {
+            bottom = bottom.max(proposal.bbox.top.0);
+        }
     }
-    proposals.extend(summaries);
+    if top <= bottom + 1.0 {
+        return None;
+    }
+    let cells = (0..template.col_count())
+        .map(|col| {
+            TableCell::new(
+                template.page,
+                0,
+                col,
+                1,
+                1,
+                BBox::new(
+                    template.x_coords[col],
+                    bottom,
+                    template.x_coords[col + 1],
+                    top,
+                ),
+            )
+        })
+        .collect();
+    let mut table = Table::from_cells(template.page, 1, template.col_count(), cells)?;
+    table.is_borderless = true;
+    Some(RegionProposal {
+        id: ProposalId(0),
+        bbox: table.bbox,
+        kind: ProposalKind::Table(Box::new(TableCandidate {
+            source: TableProposalSource::BorderlessCluster,
+            entry: Some(TableBorderEntry {
+                table,
+                double_rule_ys: Vec::new(),
+                used_line_indices: Vec::new(),
+                allow_col_subdivide: false,
+            }),
+            rotated: None,
+            is_one_cell: false,
+            is_chart_suspect: false,
+        })),
+        confidence: Confidence::new(740),
+    })
 }
 
 fn column_texts(features: &PageFeatures<'_>, line: &BaseLine, table: &Table) -> Vec<String> {
@@ -208,6 +272,7 @@ fn is_date_label(text: &str) -> bool {
         && text.chars().any(|c| c.is_ascii_digit())
         && text.chars().any(|c| c.is_ascii_alphabetic())
 }
+
 fn is_value(text: &str) -> bool {
     let text = text.trim();
     !text.is_empty() && (looks_numeric_or_quantity_cell(text) || matches!(text, "-" | "—" | "–"))

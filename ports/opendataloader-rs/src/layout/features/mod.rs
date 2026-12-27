@@ -253,18 +253,26 @@ impl<'a> PageFeatures<'a> {
             &figure_image_boxes,
         );
         let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
-        let diagram_regions = diagrams::framed_diagrams(
-            filtered,
-            &prepared.one_cell_frames,
-            &base_lines,
-            &caption_anchors,
-        );
         let table_boxes: Vec<_> = prepared
             .detected_grids
             .iter()
             .filter(|g| !g.table.is_one_cell_table())
             .map(|g| g.table.bbox)
             .collect();
+        let protected_barriers: Vec<_> = protected_text
+            .multi_line_prose
+            .iter()
+            .copied()
+            .chain(protected_text.headings.iter().copied())
+            .collect();
+        let diagram_regions = diagrams::framed_diagrams(
+            filtered,
+            &prepared.one_cell_frames,
+            &base_lines,
+            &caption_anchors,
+            &table_boxes,
+            &protected_barriers,
+        );
         let math_regions = math::display_regions(filtered, &base_lines, &table_boxes);
         let inside_diagram = |bbox: BBox| {
             diagram_regions

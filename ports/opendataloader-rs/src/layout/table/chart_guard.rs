@@ -243,7 +243,9 @@ fn has_horizontal_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
     let max_r = bars.iter().map(|b| b.4).fold(f32::NEG_INFINITY, f32::max);
     let is_uniform_zebra_stripes =
         (max_l - min_l) <= 3.0 && (max_r - min_r) <= 3.0 && (min_r - max_l) >= table_w * 0.65;
-    !is_uniform_zebra_stripes
+    let is_uniform_margin_indents =
+        (max_l - min_l) <= 3.0 && (max_r - min_r) <= 3.0 && (max_r - min_l) <= 24.0;
+    !is_uniform_zebra_stripes && !is_uniform_margin_indents
 }
 
 fn is_saturated_chart_fill(rect: &FilledRect) -> bool {

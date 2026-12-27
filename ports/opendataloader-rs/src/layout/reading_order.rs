@@ -1643,25 +1643,18 @@ fn merge_cross_layout_indices(
 }
 
 fn sort_indices_by_y_then_x(mut indices: Vec<usize>, items: &[SortItem]) -> Vec<usize> {
-    indices.sort_by(|&a, &b| compare_sort_items_y_then_x(items[a], items[b]));
+    indices.sort_by(|&a, &b| {
+        items[b]
+            .bbox
+            .top
+            .0
+            .total_cmp(&items[a].bbox.top.0)
+            .then_with(|| items[a].bbox.left.0.total_cmp(&items[b].bbox.left.0))
+    });
+    refine_adjacent_baseline_order(&mut indices, |&idx| {
+        (items[idx].bbox, items[idx].top_baseline)
+    });
     indices
-}
-
-fn compare_sort_items_y_then_x(a: SortItem, b: SortItem) -> std::cmp::Ordering {
-    if let (Some(base_a), Some(base_b)) = (a.top_baseline, b.top_baseline)
-        && a.bbox.horizontal_overlap(b.bbox) > 0.0
-        && (a.bbox.top.0 - b.bbox.top.0).abs() <= 14.0
-        && (base_a - base_b).abs() > 1.5
-    {
-        return base_b
-            .total_cmp(&base_a)
-            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-    }
-    b.bbox
-        .top
-        .0
-        .total_cmp(&a.bbox.top.0)
-        .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
 }
 
 fn node_top_baseline(node: &LayoutNode) -> Option<f32> {
@@ -1676,22 +1669,38 @@ fn node_top_baseline(node: &LayoutNode) -> Option<f32> {
 
 fn sort_nodes_by_y_then_x(mut nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
     nodes.sort_by(|a, b| {
-        if let (Some(base_a), Some(base_b)) = (node_top_baseline(a), node_top_baseline(b))
-            && a.bbox().horizontal_overlap(b.bbox()) > 0.0
-            && (a.bbox().top.0 - b.bbox().top.0).abs() <= 14.0
-            && (base_a - base_b).abs() > 1.5
-        {
-            return base_b
-                .total_cmp(&base_a)
-                .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0));
-        }
         b.bbox()
             .top
             .0
             .total_cmp(&a.bbox().top.0)
             .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0))
     });
+    refine_adjacent_baseline_order(&mut nodes, |node| (node.bbox(), node_top_baseline(node)));
     nodes
+}
+
+fn refine_adjacent_baseline_order<T>(items: &mut [T], key: impl Fn(&T) -> (BBox, Option<f32>)) {
+    if items.len() < 2 {
+        return;
+    }
+    for _ in 0..items.len().min(6) {
+        let mut swapped = false;
+        for i in 0..items.len() - 1 {
+            let (bbox_a, base_a) = key(&items[i]);
+            let (bbox_b, base_b) = key(&items[i + 1]);
+            if let (Some(ba), Some(bb)) = (base_a, base_b)
+                && bbox_a.horizontal_overlap(bbox_b) > 0.0
+                && (bbox_a.top.0 - bbox_b.top.0).abs() <= 14.0
+                && bb > ba + 1.5
+            {
+                items.swap(i, i + 1);
+                swapped = true;
+            }
+        }
+        if !swapped {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1809,5 +1818,48 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["L_TOP", "R_TOP", "FIG", "L_BOT", "R_BOT"]);
+    }
+
+    #[test]
+    fn mixed_top_and_baseline_nodes_never_violate_total_order() {
+        let mut nodes = Vec::new();
+        for idx in 0..24 {
+            let base = 500.0 - (idx % 4) as f32 * 4.0;
+            let top = 510.0 + ((idx * 7) % 13) as f32;
+            let left = (idx % 3) as f32 * 40.0;
+            let bbox = BBox::new(left, base - 2.0, left + 90.0, top);
+            let span = StyledSpan {
+                text: format!("N{idx}"),
+                bbox,
+                loose_bbox: LooseBBox::new(bbox),
+                origin_x: Pt(left),
+                baseline: Pt(base),
+                font_name: "Helvetica".to_string(),
+                font_size: FontSize(10.0),
+                font_weight: 400.0,
+                is_bold: false,
+                is_italic: false,
+                is_monospace: false,
+                rotation: RotationDeg(0.0),
+                fill_color: Rgba::BLACK,
+                stroke_color: None,
+                render_mode: TextRenderMode::Fill,
+                paint_order: PaintOrder::new(idx as u32),
+                format: TextFormat::Normal,
+                is_strikethrough: false,
+                is_underlined: false,
+                is_hidden: false,
+                uri: None,
+                symbol_ends: Vec::new(),
+                glyph_boxes: Vec::new(),
+                preceded_by_space: false,
+                followed_by_space: false,
+                ends_with_pdf_hyphen: false,
+            };
+            let line = TextLine::from_spans(PageIndex::from_zero_based(0), vec![span]).unwrap();
+            nodes.push(LayoutNode::Paragraph(Paragraph::from_line(line)));
+        }
+        let sorted = sort_nodes_by_y_then_x(nodes);
+        assert_eq!(sorted.len(), 24);
     }
 }

@@ -104,7 +104,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     if config.filter_watermarks {
         filter_watermark_spans(page_box, &mut spans);
     }
-    filter_margin_line_numbers(page_box, &mut spans);
+    filter_margin_line_numbers(page_box, &raw.lines, &raw.rects, &mut spans);
     let has_dense_math = detect_dense_math_spans(&spans);
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
@@ -1357,7 +1357,12 @@ struct MarginLineNumCandidate {
     bottom: f32,
 }
 
-fn filter_margin_line_numbers(page_box: BBox, spans: &mut Vec<StyledSpan>) {
+fn filter_margin_line_numbers(
+    page_box: BBox,
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    spans: &mut Vec<StyledSpan>,
+) {
     let page_w = page_box.width().0;
     if page_w <= 1.0 || spans.len() < 8 {
         return;
@@ -1367,8 +1372,15 @@ fn filter_margin_line_numbers(page_box: BBox, spans: &mut Vec<StyledSpan>) {
     let mut left_cands = collect_margin_number_candidates(spans, page_box.left.0, left_limit);
     let mut right_cands = collect_margin_number_candidates(spans, right_limit, page_box.right.0);
     let mut drop_flags = vec![false; spans.len()];
-    mark_margin_line_number_column(&mut left_cands, spans, true, &mut drop_flags);
-    mark_margin_line_number_column(&mut right_cands, spans, false, &mut drop_flags);
+    mark_margin_line_number_column(&mut left_cands, spans, lines, rects, true, &mut drop_flags);
+    mark_margin_line_number_column(
+        &mut right_cands,
+        spans,
+        lines,
+        rects,
+        false,
+        &mut drop_flags,
+    );
     if drop_flags.iter().any(|&d| d) {
         let mut idx = 0;
         spans.retain(|_| {
@@ -1457,6 +1469,8 @@ fn merge_adjacent_margin_digit_spans(raw: &[(usize, &StyledSpan)]) -> Vec<Margin
 fn mark_margin_line_number_column(
     cands: &mut [MarginLineNumCandidate],
     spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
     is_left: bool,
     drop_flags: &mut [bool],
 ) {
@@ -1464,23 +1478,139 @@ fn mark_margin_line_number_column(
         return;
     }
     cands.sort_by(|a, b| b.center_y.total_cmp(&a.center_y));
-    let best_group = largest_aligned_margin_column(cands);
-    let min_count = if best_group.first().is_some_and(|&idx| cands[idx].value == 1) {
-        12
-    } else {
-        5
-    };
-    if best_group.len() < min_count || !has_sequential_line_number_steps(cands, &best_group) {
-        return;
-    }
-    if !margin_column_aligns_with_body(cands, &best_group, spans, is_left) {
-        return;
-    }
-    for idx in best_group {
-        for &span_idx in &cands[idx].span_indices {
-            drop_flags[span_idx] = true;
+    let aligned = largest_aligned_margin_column(cands);
+    for run in split_monotonic_margin_runs(cands, &aligned) {
+        let min_count = if run.first().is_some_and(|&idx| cands[idx].value == 1) {
+            12
+        } else {
+            5
+        };
+        if run.len() < min_count
+            || !has_sequential_line_number_steps(cands, &run)
+            || margin_run_belongs_to_table(cands, &run, spans, lines, rects, is_left)
+            || !margin_column_aligns_with_body(cands, &run, spans, is_left)
+        {
+            continue;
+        }
+        for idx in run {
+            for &span_idx in &cands[idx].span_indices {
+                drop_flags[span_idx] = true;
+            }
         }
     }
+}
+
+fn split_monotonic_margin_runs(
+    cands: &[MarginLineNumCandidate],
+    group: &[usize],
+) -> Vec<Vec<usize>> {
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    let mut cur: Vec<usize> = Vec::new();
+    for &idx in group {
+        if let Some(&prev_idx) = cur.last() {
+            let prev = &cands[prev_idx];
+            let cand = &cands[idx];
+            let dy = prev.center_y - cand.center_y;
+            let dv = cand.value - prev.value;
+            if (dy > 52.0 || dv <= 0 || dv > 3) && !cur.is_empty() {
+                runs.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(idx);
+    }
+    if !cur.is_empty() {
+        runs.push(cur);
+    }
+    runs
+}
+
+fn margin_run_belongs_to_table(
+    cands: &[MarginLineNumCandidate],
+    run: &[usize],
+    spans: &[StyledSpan],
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+    is_left: bool,
+) -> bool {
+    let bounds = margin_run_bounds(cands, run);
+    margin_bounds_inside_table_grid(bounds, lines, rects)
+        || margin_run_has_column_header(&cands[run[0]], bounds, spans, is_left)
+}
+
+fn margin_run_bounds(cands: &[MarginLineNumCandidate], run: &[usize]) -> (f32, f32, f32, f32) {
+    let min_x = run
+        .iter()
+        .map(|&i| cands[i].left)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = run
+        .iter()
+        .map(|&i| cands[i].right)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let min_y = run
+        .iter()
+        .map(|&i| cands[i].bottom)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = run
+        .iter()
+        .map(|&i| cands[i].top)
+        .fold(f32::NEG_INFINITY, f32::max);
+    (min_x, max_x, min_y, max_y)
+}
+
+fn margin_bounds_inside_table_grid(
+    (min_x, max_x, min_y, max_y): (f32, f32, f32, f32),
+    lines: &[VectorLine],
+    rects: &[FilledRect],
+) -> bool {
+    let rule_hits = lines
+        .iter()
+        .filter(|line| {
+            let lb = line.bbox();
+            lb.width().0 >= 80.0
+                && lb.height().0 <= 4.0
+                && lb.bottom.0 >= min_y - 16.0
+                && lb.top.0 <= max_y + 24.0
+                && lb.left.0 <= min_x + 8.0
+                && lb.right.0 >= max_x + 60.0
+        })
+        .count();
+    if rule_hits >= 2 {
+        return true;
+    }
+    let rect_hits = rects
+        .iter()
+        .filter(|rect| {
+            !rect.fill_color.is_transparent()
+                && rect.bbox.width().0 >= 80.0
+                && rect.bbox.height().0 <= 40.0
+                && rect.bbox.bottom.0 >= min_y - 12.0
+                && rect.bbox.top.0 <= max_y + 24.0
+                && rect.bbox.left.0 <= min_x + 8.0
+                && rect.bbox.right.0 >= max_x + 60.0
+        })
+        .count();
+    rect_hits >= 2
+}
+
+fn margin_run_has_column_header(
+    first: &MarginLineNumCandidate,
+    (min_x, max_x, _, _): (f32, f32, f32, f32),
+    spans: &[StyledSpan],
+    is_left: bool,
+) -> bool {
+    spans.iter().any(|s| {
+        let trimmed = s.text.trim();
+        !s.is_hidden
+            && !trimmed.is_empty()
+            && !trimmed.bytes().all(|b| b.is_ascii_digit())
+            && trimmed.chars().count() <= 16
+            && s.bbox.bottom.0 >= first.top - 1.0
+            && s.bbox.bottom.0 <= first.top + 32.0
+            && s.bbox.right.0 >= min_x - 8.0
+            && s.bbox.left.0 <= max_x + 16.0
+            && ((is_left && s.bbox.left.0 <= max_x + 16.0)
+                || (!is_left && s.bbox.right.0 >= min_x - 16.0))
+    })
 }
 
 fn largest_aligned_margin_column(cands: &[MarginLineNumCandidate]) -> Vec<usize> {

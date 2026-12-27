@@ -168,7 +168,10 @@ fn finalize_vector_figure_regions(
     figure_boxes
         .into_iter()
         .filter(|&bbox| {
-            !has_prose_paragraphs(bbox, all_spans, 2)
+            let table_captioned = chart_guard::has_nearby_table_caption(bbox, all_spans)
+                && !chart_guard::has_nearby_figure_caption(bbox, all_spans);
+            !table_captioned
+                && !has_prose_paragraphs(bbox, all_spans, 2)
                 && !protected
                     .headings
                     .iter()

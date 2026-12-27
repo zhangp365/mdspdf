@@ -636,3 +636,132 @@ fn multi_panel_framed_diagram_keeps_all_sibling_panels_under_shared_caption() {
         figure.bbox
     );
 }
+
+#[test]
+fn long_title_above_body_size_is_not_rejected_as_prose() {
+    let page = make_raw_page(
+        0,
+        612.0,
+        792.0,
+        vec![
+            make_raw_span(
+                "PubTables-1M: Towards comprehensive table extraction from unstructured documents",
+                72.0,
+                710.0,
+                540.0,
+                728.0,
+                16.0,
+                712.0,
+            ),
+            make_raw_span(
+                "This body paragraph introduces the dataset and describes the evaluation protocol in detail across multiple benchmarks.",
+                72.0,
+                650.0,
+                540.0,
+                660.0,
+                10.0,
+                652.0,
+            ),
+            make_raw_span(
+                "Additional prose lines establish the dominant document body font size clearly for heading inference.",
+                72.0,
+                634.0,
+                540.0,
+                644.0,
+                10.0,
+                636.0,
+            ),
+        ],
+    );
+    let doc = layout::analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    assert!(doc.pages[0].nodes.iter().any(|n| {
+        matches!(n, LayoutNode::Heading(h) if h.paragraph.text().contains("PubTables-1M"))
+    }));
+}
+
+#[test]
+fn margin_filter_keeps_left_table_index_column_under_header_and_rules() {
+    let mut texts = vec![
+        make_raw_span("Year", 42.0, 700.0, 62.0, 710.0, 10.0, 702.0),
+        make_raw_span("Value", 120.0, 700.0, 160.0, 710.0, 10.0, 702.0),
+    ];
+    for row in 1..=8 {
+        let y = 700.0 - row as f32 * 18.0;
+        texts.push(make_raw_span(
+            &row.to_string(),
+            44.0,
+            y,
+            52.0,
+            y + 10.0,
+            10.0,
+            y + 2.0,
+        ));
+        texts.push(make_raw_span(
+            "123.45",
+            120.0,
+            y,
+            160.0,
+            y + 10.0,
+            10.0,
+            y + 2.0,
+        ));
+    }
+    let mut page = make_raw_page(0, 600.0, 800.0, texts);
+    page.lines.extend([
+        make_horizontal_line(40.0, 300.0, 714.0, 0.8),
+        make_horizontal_line(40.0, 300.0, 696.0, 0.8),
+        make_horizontal_line(40.0, 300.0, 550.0, 0.8),
+    ]);
+    let filtered = layout::filter::filter_page(&page, &LayoutConfig::default());
+    let nums: Vec<&str> = filtered
+        .spans
+        .iter()
+        .map(|s| s.text.trim())
+        .filter(|t| matches!(*t, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"))
+        .collect();
+    assert_eq!(nums.len(), 8, "{nums:?}");
+}
+
+#[test]
+fn uniform_bold_with_subscript_stays_markdown_without_html_strong() {
+    let mut a = make_styled_span("Storage for CO", 50.0, 700.0, 130.0, 712.0, 12.0, 700.0);
+    a.is_bold = true;
+    let mut b = make_styled_span("2", 130.0, 698.0, 136.0, 705.0, 8.0, 698.0);
+    b.is_bold = true;
+    b.format = TextFormat::Subscript;
+    let line = TextLine::from_spans(PageIndex::from_zero_based(0), vec![a, b]).unwrap();
+    let md = render_nodes(
+        &[LayoutNode::Paragraph(Paragraph::from_line(line))],
+        &MarkdownConfig::default(),
+    );
+    assert!(!md.contains("<strong>"), "{md}");
+    assert!(md.contains("<sub>**2**</sub>"), "{md}");
+}
+
+#[test]
+fn cmr_body_question_next_to_equation_is_not_absorbed_as_math_figure() {
+    let mut spans = vec![
+        make_raw_span(
+            "2. Find the value of the ratio",
+            50.0,
+            526.0,
+            260.0,
+            536.0,
+            10.0,
+            526.0,
+        ),
+        make_raw_span("f(x)", 120.0, 500.0, 145.0, 510.0, 10.0, 500.0),
+        make_raw_span("=", 150.0, 500.0, 160.0, 510.0, 10.0, 500.0),
+        make_raw_span("a", 175.0, 514.0, 182.0, 522.0, 10.0, 514.0),
+        make_raw_span("b", 175.0, 490.0, 182.0, 498.0, 10.0, 490.0),
+    ];
+    spans[0].font_name = "CMR10".into();
+    for i in [1, 3, 4] {
+        spans[i].font_name = "CMMI10".into();
+        spans[i].is_italic = true;
+    }
+    let page = make_raw_page(0, 600.0, 800.0, spans);
+    let doc = layout::analyze_page(&page, &LayoutConfig::default());
+    let text = layout::collect_page_text(&doc.nodes);
+    assert!(text.contains("Find the value of the ratio"), "{text}");
+}

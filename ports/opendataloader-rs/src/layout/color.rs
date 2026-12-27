@@ -11,5 +11,5 @@ pub(crate) fn is_near_white_fill(color: Rgba) -> bool {
 pub(crate) fn is_light_neutral_gray(color: Rgba) -> bool {
     let min_c = color.r.min(color.g).min(color.b);
     let max_c = color.r.max(color.g).max(color.b);
-    min_c >= 224 && max_c.saturating_sub(min_c) <= 8
+    min_c >= 224 && max_c.saturating_sub(min_c) <= 12
 }

@@ -11,6 +11,8 @@ pub(super) fn framed_diagrams(
     frames: &[BBox],
     lines: &[BaseLine],
     captions: &[CaptionAnchor],
+    table_boxes: &[BBox],
+    protected_boxes: &[BBox],
 ) -> Vec<BBox> {
     let mut result: Vec<BBox> = Vec::new();
     for &frame in frames {
@@ -32,7 +34,7 @@ pub(super) fn framed_diagrams(
         }
     }
     if result.is_empty()
-        && let Some(region) = label_dominated_figure(page, captions)
+        && let Some(region) = label_dominated_figure(page, captions, table_boxes, protected_boxes)
     {
         result.push(region);
     }
@@ -102,21 +104,42 @@ fn merge_sibling_panel_frames(
     merged
 }
 
-fn label_dominated_figure(page: &FilteredPage, captions: &[CaptionAnchor]) -> Option<BBox> {
+fn label_dominated_figure(
+    page: &FilteredPage,
+    captions: &[CaptionAnchor],
+    table_boxes: &[BBox],
+    protected_boxes: &[BBox],
+) -> Option<BBox> {
     if captions.len() != 1 || captions[0].kind != CaptionKind::Figure || page.lines.len() < 16 {
         return None;
     }
     let caption = &captions[0];
+    let mut top = page.page_box.top.0 - page.page_box.height().0 * 0.07;
+    for &barrier in table_boxes.iter().chain(protected_boxes.iter()) {
+        if barrier.bottom.0 > caption.bbox.top.0 + 3.0 {
+            top = top.min(barrier.bottom.0 - 2.0);
+        }
+    }
+    if top - (caption.bbox.top.0 + 3.0) < 140.0 {
+        return None;
+    }
     let corridor = BBox::new(
         page.page_box.left.0,
         caption.bbox.top.0 + 3.0,
         page.page_box.right.0,
-        page.page_box.top.0 - page.page_box.height().0 * 0.07,
+        top,
     );
+    let inside_table = |b: BBox| {
+        table_boxes
+            .iter()
+            .any(|&tb| b.intersection_percent(tb) > 0.25 || tb.contains_center_of(b))
+    };
     let labels: Vec<_> = page
         .spans
         .iter()
-        .filter(|s| corridor.contains_center_of(s.bbox) && !s.is_whitespace_only())
+        .filter(|s| {
+            corridor.contains_center_of(s.bbox) && !s.is_whitespace_only() && !inside_table(s.bbox)
+        })
         .collect();
     if labels.len() < 30 || labels.iter().any(|s| s.text.chars().count() >= 45) {
         return None;
@@ -132,7 +155,9 @@ fn label_dominated_figure(page: &FilteredPage, captions: &[CaptionAnchor]) -> Op
                 .filter(|r| !r.fill_color.is_transparent())
                 .map(|r| r.bbox),
         )
-        .filter(|&b| corridor.contains_box(b) && b.area() < page.page_box.area() * 0.7)
+        .filter(|&b| {
+            corridor.contains_box(b) && b.area() < page.page_box.area() * 0.7 && !inside_table(b)
+        })
         .collect();
     if graphics.len() < 16 {
         return None;
@@ -142,5 +167,8 @@ fn label_dominated_figure(page: &FilteredPage, captions: &[CaptionAnchor]) -> Op
         return None;
     }
     let region = labels.iter().fold(core, |b, s| b.union(s.bbox));
-    (region.area() < page.page_box.area() * 0.85).then_some(region)
+    let hits_table = table_boxes.iter().any(|&tb| {
+        tb.intersection_percent(region) > 0.20 || region.intersection_percent(tb) > 0.20
+    });
+    (!hits_table && region.area() < page.page_box.area() * 0.85).then_some(region)
 }

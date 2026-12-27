@@ -92,6 +92,7 @@ fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::mod
     if table.col_count() < 2
         || table.x_coords.len() != table.col_count() + 1
         || chart_guard::has_nearby_table_caption(table.bbox, &features.filtered.spans)
+        || table_has_distinct_header_row(table, &features.filtered.spans)
         || features
             .filtered
             .images
@@ -100,6 +101,12 @@ fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::mod
             .count()
             < 2
     {
+        return false;
+    }
+    let widths: Vec<f32> = table.x_coords.windows(2).map(|w| w[1] - w[0]).collect();
+    let min_w = widths.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_w = widths.iter().copied().fold(0.0_f32, f32::max);
+    if max_w > 0.0 && min_w / max_w < 0.65 {
         return false;
     }
     let prose_cols = table
@@ -118,12 +125,96 @@ fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::mod
                 let alpha = line.text.chars().filter(|c| c.is_alphabetic()).count();
                 letters += alpha;
                 digits += line.text.chars().filter(|c| c.is_ascii_digit()).count();
-                long_lines += usize::from(alpha >= 8);
+                long_lines += usize::from(alpha >= 16);
             }
             letters >= 80 && long_lines >= 4 && digits * 8 < letters
         })
         .count();
     prose_cols >= 2 && prose_cols == table.col_count()
+}
+
+struct HeaderRowProfile {
+    max_size: f32,
+    bold_count: usize,
+    first_color: Option<crate::model::Rgba>,
+}
+
+fn collect_header_row_profile(
+    table: &crate::model::Table,
+    spans: &[crate::model::StyledSpan],
+) -> Option<HeaderRowProfile> {
+    let hdr_bottom = table.y_coords[1];
+    let hdr_top = table.y_coords[0];
+    let mut header_cols = 0usize;
+    let mut max_size = 0.0_f32;
+    let mut bold_count = 0usize;
+    let mut first_color = None;
+    for bounds in table.x_coords.windows(2) {
+        let col_box = BBox::new(bounds[0], hdr_bottom, bounds[1], hdr_top);
+        let col_spans: Vec<_> = spans
+            .iter()
+            .filter(|s| !s.is_whitespace_only() && col_box.contains_center_of(s.bbox))
+            .collect();
+        if col_spans.is_empty() {
+            continue;
+        }
+        let chars: usize = col_spans
+            .iter()
+            .map(|s| s.text.trim().chars().count())
+            .sum();
+        let ends_period = col_spans
+            .last()
+            .is_some_and(|s| s.text.trim().ends_with(['.', '。']));
+        if chars > 36 || ends_period {
+            return None;
+        }
+        header_cols += 1;
+        for s in col_spans {
+            max_size = max_size.max(s.font_size.0);
+            bold_count += usize::from(s.is_bold);
+            first_color.get_or_insert(s.fill_color);
+        }
+    }
+    (header_cols == table.col_count()).then_some(HeaderRowProfile {
+        max_size,
+        bold_count,
+        first_color,
+    })
+}
+
+fn table_has_distinct_header_row(
+    table: &crate::model::Table,
+    spans: &[crate::model::StyledSpan],
+) -> bool {
+    if table.row_count() < 2 || table.y_coords.len() < 3 {
+        return false;
+    }
+    let Some(header) = collect_header_row_profile(table, spans) else {
+        return false;
+    };
+    let body_box = BBox::new(
+        table.bbox.left.0,
+        table.bbox.bottom.0,
+        table.bbox.right.0,
+        table.y_coords[1],
+    );
+    let body_spans: Vec<_> = spans
+        .iter()
+        .filter(|s| !s.is_whitespace_only() && body_box.contains_center_of(s.bbox))
+        .collect();
+    if body_spans.is_empty() {
+        return false;
+    }
+    let mut body_sizes: Vec<f32> = body_spans.iter().map(|s| s.font_size.0).collect();
+    body_sizes.sort_by(f32::total_cmp);
+    let body_med = body_sizes[body_sizes.len() / 2];
+    let body_non_bold = body_spans.iter().filter(|s| !s.is_bold).count();
+    let header_distinct_color = header.first_color.is_some_and(|hc| {
+        body_spans.iter().filter(|s| s.fill_color != hc).count() * 2 >= body_spans.len()
+    });
+    header.max_size >= body_med * 1.15
+        || (header.bold_count >= table.col_count() && body_non_bold * 2 >= body_spans.len())
+        || header_distinct_color
 }
 
 pub(crate) struct ChartGridHandoffRule;
@@ -265,13 +356,24 @@ fn resolve_table_to_table_overlaps(proposals: &mut [ProposalState]) {
     }
 }
 
-fn table_rank(state: &ProposalState) -> (u8, TableProposalSource, u16, u64) {
+fn table_rank(state: &ProposalState) -> (u8, u8, TableProposalSource, u16, u64) {
     let ProposalKind::Table(t) = &state.proposal.kind else {
-        return (0, TableProposalSource::BorderlessCluster, 0, 0);
+        return (0, 0, TableProposalSource::BorderlessCluster, 0, 0);
     };
     let multi_cell = u8::from(!t.is_one_cell);
+    let multi_row = u8::from(
+        t.entry
+            .as_ref()
+            .is_none_or(|entry| entry.table.row_count() >= 2),
+    );
     let area = (state.proposal.bbox.area().max(0.0) * 10.0) as u64;
-    (multi_cell, t.source, state.proposal.confidence.0, area)
+    (
+        multi_cell,
+        multi_row,
+        t.source,
+        state.proposal.confidence.0,
+        area,
+    )
 }
 
 pub(crate) struct DeduplicateAndNestRule;

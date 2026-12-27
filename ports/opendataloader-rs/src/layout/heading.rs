@@ -247,6 +247,10 @@ impl TextNodeStatistics {
     pub fn font_weight_rarity_boost_readonly(&self, font_weight: f64) -> f64 {
         self.font_weight_stats.boost_readonly(font_weight) * self.config.font_weight_rarity_boost
     }
+
+    pub fn dominant_font_size(&self) -> f64 {
+        self.font_size_stats.mode()
+    }
 }
 
 fn span_non_whitespace_chars(span: &StyledSpan) -> u64 {
@@ -366,7 +370,7 @@ pub fn process_headings_with_stats(
             })
             || is_long_cjk_narrative_sentence(para)
             || (!should_add_numbered_heading_bonus(para)
-                && super::features::is_body_prose(&para.text()))
+                && is_narrative_prose_not_heading(para, stats))
         {
             continue;
         }
@@ -440,6 +444,32 @@ fn is_long_cjk_narrative_sentence(para: &Paragraph) -> bool {
         .filter(|&c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF))
         .count();
     cjk_count >= 32 && trimmed.contains(['，', '、'])
+}
+
+fn is_narrative_prose_not_heading(para: &Paragraph, stats: &TextNodeStatistics) -> bool {
+    let text = para.text();
+    let trimmed = text.trim();
+    if !super::features::is_body_prose(trimmed) {
+        return false;
+    }
+    let ends_sentence = trimmed.ends_with(['.', '。', ';', '；', '!', '！']);
+    if para.lines.len() <= 2 && !ends_sentence && is_heading_numbering_prefix(trimmed) {
+        return false;
+    }
+    let dominant = stats.dominant_font_size() as f32;
+    let is_larger_title_font = dominant > 0.0 && para.font_size().0 >= dominant * 1.15;
+    let body_part = trimmed
+        .split_once(char::is_whitespace)
+        .filter(|(prefix, _)| is_heading_numbering_prefix(&format!("{prefix} A")))
+        .map_or(trimmed, |(_, rest)| rest);
+    let has_sentence_punct = ends_sentence || body_part.contains(". ") || body_part.contains('。');
+    if para.lines.len() >= 3 {
+        return !is_larger_title_font || has_sentence_punct;
+    }
+    if has_sentence_punct {
+        return !is_larger_title_font || trimmed.chars().count() >= 110;
+    }
+    !is_larger_title_font && para.font_weight() < 600.0 && trimmed.chars().count() >= 90
 }
 
 fn should_add_numbered_heading_bonus(para: &Paragraph) -> bool {

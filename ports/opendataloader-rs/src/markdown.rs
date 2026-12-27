@@ -1729,15 +1729,17 @@ fn suppress_cjk_bold_flicker(pieces: &mut Vec<InlinePiece>) {
     *pieces = coalesced;
 }
 
-fn emit_inline_pieces(pieces: &[InlinePiece], in_gfm_table: bool) -> String {
-    // Adjacent delimiters with different inner styles can become a single
-    // ambiguous star run. HTML inline tags have unambiguous state transitions.
-    if pieces.windows(2).any(|w| {
+fn needs_html_inline_runs(pieces: &[InlinePiece]) -> bool {
+    pieces.windows(2).any(|w| {
         !w[0].is_newline
             && !w[1].is_newline
-            && (w[0].bold || w[0].italic)
-            && (w[1].bold || w[1].italic)
-    }) {
+            && ((w[0].bold && w[1].bold && w[0].italic != w[1].italic)
+                || (w[0].italic && w[1].italic && w[0].bold != w[1].bold))
+    })
+}
+
+fn emit_inline_pieces(pieces: &[InlinePiece], in_gfm_table: bool) -> String {
+    if needs_html_inline_runs(pieces) {
         return emit_html_style_runs(pieces, in_gfm_table);
     }
     let mut out = String::new();

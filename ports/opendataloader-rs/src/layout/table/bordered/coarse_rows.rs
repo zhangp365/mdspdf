@@ -704,6 +704,7 @@ fn attach_centered_record_labels(bands: &mut Vec<CoarseSubBand>) {
         || bands[1].contents_by_col[0].is_empty()
         || !bands[0].contents_by_col[0].is_empty()
         || !bands[2].contents_by_col[0].is_empty()
+        || pair_looks_like_wrapped_prose(&bands[0], &bands[2])
     {
         return;
     }
@@ -834,10 +835,15 @@ fn push_line_to_coarse_band(band: &mut CoarseSubBand, col: usize, text_line: Tex
     let t = trimmed.trim();
     if is_numeric_value(t)
         || cluster::looks_numeric_or_quantity_cell(t)
-        || text_line
-            .spans
-            .iter()
-            .any(|s| !s.is_whitespace_only() && is_numeric_value(s.text.trim()))
+        || (t.split_whitespace().count() <= 3
+            && !t.ends_with(',')
+            && !t
+                .split_whitespace()
+                .any(|w| w.trim_matches(|c: char| !c.is_alphabetic()).chars().count() >= 4)
+            && text_line
+                .spans
+                .iter()
+                .any(|s| !s.is_whitespace_only() && is_numeric_value(s.text.trim())))
     {
         band.has_numeric = true;
     }
@@ -971,10 +977,14 @@ fn bands_look_like_key_value_records(row_idx: usize, bands: &[CoarseSubBand]) ->
         if has_long_prose_val {
             return false;
         }
+        let prose_words = key
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 2 && w.chars().all(char::is_alphabetic))
+            .count();
         let key_ok = !key.is_empty()
             && key.chars().count() <= 28
             && !key.ends_with(['.', ',', ';', '-'])
-            && key.split_whitespace().count() <= 5;
+            && (key.split_whitespace().count() <= 5 || prose_words <= 2);
         if key_ok {
             keyed += 1;
         }
@@ -1021,38 +1031,47 @@ fn bands_look_like_compact_short_records(row_idx: usize, bands: &[CoarseSubBand]
 }
 
 fn bands_look_like_wrapped_prose(bands: &[CoarseSubBand]) -> bool {
-    for pair in bands.windows(2) {
-        let mut continuations = 0usize;
-        let mut shared_cols = 0usize;
-        for (upper, lower) in pair[0].contents_by_col.iter().zip(&pair[1].contents_by_col) {
-            if upper.is_empty() || lower.is_empty() {
-                continue;
-            }
-            let u_txt = collect_bucket_plain_text(upper);
-            let l_txt = collect_bucket_plain_text(lower);
-            let ut = u_txt.trim();
-            let lt = l_txt.trim();
-            if ut.is_empty() || lt.is_empty() {
-                continue;
-            }
-            shared_cols += 1;
-            let starts_lower = lt.chars().next().is_some_and(char::is_lowercase);
-            let ends_cont = ut.ends_with(['-', ','])
-                || ut.split_whitespace().last().is_some_and(|w| {
-                    matches!(
-                        w,
-                        "the" | "of" | "and" | "in" | "to" | "for" | "with" | "a" | "an" | "or"
-                    )
-                });
-            if ends_cont || (starts_lower && ut.split_whitespace().count() >= 4) {
-                continuations += 1;
-            }
+    bands
+        .windows(2)
+        .any(|pair| pair_looks_like_wrapped_prose(&pair[0], &pair[1]))
+}
+
+fn pair_looks_like_wrapped_prose(upper_band: &CoarseSubBand, lower_band: &CoarseSubBand) -> bool {
+    let mut continuations = 0usize;
+    let mut shared_cols = 0usize;
+    for (upper, lower) in upper_band
+        .contents_by_col
+        .iter()
+        .zip(&lower_band.contents_by_col)
+    {
+        if upper.is_empty() || lower.is_empty() {
+            continue;
         }
-        if shared_cols > 0 && continuations >= 1 && continuations * 2 >= shared_cols {
-            return true;
+        let u_txt = collect_bucket_plain_text(upper);
+        let l_txt = collect_bucket_plain_text(lower);
+        let ut = u_txt.trim();
+        let lt = l_txt.trim();
+        if ut.is_empty() || lt.is_empty() {
+            continue;
+        }
+        shared_cols += 1;
+        let starts_lower = lt.chars().next().is_some_and(char::is_lowercase);
+        let ends_cont = ut.ends_with(['-', ','])
+            || ut.split_whitespace().last().is_some_and(|w| {
+                matches!(
+                    w,
+                    "the" | "of" | "and" | "in" | "to" | "for" | "with" | "a" | "an" | "or"
+                )
+            });
+        let multi_word_wrap = ut.split_whitespace().count() >= 4
+            && !ut.ends_with(['.', '。', '!', '?', ':'])
+            && !is_numeric_value(ut)
+            && !is_numeric_value(lt);
+        if ends_cont || (starts_lower && ut.split_whitespace().count() >= 4) || multi_word_wrap {
+            continuations += 1;
         }
     }
-    false
+    shared_cols > 0 && continuations >= 1 && continuations * 2 >= shared_cols
 }
 
 fn collect_bucket_plain_text(items: &[TableInputItem]) -> String {

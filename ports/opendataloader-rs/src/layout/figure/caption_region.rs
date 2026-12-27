@@ -80,8 +80,17 @@ pub(super) fn propose_caption_figures(features: &PageFeatures<'_>) -> Vec<BBox> 
         .detected_grids
         .iter()
         .filter(|g| {
+            let is_paired_wide = features.detected_grids.iter().any(|other| {
+                !other.table.is_one_cell_table()
+                    && other.table.bbox != g.table.bbox
+                    && other.table.bbox.top.0.min(g.table.bbox.top.0)
+                        > other.table.bbox.bottom.0.max(g.table.bbox.bottom.0)
+                    && other.table.bbox.horizontal_overlap(g.table.bbox) <= 0.0
+                    && g.table.bbox.width().0 + other.table.bbox.width().0 >= page_w * 0.55
+            });
             !g.table.is_one_cell_table()
                 && (g.table.bbox.width().0 >= page_w * 0.55
+                    || is_paired_wide
                     || chart_guard::has_nearby_table_caption(
                         g.table.bbox,
                         &features.filtered.spans,
