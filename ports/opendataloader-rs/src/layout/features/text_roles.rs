@@ -11,6 +11,7 @@ pub(crate) enum ProvisionalTextRole {
     SingleLineProse,
     CaptionAnchor(CaptionKind),
     ShortLabel,
+    GraphicLabel,
 }
 
 #[derive(Clone, Debug)]

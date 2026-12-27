@@ -22,6 +22,20 @@ pub(crate) struct ProtectTitleAndProseRule;
 
 impl ArbitrationRule for ProtectTitleAndProseRule {
     fn resolve(&self, features: &PageFeatures<'_>, proposals: &mut [ProposalState]) {
+        for state in proposals.iter_mut() {
+            if let ProposalKind::Table(table) = &state.proposal.kind
+                && matches!(
+                    table.source,
+                    TableProposalSource::RuledOrShaded | TableProposalSource::BorderlessCluster
+                )
+                && table
+                    .entry
+                    .as_ref()
+                    .is_some_and(|entry| has_independent_prose_columns(features, &entry.table))
+            {
+                state.reject(RejectReason::IndependentProseColumns);
+            }
+        }
         let protected = &features.protected_text;
         if protected.headings.is_empty() && protected.multi_line_prose.is_empty() {
             return;
@@ -74,17 +88,61 @@ impl ArbitrationRule for ProtectTitleAndProseRule {
     }
 }
 
+fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::model::Table) -> bool {
+    if table.col_count() < 2
+        || table.x_coords.len() != table.col_count() + 1
+        || chart_guard::has_nearby_table_caption(table.bbox, &features.filtered.spans)
+        || features
+            .filtered
+            .images
+            .iter()
+            .filter(|image| image.bbox.area() < features.page_box.area() * 0.7)
+            .count()
+            < 2
+    {
+        return false;
+    }
+    let prose_cols = table
+        .x_coords
+        .windows(2)
+        .filter(|bounds| {
+            let col = BBox::new(bounds[0], table.bbox.bottom.0, bounds[1], table.bbox.top.0);
+            let lines = crate::layout::features::group_spans_into_column_lines(
+                col,
+                &features.filtered.spans,
+            );
+            let mut letters = 0;
+            let mut digits = 0;
+            let mut long_lines = 0;
+            for line in lines {
+                let alpha = line.text.chars().filter(|c| c.is_alphabetic()).count();
+                letters += alpha;
+                digits += line.text.chars().filter(|c| c.is_ascii_digit()).count();
+                long_lines += usize::from(alpha >= 8);
+            }
+            letters >= 80 && long_lines >= 4 && digits * 8 < letters
+        })
+        .count();
+    prose_cols >= 2 && prose_cols == table.col_count()
+}
+
 pub(crate) struct ChartGridHandoffRule;
 
 impl ArbitrationRule for ChartGridHandoffRule {
     fn resolve(&self, features: &PageFeatures<'_>, proposals: &mut [ProposalState]) {
-        let active_figures: Vec<(usize, BBox, bool)> = proposals
+        let active_figures: Vec<(usize, BBox, bool, bool)> = proposals
             .iter()
             .enumerate()
             .filter_map(|(i, s)| match &s.proposal.kind {
-                ProposalKind::Figure(fig) if s.is_active() => {
-                    Some((i, s.proposal.bbox, fig.caption_anchored))
-                }
+                ProposalKind::Figure(fig) if s.is_active() => Some((
+                    i,
+                    s.proposal.bbox,
+                    fig.caption_anchored,
+                    matches!(
+                        fig.origin,
+                        FigureOrigin::TechnicalDiagram | FigureOrigin::MathFormula
+                    ),
+                )),
                 _ => None,
             })
             .collect();
@@ -101,18 +159,20 @@ impl ArbitrationRule for ChartGridHandoffRule {
             };
             let tb = state.proposal.bbox;
             let matched = if table.is_one_cell || table.is_chart_suspect {
-                active_figures.iter().find(|&&(_, fb, _)| {
+                active_figures.iter().find(|&&(_, fb, _, _)| {
                     tb.intersection_percent(fb) > 0.35 || fb.intersection_percent(tb) > 0.35
                 })
             } else {
-                active_figures.iter().find(|&&(_, fb, caption_anchored)| {
-                    caption_anchored
-                        && tb.intersection_percent(fb) >= 0.78
-                        && tb.area() <= fb.area() * 0.65
-                        && !chart_guard::has_nearby_table_caption(tb, &features.filtered.spans)
-                })
+                active_figures
+                    .iter()
+                    .find(|&&(_, fb, caption_anchored, atomic)| {
+                        (caption_anchored || table.source == TableProposalSource::Rotated)
+                            && tb.intersection_percent(fb) >= 0.78
+                            && (atomic || tb.area() <= fb.area() * 0.65)
+                            && !chart_guard::has_nearby_table_caption(tb, &features.filtered.spans)
+                    })
             };
-            if let Some(&(fig_idx, _, _)) = matched {
+            if let Some(&(fig_idx, _, _, _)) = matched {
                 state.reject(RejectReason::ChartGridHandoff);
                 boosted_figures.push(fig_idx);
             }
@@ -233,7 +293,9 @@ impl ArbitrationRule for DeduplicateAndNestRule {
         let superset_boxes: Vec<(usize, BBox)> = figure_indices
             .iter()
             .filter_map(|&idx| match &proposals[idx].proposal.kind {
-                ProposalKind::Figure(fig) if fig.caption_anchored => {
+                ProposalKind::Figure(fig)
+                    if fig.caption_anchored && fig.origin != FigureOrigin::MathFormula =>
+                {
                     Some((idx, proposals[idx].proposal.bbox))
                 }
                 _ => None,
@@ -242,11 +304,16 @@ impl ArbitrationRule for DeduplicateAndNestRule {
         let mut accepted: Vec<BBox> = Vec::with_capacity(figure_indices.len());
         for idx in figure_indices {
             let bbox = proposals[idx].proposal.bbox;
-            let strictly_contained_subpanel = superset_boxes.iter().any(|&(sup_idx, sup_box)| {
-                sup_idx != idx
-                    && bbox.intersection_percent(sup_box) >= 0.85
-                    && sup_box.area() > bbox.area() * 1.25
-            });
+            let is_math = matches!(
+                &proposals[idx].proposal.kind,
+                ProposalKind::Figure(fig) if fig.origin == FigureOrigin::MathFormula
+            );
+            let strictly_contained_subpanel = !is_math
+                && superset_boxes.iter().any(|&(sup_idx, sup_box)| {
+                    sup_idx != idx
+                        && bbox.intersection_percent(sup_box) >= 0.85
+                        && sup_box.area() > bbox.area() * 1.25
+                });
             if strictly_contained_subpanel {
                 proposals[idx].reject(RejectReason::DuplicateOrNestedFigure);
                 continue;
@@ -270,6 +337,7 @@ fn figure_rank(state: &ProposalState) -> (u8, u16, u64) {
         return (0, 0, 0);
     };
     let origin_rank = match fig.origin {
+        FigureOrigin::TechnicalDiagram | FigureOrigin::MathFormula => 4,
         FigureOrigin::CaptionedComposite => 3,
         FigureOrigin::VectorPlot => 2,
         FigureOrigin::RasterSubCrop { .. } => 1,

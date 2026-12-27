@@ -73,6 +73,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     let mut spans = build_initial_spans(raw);
     let mut images = raw.images.clone();
     let mut line_arts = raw.line_arts.clone();
+    line_arts.retain(|&art| !is_decorative_vector_mark(art, &raw.rects));
 
     remove_same_spans(&mut spans);
     remove_text_decoration_images(&spans, &mut images);
@@ -131,6 +132,29 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         hidden_text,
         has_dense_math,
     }
+}
+
+fn is_decorative_vector_mark(art: BBox, rects: &[FilledRect]) -> bool {
+    if art.width().0 > 12.0 || art.height().0 > 12.0 {
+        return false;
+    }
+    let Some(mark) = rects
+        .iter()
+        .find(|r| r.bbox.is_close_to(art, 0.1) && !r.color_uncertain)
+    else {
+        return false;
+    };
+    let background = rects
+        .iter()
+        .filter(|r| {
+            r.paint_order < mark.paint_order
+                && r.is_exact_rect
+                && !r.color_uncertain
+                && r.fill_color.a == 255
+                && r.bbox.contains_box(art)
+        })
+        .max_by_key(|r| r.paint_order);
+    background.is_some_and(|bg| contrast_ratio_over(mark.fill_color, bg.fill_color) < 1.8)
 }
 
 fn count_non_whitespace_chars(text: &str) -> u32 {

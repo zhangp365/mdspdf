@@ -16,8 +16,8 @@ use crate::{
     layout::{
         features::PageFeatures,
         figure::proposers::{
-            AnnotatedImageProposer, CaptionedFigureProposer, RasterSubCropProposer,
-            VectorPlotProposer,
+            AnnotatedImageProposer, CaptionedFigureProposer, FramedDiagramProposer,
+            RasterSubCropProposer, VectorPlotProposer,
         },
         table::proposers::{
             BorderedGridTableProposer, BorderlessClusterTableProposer, RotatedTableProposer,
@@ -31,10 +31,19 @@ pub(crate) fn propose_and_arbitrate_page(
     features: &PageFeatures<'_>,
     config: &LayoutConfig,
 ) -> Vec<RegionProposal> {
+    propose_and_arbitrate_with_observer(features, config, |_, _| {})
+}
+
+pub(crate) fn propose_and_arbitrate_with_observer(
+    features: &PageFeatures<'_>,
+    config: &LayoutConfig,
+    mut observe: impl FnMut(&str, &[ProposalState]),
+) -> Vec<RegionProposal> {
     let mut proposals = collect_page_proposals(features, config);
     assign_unique_proposal_ids(&mut proposals);
     let mut states: Vec<ProposalState> = proposals.into_iter().map(ProposalState::new).collect();
-    run_arbitration_rules(features, &mut states);
+    observe("proposed", &states);
+    resolve_with_observer(features, &mut states, &mut observe);
     states
         .into_iter()
         .filter(ProposalState::is_active)
@@ -46,7 +55,7 @@ fn collect_page_proposals(
     features: &PageFeatures<'_>,
     config: &LayoutConfig,
 ) -> Vec<RegionProposal> {
-    let primary_proposers: [&dyn RegionProposer; 7] = [
+    let primary_proposers: [&dyn RegionProposer; 8] = [
         &RotatedTableProposer,
         &BorderedGridTableProposer,
         &RuledAndShadedTableProposer,
@@ -54,6 +63,7 @@ fn collect_page_proposals(
         &AnnotatedImageProposer,
         &VectorPlotProposer,
         &RasterSubCropProposer,
+        &FramedDiagramProposer,
     ];
     let mut proposals = Vec::new();
     for proposer in primary_proposers {
@@ -63,6 +73,7 @@ fn collect_page_proposals(
     let occupied = collect_occupied_structured_tables(&proposals);
     let borderless = BorderlessClusterTableProposer::new(&occupied);
     proposals.extend(borderless.propose(features, config));
+    crate::layout::table::column_labels::recover(features, &mut proposals);
     proposals
 }
 
@@ -96,15 +107,31 @@ fn assign_unique_proposal_ids(proposals: &mut [RegionProposal]) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_arbitration_rules(features: &PageFeatures<'_>, states: &mut [ProposalState]) {
+    resolve_with_observer(features, states, &mut |_, _| {});
+}
+
+fn resolve_with_observer(
+    features: &PageFeatures<'_>,
+    states: &mut [ProposalState],
+    observe: &mut impl FnMut(&str, &[ProposalState]),
+) {
     let rules: [&dyn ArbitrationRule; 4] = [
         &ProtectTitleAndProseRule,
         &ChartGridHandoffRule,
         &StructuredTablePriorityRule,
         &DeduplicateAndNestRule,
     ];
-    for rule in rules {
+    let names = [
+        "protect_text",
+        "chart_handoff",
+        "table_priority",
+        "deduplicate",
+    ];
+    for (rule, name) in rules.into_iter().zip(names) {
         rule.resolve(features, states);
+        observe(name, states);
     }
 }
 

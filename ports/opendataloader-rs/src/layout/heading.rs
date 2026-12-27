@@ -359,7 +359,15 @@ pub fn process_headings_with_stats(
             .map(|i| (&candidates[i].paragraph, candidates[i].is_heading));
         let next = (idx + 1 < candidates.len()).then(|| &candidates[idx + 1].paragraph);
         let para = &candidates[idx].paragraph;
-        if is_caption_like_paragraph(para) || is_long_cjk_narrative_sentence(para) {
+        if is_caption_like_paragraph(para)
+            || para.lines.iter().any(|line| {
+                line.rotation.0.rem_euclid(180.0) > 10.0
+                    && line.rotation.0.rem_euclid(180.0) < 170.0
+            })
+            || is_long_cjk_narrative_sentence(para)
+            || (!should_add_numbered_heading_bonus(para)
+                && super::features::is_body_prose(&para.text()))
+        {
             continue;
         }
         let mut prob = heading_probability(para, prev, next);
@@ -466,8 +474,9 @@ fn apply_heading_promotions(
     let old = std::mem::take(contents);
     for (idx, node) in old.into_iter().enumerate() {
         if promote_mask[idx]
-            && let LayoutNode::Paragraph(para) = node
+            && let LayoutNode::Paragraph(mut para) = node
         {
+            normalize_heading_tracking(&mut para);
             contents.push(LayoutNode::Heading(Heading::from_paragraph(
                 para,
                 HeadingLevel::new(1).unwrap(),
@@ -481,6 +490,87 @@ fn apply_heading_promotions(
             continue;
         }
         contents.push(node);
+    }
+}
+
+fn normalize_heading_tracking(para: &mut Paragraph) {
+    for line in &mut para.lines {
+        let letters: Vec<usize> = line
+            .spans
+            .iter()
+            .enumerate()
+            .filter_map(|(index, span)| {
+                (span.text.len() == 1 && span.text.bytes().all(|b| b.is_ascii_uppercase()))
+                    .then_some(index)
+            })
+            .collect();
+        if letters.len() < 4 {
+            continue;
+        }
+        let adjacent = |left: usize, right: usize| {
+            line.spans[left + 1..right]
+                .iter()
+                .all(|span| span.is_whitespace_only())
+        };
+        let mut gaps: Vec<f32> = letters
+            .windows(2)
+            .filter(|pair| adjacent(pair[0], pair[1]))
+            .map(|pair| line.spans[pair[1]].bbox.left.0 - line.spans[pair[0]].bbox.right.0)
+            .filter(|gap| *gap > 0.0)
+            .collect();
+        if gaps.len() < 3 {
+            continue;
+        }
+        gaps.sort_by(f32::total_cmp);
+        let threshold = gaps[gaps.len() / 2] * 1.7;
+        let mut remove = vec![false; line.spans.len()];
+        for pair in letters.windows(2) {
+            let (left, right) = (pair[0], pair[1]);
+            let gap = line.spans[right].bbox.left.0 - line.spans[left].bbox.right.0;
+            if !adjacent(left, right) || gap > threshold {
+                continue;
+            }
+            remove[left + 1..right].fill(true);
+        }
+        let mut index = 0;
+        line.spans.retain(|_| {
+            let keep = !remove[index];
+            index += 1;
+            keep
+        });
+    }
+    for span in para.lines.iter_mut().flat_map(|line| &mut line.spans) {
+        let mut tokens = span.text.split_whitespace();
+        let mut count = 0;
+        if !tokens.all(|word| {
+            count += 1;
+            word.len() == 1 && word.bytes().all(|b| b.is_ascii_uppercase())
+        }) || count < 3
+        {
+            continue;
+        }
+        let keep: Vec<bool> = span.text.chars().map(|ch| !ch.is_whitespace()).collect();
+        if span.symbol_ends.len() == keep.len() {
+            let mut i = 0;
+            span.symbol_ends.retain(|_| {
+                let yes = keep[i];
+                i += 1;
+                yes
+            });
+        } else {
+            span.symbol_ends.clear();
+        }
+        if span.glyph_boxes.len() == keep.len() {
+            let mut i = 0;
+            span.glyph_boxes.retain(|_| {
+                let yes = keep[i];
+                i += 1;
+                yes
+            });
+        } else {
+            span.glyph_boxes.clear();
+        }
+        span.text.retain(|ch| !ch.is_whitespace());
     }
 }
 

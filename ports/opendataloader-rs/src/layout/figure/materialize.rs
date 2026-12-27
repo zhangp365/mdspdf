@@ -129,7 +129,14 @@ fn classify_column_line_roles(
             });
         let is_hard_protected =
             !is_small_in_image && protected.overlaps_hard_protected(line.bbox, 0.25);
-        let role = if is_small_in_image {
+        let atomic_diagram = regions.iter().any(|region| {
+            matches!(
+                region.origin,
+                crate::model::FigureOrigin::TechnicalDiagram
+                    | crate::model::FigureOrigin::MathFormula
+            ) && line.bbox.intersection_percent(region.bbox) >= 0.95
+        });
+        let role = if is_small_in_image || atomic_diagram {
             FigureTextRole::Label
         } else {
             determine_line_figure_role(&line, is_hard_protected, regions)

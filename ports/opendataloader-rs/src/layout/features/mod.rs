@@ -1,5 +1,7 @@
 pub(crate) mod base_lines;
+mod diagrams;
 pub(crate) mod geometry;
+mod math;
 pub(crate) mod text_roles;
 
 pub(crate) use base_lines::{BaseLine, group_spans_into_column_lines, group_spans_into_lines};
@@ -47,6 +49,8 @@ pub(crate) struct PageFeatures<'a> {
     pub one_cell_frames: Vec<BBox>,
     pub framed_chart_boxes: Vec<BBox>,
     pub is_cad_blueprint: bool,
+    pub diagram_regions: Vec<BBox>,
+    pub math_regions: Vec<BBox>,
 }
 
 pub(crate) fn prepare_page_decorations_and_grids(
@@ -77,7 +81,26 @@ pub(crate) fn prepare_page_decorations_and_grids(
         &filtered.spans,
     )
     .grids;
-    let protected_rules = derive_protected_form_rules(filtered, &initial_raw, &coalesced_rects);
+    let mut protected_rules = derive_protected_form_rules(filtered, &initial_raw, &coalesced_rects);
+    protected_rules.resize(filtered.lines.len(), false);
+    for (index, line) in filtered.lines.iter().enumerate() {
+        let bbox = line.bbox();
+        if let Some(bg) = filtered
+            .rects
+            .iter()
+            .filter(|r| {
+                r.is_exact_rect
+                    && !r.color_uncertain
+                    && r.fill_color.a == 255
+                    && r.bbox.contains_box(bbox)
+                    && r.bbox.area() > bbox.area() * 2.0
+            })
+            .min_by(|a, b| a.bbox.area().total_cmp(&b.bbox.area()))
+            && super::text_utils::contrast_ratio_over(line.color, bg.fill_color) < 1.8
+        {
+            protected_rules[index] = true;
+        }
+    }
     let used_lines = line::apply_text_decorations_with_protected_lines(
         &mut filtered.spans,
         &filtered.lines,
@@ -224,12 +247,45 @@ impl<'a> PageFeatures<'a> {
             })
             .map(|img| img.bbox)
             .collect();
-        let (text_roles, protected_text) = classify_page_text_roles_with_images(
+        let (mut text_roles, mut protected_text) = classify_page_text_roles_with_images(
             &base_lines,
             median_body_font,
             &figure_image_boxes,
         );
         let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
+        let diagram_regions = diagrams::framed_diagrams(
+            filtered,
+            &prepared.one_cell_frames,
+            &base_lines,
+            &caption_anchors,
+        );
+        let table_boxes: Vec<_> = prepared
+            .detected_grids
+            .iter()
+            .filter(|g| !g.table.is_one_cell_table())
+            .map(|g| g.table.bbox)
+            .collect();
+        let math_regions = math::display_regions(filtered, &base_lines, &table_boxes);
+        let inside_diagram = |bbox: BBox| {
+            diagram_regions
+                .iter()
+                .chain(&math_regions)
+                .any(|&frame| bbox.intersection_percent(frame) >= 0.95)
+        };
+        for (line, role) in base_lines.iter().zip(&mut text_roles) {
+            if inside_diagram(line.bbox) {
+                *role = ProvisionalTextRole::GraphicLabel;
+            }
+        }
+        protected_text
+            .multi_line_prose
+            .retain(|&bbox| !inside_diagram(bbox));
+        protected_text
+            .single_line_prose
+            .retain(|&bbox| !inside_diagram(bbox));
+        protected_text
+            .headings
+            .retain(|&bbox| !inside_diagram(bbox));
         Self {
             filtered,
             page_box: filtered.page_box,
@@ -245,6 +301,8 @@ impl<'a> PageFeatures<'a> {
             one_cell_frames: prepared.one_cell_frames,
             framed_chart_boxes: prepared.framed_chart_boxes,
             is_cad_blueprint: prepared.is_cad_blueprint,
+            diagram_regions,
+            math_regions,
         }
     }
 }

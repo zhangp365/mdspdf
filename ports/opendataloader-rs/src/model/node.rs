@@ -511,13 +511,9 @@ impl TextLine {
             self.is_hidden = span.is_hidden;
         } else {
             self.bbox = self.bbox.union(span.bbox);
-            if !next_space_only {
-                if prev_space_only {
-                    self.font_size = span.font_size;
-                    self.baseline = span.baseline;
-                } else if span.font_size.0 > self.font_size.0 {
-                    self.font_size = span.font_size;
-                }
+            if !next_space_only && (prev_space_only || span.font_size.0 > self.font_size.0) {
+                self.font_size = span.font_size;
+                self.baseline = span.baseline;
             }
             self.is_hidden &= span.is_hidden;
         }
@@ -677,6 +673,8 @@ pub enum HyphenationMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub id: Option<NodeId>,
+    pub continuation_from: Option<NodeId>,
+    pub continuation_to: Option<NodeId>,
     pub page: PageIndex,
     pub bbox: BBox,
     pub lines: Vec<TextLine>,
@@ -696,6 +694,8 @@ impl Paragraph {
         let is_hidden = line.is_hidden;
         Self {
             id: None,
+            continuation_from: None,
+            continuation_to: None,
             page,
             bbox,
             lines: vec![line],

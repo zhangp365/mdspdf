@@ -31,6 +31,7 @@ pub(crate) enum RejectReason {
     YieldsToStructuredTable,
     OverlapsHigherPriorityTable,
     DuplicateOrNestedFigure,
+    IndependentProseColumns,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

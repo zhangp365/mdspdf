@@ -1,0 +1,282 @@
+{
+  "sources": [
+    {
+      "id": "01-attention",
+      "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697",
+      "pages": 15,
+      "url": "https://arxiv.org/pdf/1706.03762"
+    },
+    {
+      "id": "02-resnet",
+      "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+      "pages": 12,
+      "url": "https://arxiv.org/pdf/1512.03385"
+    },
+    {
+      "id": "03-cnnic55",
+      "sha256": "d20a33e7eb892f38245c5773919cbec4c86e0671f601b9c9acb15e7b66278c5e",
+      "pages": 75,
+      "url": "https://www.cnnic.ac.cn/NMediaFile/2025/0428/MAIN17458061595875K4FP1NEUO.pdf"
+    },
+    {
+      "id": "04-moutai2024",
+      "sha256": "5299f4940e2ce4e91084b73dc457d558b9d335fa76fbfee6227e4254eb7f4a30",
+      "pages": 143,
+      "url": "https://static.cninfo.com.cn/finalpage/2025-04-03/1222993920.PDF"
+    },
+    {
+      "id": "05-tesla2024q4",
+      "sha256": "05dfde334f800ec5f0ee140c0dd78409f24ad775e11a0c68f8a6b534b04cafdc",
+      "pages": 36,
+      "url": "https://digitalassets.tesla.com/tesla-contents/image/upload/IR/TSLA-Q4-2024-Update.pdf"
+    },
+    {
+      "id": "06-pico",
+      "sha256": "bc6c12c43cba947c61e76331fc6c0a9f979545ff50699b8934adcbc39d4410eb",
+      "pages": 31,
+      "url": "https://datasheets.raspberrypi.com/pico/pico-datasheet.pdf"
+    },
+    {
+      "id": "07-nasa",
+      "sha256": "14ddeea4fb8e04dbee9a95bdba27471f5cccc9d6bd10692ed287b2274f3664fb",
+      "pages": 2,
+      "url": "https://assets.science.nasa.gov/content/dam/science/psd/mars/downloadable_items/4/4/44738_Mars2020_Fact_Sheet_REV_BI.pdf?emrc=6b2fa697bceae"
+    },
+    {
+      "id": "08-magpi150",
+      "sha256": "910d7ac54f8109755bf6a210b5d5091fc0220fe13e1a211467516f10203087a6",
+      "pages": 132,
+      "url": "https://magazines-assets.raspberrypi.com/downloads/eyJfcmFpbHMiOnsiZGF0YSI6OTg5NiwicHVyIjoiYmxvYl9pZCJ9fQ==--1788c11560805c9beb2dc94bb417016632d0934c/MagPi150.pdf"
+    },
+    {
+      "id": "09-ipcc",
+      "sha256": "752cd686727256d594c7cc01c2210e44ed17e39c08be1622268541ae62aeefaf",
+      "pages": 37,
+      "url": "https://www.ipcc.ch/site/assets/uploads/2023/03/Doc4_Approved_AR6_SYR_SPM.pdf"
+    },
+    {
+      "id": "10-esp32cn",
+      "sha256": "c7bdeda3a62d6dec9c91613a70f8914191e1679f49e7b024217a07b2b264c76a",
+      "pages": 42,
+      "url": "https://documentation.espressif.com/esp32-wroom-32_datasheet_cn.pdf"
+    }
+  ],
+  "cases": [
+    {
+      "issue": "Q01",
+      "priority": "P1",
+      "sample": "01-attention",
+      "page": 9,
+      "description": "稀疏实验表：13个逻辑列被压成5列",
+      "case_id": "C01"
+    },
+    {
+      "issue": "Q01",
+      "priority": "P1",
+      "sample": "02-resnet",
+      "page": 6,
+      "description": "两条独立方法记录合并成同一行",
+      "case_id": "C02"
+    },
+    {
+      "issue": "Q02",
+      "priority": "P1",
+      "sample": "05-tesla2024q4",
+      "page": 30,
+      "description": "日期列头被放到表格外",
+      "case_id": "C03"
+    },
+    {
+      "issue": "Q02",
+      "priority": "P1",
+      "sample": "06-pico",
+      "page": 8,
+      "description": "GPIO名称接到上一条说明末尾",
+      "case_id": "C04"
+    },
+    {
+      "issue": "Q03",
+      "priority": "P1",
+      "sample": "04-moutai2024",
+      "page": 6,
+      "description": "跨页同一单元格名称留成两行记录",
+      "case_id": "C05"
+    },
+    {
+      "issue": "Q03",
+      "priority": "P1",
+      "sample": "06-pico",
+      "page": 14,
+      "description": "跨页多级表头与后续数据分离",
+      "case_id": "C06"
+    },
+    {
+      "issue": "Q04",
+      "priority": "P1",
+      "sample": "08-magpi150",
+      "page": 48,
+      "description": "独立图文卡片被合成横向假表",
+      "case_id": "C07"
+    },
+    {
+      "issue": "Q04",
+      "priority": "P1",
+      "sample": "10-esp32cn",
+      "page": 8,
+      "description": "引脚图上半部有截图，下半部仍是假表和碎片",
+      "case_id": "C08"
+    },
+    {
+      "issue": "Q05",
+      "priority": "P1",
+      "sample": "08-magpi150",
+      "page": 48,
+      "description": "游戏机图片已引用；割草机照片仍已导出未引用",
+      "case_id": "C09"
+    },
+    {
+      "issue": "Q05",
+      "priority": "P1",
+      "sample": "10-esp32cn",
+      "page": 30,
+      "description": "第30页无图，碎片由458行增至563行",
+      "case_id": "C10"
+    },
+    {
+      "issue": "Q06",
+      "priority": "P1",
+      "sample": "07-nasa",
+      "page": 2,
+      "description": "普通段落误带列表；管理标题粘在段尾",
+      "case_id": "C11"
+    },
+    {
+      "issue": "Q06",
+      "priority": "P1",
+      "sample": "03-cnnic55",
+      "page": 15,
+      "description": "正文跨页续句中间插入脚注",
+      "case_id": "C12"
+    },
+    {
+      "issue": "Q06",
+      "priority": "P1",
+      "sample": "05-tesla2024q4",
+      "page": 9,
+      "description": "页码进入续句并生成假列表",
+      "case_id": "C13"
+    },
+    {
+      "issue": "Q07",
+      "priority": "P1",
+      "sample": "08-magpi150",
+      "page": 98,
+      "description": "首字下沉的首字独立占一段",
+      "case_id": "C14"
+    },
+    {
+      "issue": "Q07",
+      "priority": "P1",
+      "sample": "08-magpi150",
+      "page": 3,
+      "description": "首字下沉被误提升为单字H6标题",
+      "case_id": "C15"
+    },
+    {
+      "issue": "Q07",
+      "priority": "P1",
+      "sample": "01-attention",
+      "page": 4,
+      "description": "公式下标脱落为孤立字母",
+      "case_id": "C16"
+    },
+    {
+      "issue": "Q08",
+      "priority": "P1",
+      "sample": "08-magpi150",
+      "page": 107,
+      "description": "正常可见命令被过滤",
+      "case_id": "C17"
+    },
+    {
+      "issue": "Q08",
+      "priority": "P1",
+      "sample": "05-tesla2024q4",
+      "page": 30,
+      "description": "整篇转换丢失未经审计限定语",
+      "case_id": "C18"
+    },
+    {
+      "issue": "Q09",
+      "priority": "P2",
+      "sample": "01-attention",
+      "page": 1,
+      "description": "页边标识的标题级别超过文档标题",
+      "case_id": "C19"
+    },
+    {
+      "issue": "Q10",
+      "priority": "P2",
+      "sample": "09-ipcc",
+      "page": 5,
+      "description": "粗斜体标记渲染后仍显示星号",
+      "case_id": "C20"
+    },
+    {
+      "issue": "Q10",
+      "priority": "P2",
+      "sample": "08-magpi150",
+      "page": 48,
+      "description": "正常标题和正文误加删除线",
+      "case_id": "C21"
+    },
+    {
+      "issue": "Q11",
+      "priority": "P2",
+      "sample": "02-resnet",
+      "page": 1,
+      "description": "英文词间空格丢失，形成粘词",
+      "case_id": "C22"
+    },
+    {
+      "issue": "Q12",
+      "priority": "P2",
+      "sample": "10-esp32cn",
+      "page": 4,
+      "description": "页边状态文字进入目录表格",
+      "case_id": "C23"
+    },
+    {
+      "case_id": "R01",
+      "issue": "Q05",
+      "priority": "P1",
+      "sample": "10-esp32cn",
+      "page": 32,
+      "description": "尺寸图由完整图片退化为纯文字尺寸碎片"
+    },
+    {
+      "case_id": "R02",
+      "issue": "Q05",
+      "priority": "P1",
+      "sample": "10-esp32cn",
+      "page": 33,
+      "description": "封装图下边尺寸被裁掉，单独输出数字不能恢复尺寸关系"
+    },
+    {
+      "case_id": "R03",
+      "issue": "Q04/Q06",
+      "priority": "P1",
+      "sample": "02-resnet",
+      "page": 4,
+      "description": "网络图裁掉底部并产生两张假表；正文断词变假列表"
+    },
+    {
+      "case_id": "R04",
+      "issue": "Q05/Q09",
+      "priority": "P1",
+      "sample": "01-attention",
+      "page": 14,
+      "description": "注意力图标签散落正文，图区域分裂及伪标题增加"
+    }
+  ]
+}

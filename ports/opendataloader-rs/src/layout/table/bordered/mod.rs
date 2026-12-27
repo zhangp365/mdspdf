@@ -8,6 +8,7 @@ use std::collections::HashMap;
 mod cell_assign;
 mod coarse_rows;
 mod continuation;
+mod currency;
 mod header_detect;
 mod normalize;
 mod special_tables;

@@ -565,6 +565,25 @@ fn different_lines_probability(
     if prev.paragraph.is_hidden != next.paragraph.is_hidden {
         return 0.0;
     }
+    let next_line = next.first_line();
+    let uniform_bold = |line: &TextLine| {
+        line.spans
+            .iter()
+            .filter(|s| !s.is_whitespace_only())
+            .all(|s| s.is_bold)
+    };
+    if next.lines_len() == 1
+        && uniform_bold(next_line)
+        && !uniform_bold(prev.last_line())
+        && next_line.font_size.0 >= prev.last_line().font_size.0 * 0.95
+        && next_line.text().split_whitespace().count() <= 10
+        && !next_line
+            .text()
+            .trim_end()
+            .ends_with(['.', '。', ',', '，', ';', '；'])
+    {
+        return 0.0;
+    }
     if is_toc_entry_line(prev.last_line())
         || (is_toc_entry_line(next.first_line())
             && !looks_like_toc_wrap_prefix(prev.last_line(), next.first_line()))

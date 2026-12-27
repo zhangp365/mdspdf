@@ -12,6 +12,8 @@ use crate::{
 
 pub(crate) struct CaptionedFigureProposer;
 
+pub(crate) struct FramedDiagramProposer;
+
 pub(crate) struct AnnotatedImageProposer;
 
 impl RegionProposer for AnnotatedImageProposer {
@@ -109,6 +111,40 @@ fn is_annotated_embedded_figure(features: &PageFeatures<'_>, bbox: BBox, body_fo
     has_vector_overlay
         || has_nested_image
         || (short_labels >= 3 && all_smaller && text_area / bbox.area().max(1.0) < 0.12)
+}
+
+impl RegionProposer for FramedDiagramProposer {
+    fn name(&self) -> &'static str {
+        "framed_diagram"
+    }
+    fn propose(&self, features: &PageFeatures<'_>, config: &LayoutConfig) -> Vec<RegionProposal> {
+        if !config.detect_figures() {
+            return Vec::new();
+        }
+        features
+            .diagram_regions
+            .iter()
+            .map(|&bbox| (bbox, FigureOrigin::TechnicalDiagram))
+            .chain(
+                features
+                    .math_regions
+                    .iter()
+                    .map(|&bbox| (bbox, FigureOrigin::MathFormula)),
+            )
+            .enumerate()
+            .map(|(i, (bbox, origin))| RegionProposal {
+                id: ProposalId((i + 1) as u32),
+                bbox,
+                kind: ProposalKind::Figure(FigureCandidate {
+                    origin,
+                    alt_text: None,
+                    caption_anchored: true,
+                    is_framed_card: false,
+                }),
+                confidence: Confidence::new(940),
+            })
+            .collect()
+    }
 }
 
 impl RegionProposer for CaptionedFigureProposer {

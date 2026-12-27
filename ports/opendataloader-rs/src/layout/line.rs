@@ -103,6 +103,7 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
         }
         if detect_strikethrough
             && is_valid_decoration_match(rule, spans, &strike_matches)
+            && has_contiguous_decoration_text(spans, &strike_matches)
             && !is_math_fraction_bar(rule, spans, &strike_matches)
         {
             used[line_idx] = true;
@@ -128,6 +129,25 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
         }
     }
     used
+}
+
+fn has_contiguous_decoration_text(spans: &[StyledSpan], indices: &[usize]) -> bool {
+    let Some(&first) = indices.first() else {
+        return false;
+    };
+    let baseline = spans[first].baseline.0;
+    let font = spans[first].font_size.0.max(1.0);
+    if indices
+        .iter()
+        .any(|&idx| (spans[idx].baseline.0 - baseline).abs() > font * 0.4)
+    {
+        return false;
+    }
+    let mut boxes: Vec<_> = indices.iter().map(|&idx| spans[idx].bbox).collect();
+    boxes.sort_by(|a, b| a.left.0.total_cmp(&b.left.0));
+    boxes
+        .windows(2)
+        .all(|w| w[1].left.0 - w[0].right.0 <= font * 1.2)
 }
 
 fn find_collinear_table_rule_segments(
@@ -371,6 +391,7 @@ fn process_text_lines_with_usage(
     has_ocr_text_layer: bool,
 ) -> (Vec<TextLine>, Vec<bool>) {
     let mut lines = group_spans_into_lines(page, spans);
+    super::math_scripts::attach(&mut lines);
     keep_labels_with_their_text(&mut lines);
     for line in &mut lines {
         sort_and_insert_spaces(line, config.space_ratio, has_ocr_text_layer);

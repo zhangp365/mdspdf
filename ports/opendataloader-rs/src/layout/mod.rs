@@ -1,14 +1,19 @@
 pub(crate) mod arbiter;
 pub mod caption;
 pub(crate) mod color;
+pub mod diagnostics;
 pub(crate) mod features;
 pub mod figure;
 pub mod filter;
+mod flow;
+mod footer_numbers;
 pub mod header_footer;
 pub mod heading;
 pub mod line;
 pub mod list;
 pub mod list_labels;
+mod math_scripts;
+mod notices;
 pub(crate) mod numbers;
 pub mod paragraph;
 pub mod reading_order;
@@ -99,6 +104,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     if config.filter_watermarks {
         watermark::filter_repeated_body_watermark_spans(&mut filtered_pages);
     }
+    let document_notices = notices::extract(&mut filtered_pages, config);
     let filter_summaries: Vec<PageFilterSummary> = filtered_pages
         .iter()
         .map(|filtered| PageFilterSummary {
@@ -142,6 +148,9 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     });
 
     let mut provisional_id = 1usize;
+    for (slot, notice) in document_notices {
+        page_nodes[slot].push(notice);
+    }
     if config.detect_figures() {
         figure::merge_composite_page_images(
             &doc.pages,
@@ -183,6 +192,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     merge_continuation_code_blocks(&mut page_nodes);
     apply_document_hyphenation_mode(&mut page_nodes, config.hyphenation_mode);
     sanitize_document_references(&mut page_nodes);
+    flow::link_continuations(&mut page_nodes, &page_boxes);
     let pages = finalize_document_pages(
         &doc.pages,
         page_nodes,
@@ -252,6 +262,7 @@ fn build_page_layout(
     config: &LayoutConfig,
     stats: &crate::model::PageStats,
 ) -> Vec<LayoutNode> {
+    let corner_footer = footer_numbers::detach(&mut filtered);
     let prepared = features::prepare_page_decorations_and_grids(&mut filtered, config);
     let (accepted, mut used_lines, base_lines, text_roles) = {
         let page_features = features::PageFeatures::from_prepared(&filtered, prepared);
@@ -264,7 +275,7 @@ fn build_page_layout(
         )
     };
     let skip_overlay_absorb = stats.has_ocr_text_layer || stats.needs_ocr || stats.is_visual_only;
-    arbiter::materialize_page(
+    let mut nodes = arbiter::materialize_page(
         &mut filtered,
         &mut used_lines,
         &base_lines,
@@ -273,7 +284,9 @@ fn build_page_layout(
         config,
         stats.has_ocr_text_layer,
         skip_overlay_absorb,
-    )
+    );
+    nodes.extend(corner_footer);
+    nodes
 }
 
 fn build_document_text_statistics(

@@ -683,6 +683,9 @@ fn emit_path_subpaths(
                 && !is_axis_aligned_rect(&sp.points, sp.closed, sp.has_curve);
             if style.stroked && (is_bullet || is_large_curve || is_polyline) {
                 out.line_arts.push(bbox);
+                if is_bullet {
+                    record_small_art_paint(bbox, style.stroke_color, style.paint_order, out);
+                }
             }
         }
         return;
@@ -773,6 +776,7 @@ fn push_single_filled_subpath(
         }
     } else if is_bullet {
         out.line_arts.push(bbox);
+        record_small_art_paint(bbox, style.fill_color, style.paint_order, out);
     }
 }
 
@@ -832,6 +836,7 @@ fn push_compound_filled_subpaths(
         }
         if is_bullet {
             out.line_arts.push(bbox);
+            record_small_art_paint(bbox, style.fill_color, style.paint_order, out);
         }
         return;
     }
@@ -869,6 +874,20 @@ fn push_compound_filled_subpaths(
     if is_bullet {
         out.line_arts.push(bbox);
     }
+}
+
+// Preserve paint evidence for small vector marks, including shapes too small
+// to be background rectangles. Their bounding boxes are not solid occluders.
+fn record_small_art_paint(bbox: BBox, color: Rgba, order: PaintOrder, out: &mut ExtractedObjects) {
+    out.rects.push(FilledRect {
+        bbox,
+        fill_color: color,
+        paint_order: order,
+        is_exact_rect: false,
+        color_uncertain: color.a < 255,
+        geometry: FillGeometry::OpaqueApprox,
+        is_clipped_non_rect: false,
+    });
 }
 
 fn map_subpath_points(points: &[(f32, f32)], geometry: &PageGeometry) -> Vec<(Pt, Pt)> {
@@ -950,6 +969,7 @@ fn push_stroked_segment(
             is_stroked: true,
         };
         if clip.apply_bbox(line.bbox()).is_some() {
+            record_stroke_backdrop(&line, clip, style.paint_order, out);
             out.lines.push(line);
         }
     } else if dy >= MIN_LINE_LENGTH && dx <= AXIS_TOLERANCE && dx <= dy * AXIS_SLOPE_RATIO {
@@ -974,9 +994,35 @@ fn push_stroked_segment(
             is_stroked: true,
         };
         if clip.apply_bbox(line.bbox()).is_some() {
+            record_stroke_backdrop(&line, clip, style.paint_order, out);
             out.lines.push(line);
         }
     }
+}
+
+// A thick solid stroke paints a rectangular interior too. Retain its paint
+// order for visibility tests; a VectorLine alone cannot establish a backdrop.
+fn record_stroke_backdrop(
+    line: &VectorLine,
+    clip: ClipRegion,
+    order: PaintOrder,
+    out: &mut ExtractedObjects,
+) {
+    if line.is_dashed || line.thickness.0 < 3.0 {
+        return;
+    }
+    let Some(bbox) = clip.apply_bbox(line.bbox()) else {
+        return;
+    };
+    out.rects.push(FilledRect {
+        bbox,
+        fill_color: line.color,
+        paint_order: order,
+        is_exact_rect: !clip.non_rect,
+        color_uncertain: line.color.a < 255,
+        geometry: FillGeometry::ExactRect,
+        is_clipped_non_rect: clip.non_rect,
+    });
 }
 
 fn read_obj_rgba(

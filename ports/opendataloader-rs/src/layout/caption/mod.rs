@@ -291,6 +291,20 @@ fn node_caption_probability(node: &LayoutNode, target: VisualTarget) -> f32 {
 }
 
 pub fn image_caption_probability(para: &Paragraph, image_page: PageIndex, image_bbox: BBox) -> f32 {
+    let text = para.text();
+    if parse_caption_label(&text).is_none() && crate::layout::features::is_body_prose(&text) {
+        return 0.0;
+    }
+    if let Some(line) = para.first_line() {
+        let text = line.text();
+        if parse_caption_label(&text).is_none()
+            && text
+                .char_indices()
+                .any(|(i, ch)| ch.is_whitespace() && parse_caption_label(&text[i..]).is_some())
+        {
+            return 0.0;
+        }
+    }
     let content_prob = caption_content_probability(para, false);
     let lines_prob = lines_number_caption_probability(para);
     let vertical_prob = caption_vertical_probability(para, image_page, image_bbox);

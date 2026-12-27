@@ -177,6 +177,20 @@ pub(super) fn looks_like_multi_col_prose(
         return true;
     }
     let cjk_stats = count_cjk_prose_columns(bands, cols);
+    if !has_horizontal_rules
+        && cols.len() >= 3
+        && bands.len() >= 6
+        && cols
+            .iter()
+            .filter(|&&col| {
+                let (chars, prose) = column_text_profile(bands, col);
+                chars >= 18.0 && prose && !column_is_numeric_or_quantity(bands, col)
+            })
+            .count()
+            == cols.len()
+    {
+        return true;
+    }
     if cjk_stats.prose_cols >= 3
         || (cjk_stats.prose_cols >= 2
             && bands.len() >= 8

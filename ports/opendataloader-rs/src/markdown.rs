@@ -16,7 +16,10 @@ use crate::{
 };
 use metadata::{Captions, preceding_table_title};
 pub use metadata::{HeadingLocation, ImageItem, ImageKind, PageMarkdownIndex, TableLocation};
-use std::{collections::HashSet, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 const LIST_SEPARATOR_MD: &str = "<!-- -->";
 const FILTERED_EMPTY_MIN_VISIBLE_CHARS: usize = 20;
@@ -119,11 +122,13 @@ impl DocumentOutput {
 }
 
 pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> DocumentOutput {
+    let continuations = ParagraphRenderPlan::new(doc);
     let covered_by_tables = collect_merged_table_pages(doc);
     let mut pages = Vec::with_capacity(doc.pages.len());
     let mut previous_margin_table = None;
     for page in &doc.pages {
         let mut renderer = MarkdownRenderer::new(config);
+        renderer.continuations = Some(&continuations);
         if config.collect_index {
             renderer.index = Some(IndexWriter::new(&page.nodes));
         }
@@ -164,6 +169,66 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
         page_count: doc.page_count,
         pages,
         has_encoding_issues: doc.has_encoding_issues,
+    }
+}
+
+#[derive(Default)]
+struct ParagraphRenderPlan {
+    heads: HashMap<NodeId, Vec<TextLine>>,
+    followers: HashSet<NodeId>,
+}
+
+impl ParagraphRenderPlan {
+    fn new(doc: &LayoutDocument) -> Self {
+        let paragraphs: HashMap<_, _> = doc
+            .pages
+            .iter()
+            .flat_map(|page| &page.nodes)
+            .filter_map(|node| {
+                if let LayoutNode::Paragraph(p) = node {
+                    p.id.map(|id| (id, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut plan = Self::default();
+        for (&id, &head) in &paragraphs {
+            if head.continuation_to.is_none()
+                || head
+                    .continuation_from
+                    .is_some_and(|prev| paragraphs.contains_key(&prev))
+            {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut current = head;
+            let mut current_id = id;
+            while let Some(next_id) = current.continuation_to {
+                if next_id == id || chain.contains(&next_id) {
+                    break;
+                }
+                let Some(&next) = paragraphs.get(&next_id) else {
+                    break;
+                };
+                if next.continuation_from != Some(current_id) {
+                    break;
+                }
+                chain.push(next_id);
+                current = next;
+                current_id = next_id;
+            }
+            if chain.is_empty() {
+                continue;
+            }
+            let mut lines = head.lines.clone();
+            for next_id in chain {
+                lines.extend(paragraphs[&next_id].lines.iter().cloned());
+                plan.followers.insert(next_id);
+            }
+            plan.heads.insert(id, lines);
+        }
+        plan
     }
 }
 
@@ -287,10 +352,14 @@ pub fn render_gfm_table(table: &Table) -> String {
 }
 
 pub fn render_html_table(table: &Table) -> String {
-    render_html_table_rows(table, 0)
+    render_html_table_rows(table, 0, &MarkdownConfig::default())
 }
 
-fn render_html_table_rows(table: &Table, skip_header_rows: usize) -> String {
+fn render_html_table_rows(
+    table: &Table,
+    skip_header_rows: usize,
+    config: &MarkdownConfig,
+) -> String {
     if table.rows.is_empty() || table.col_count == 0 {
         return String::new();
     }
@@ -299,14 +368,14 @@ fn render_html_table_rows(table: &Table, skip_header_rows: usize) -> String {
     if header_end > skip_header_rows {
         out.push_str("<thead>\n");
         for r in skip_header_rows..header_end {
-            push_html_row(&mut out, table, r);
+            push_html_row(&mut out, table, r, config);
         }
         out.push_str("</thead>\n");
     }
     if header_end < table.rows.len() {
         out.push_str("<tbody>\n");
         for r in header_end..table.rows.len() {
-            push_html_row(&mut out, table, r);
+            push_html_row(&mut out, table, r, config);
         }
         out.push_str("</tbody>\n");
     }
@@ -587,6 +656,7 @@ struct MarkdownRenderer<'a> {
     has_inline_image: bool,
     repeated_table_header: Option<(NodeId, usize)>,
     index: Option<IndexWriter>,
+    continuations: Option<&'a ParagraphRenderPlan>,
 }
 
 struct IndexWriter {
@@ -652,6 +722,7 @@ impl<'a> MarkdownRenderer<'a> {
             has_inline_image: false,
             repeated_table_header: None,
             index: None,
+            continuations: None,
         }
     }
 
@@ -873,6 +944,12 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn write_paragraph(&mut self, para: &Paragraph) -> bool {
+        if self
+            .continuations
+            .is_some_and(|plan| para.id.is_some_and(|id| plan.followers.contains(&id)))
+        {
+            return false;
+        }
         if self.table_nesting == 0 && (para.is_code_block || is_monospace_code_lines(&para.lines)) {
             let fenced = render_fenced_code_block(&para.lines);
             if fenced.is_empty() {
@@ -891,7 +968,11 @@ impl<'a> MarkdownRenderer<'a> {
             skip_leading_chars: 0,
             preserve_leading_spaces: false,
         };
-        let raw = render_lines_inline(&para.lines, &para.hyphenation, opts);
+        let lines = self
+            .continuations
+            .and_then(|plan| para.id.and_then(|id| plan.heads.get(&id)))
+            .map_or(para.lines.as_slice(), Vec::as_slice);
+        let raw = render_lines_inline(lines, &para.hyphenation, opts);
         if raw.trim().is_empty() {
             return false;
         }
@@ -964,7 +1045,7 @@ impl<'a> MarkdownRenderer<'a> {
                         0
                     };
                     (
-                        render_html_table_rows(table, skip_header_rows),
+                        render_html_table_rows(table, skip_header_rows, self.config),
                         TableRowLines::Html {
                             skip: skip_header_rows,
                             header_end,
@@ -975,6 +1056,7 @@ impl<'a> MarkdownRenderer<'a> {
         if rendered.is_empty() {
             return false;
         }
+        self.has_inline_image |= rendered.contains("<img ") || rendered.contains("![");
         if let Some(index) = &mut self.index
             && (!table.is_text_block() || table.page_segments.len() > 1)
         {
@@ -1648,6 +1730,16 @@ fn suppress_cjk_bold_flicker(pieces: &mut Vec<InlinePiece>) {
 }
 
 fn emit_inline_pieces(pieces: &[InlinePiece], in_gfm_table: bool) -> String {
+    // Adjacent delimiters with different inner styles can become a single
+    // ambiguous star run. HTML inline tags have unambiguous state transitions.
+    if pieces.windows(2).any(|w| {
+        !w[0].is_newline
+            && !w[1].is_newline
+            && (w[0].bold || w[0].italic)
+            && (w[1].bold || w[1].italic)
+    }) {
+        return emit_html_style_runs(pieces, in_gfm_table);
+    }
     let mut out = String::new();
     let mut open_uri: Option<&str> = None;
     for (idx, piece) in pieces.iter().enumerate() {
@@ -1682,6 +1774,89 @@ fn emit_inline_pieces(pieces: &[InlinePiece], in_gfm_table: bool) -> String {
     }
     if let Some(uri) = open_uri {
         close_markdown_link(&mut out, uri);
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineTag<'a> {
+    Link(&'a str),
+    Bold,
+    Italic,
+    Strike,
+    Sup,
+    Sub,
+}
+
+fn inline_tags(piece: &InlinePiece) -> [Option<InlineTag<'_>>; 5] {
+    [
+        piece.uri.as_deref().map(InlineTag::Link),
+        piece.bold.then_some(InlineTag::Bold),
+        piece.italic.then_some(InlineTag::Italic),
+        piece.strike.then_some(InlineTag::Strike),
+        match piece.script {
+            TextFormat::Normal => None,
+            TextFormat::Superscript => Some(InlineTag::Sup),
+            TextFormat::Subscript => Some(InlineTag::Sub),
+        },
+    ]
+}
+
+fn write_inline_tag(out: &mut String, tag: InlineTag<'_>, close: bool) {
+    let name = match tag {
+        InlineTag::Link(_) => "a",
+        InlineTag::Bold => "strong",
+        InlineTag::Italic => "em",
+        InlineTag::Strike => "del",
+        InlineTag::Sup => "sup",
+        InlineTag::Sub => "sub",
+    };
+    out.push('<');
+    if close {
+        out.push('/');
+    }
+    out.push_str(name);
+    if !close && let InlineTag::Link(uri) = tag {
+        out.push_str(" href=\"");
+        out.push_str(&escape_html_text(uri).replace('"', "&quot;"));
+        out.push('"');
+    }
+    out.push('>');
+}
+
+fn emit_html_style_runs(pieces: &[InlinePiece], in_gfm_table: bool) -> String {
+    let mut out = String::new();
+    let mut active = [None; 5];
+    let mut active_len = 0;
+    for piece in pieces {
+        let mut tags = [None; 5];
+        let mut len = 0;
+        if !piece.is_newline {
+            for tag in inline_tags(piece).into_iter().flatten() {
+                tags[len] = Some(tag);
+                len += 1;
+            }
+        }
+        let common = (0..active_len.min(len))
+            .take_while(|&i| active[i] == tags[i])
+            .count();
+        for tag in active[common..active_len].iter().rev().flatten() {
+            write_inline_tag(&mut out, *tag, true);
+        }
+        for tag in tags[common..len].iter().flatten() {
+            write_inline_tag(&mut out, *tag, false);
+        }
+        active = tags;
+        active_len = len;
+        let escaped = escape_html_text(&piece.text.replace('\u{0000}', ""));
+        if in_gfm_table {
+            out.push_str(&escaped.replace('|', "&#124;"));
+        } else {
+            out.push_str(&escaped);
+        }
+    }
+    for tag in active[..active_len].iter().rev().flatten() {
+        write_inline_tag(&mut out, *tag, true);
     }
     out
 }
@@ -1904,7 +2079,7 @@ fn leading_header_row_count(table: &Table) -> usize {
     end
 }
 
-fn push_html_row(out: &mut String, table: &Table, r: usize) {
+fn push_html_row(out: &mut String, table: &Table, r: usize, config: &MarkdownConfig) {
     out.push_str("<tr>");
     let row = &table.rows[r];
     for c in 0..table.col_count {
@@ -1926,7 +2101,7 @@ fn push_html_row(out: &mut String, table: &Table, r: usize) {
             let _ = write!(out, " colspan=\"{}\"", cell.col_span);
         }
         out.push('>');
-        out.push_str(&format_html_cell(cell));
+        out.push_str(&format_html_cell(cell, config));
         out.push_str("</");
         out.push_str(tag);
         out.push('>');
@@ -1934,15 +2109,15 @@ fn push_html_row(out: &mut String, table: &Table, r: usize) {
     out.push_str("</tr>\n");
 }
 
-fn format_html_cell(cell: &TableCell) -> String {
+fn format_html_cell(cell: &TableCell, config: &MarkdownConfig) -> String {
     let mut parts = Vec::new();
     for node in &cell.contents {
-        collect_html_cell_node(node, &mut parts);
+        collect_html_cell_node(node, &mut parts, config);
     }
     parts.join("<br>")
 }
 
-fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>) {
+fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>, config: &MarkdownConfig) {
     match node {
         LayoutNode::Paragraph(paragraph) => {
             push_html_lines(&paragraph.lines, &paragraph.hyphenation, parts);
@@ -1972,24 +2147,53 @@ fn collect_html_cell_node(node: &LayoutNode, parts: &mut Vec<String>) {
             for item in &list.items {
                 push_html_lines(&item.lines, &item.hyphenation, parts);
                 for child in &item.contents {
-                    collect_html_cell_node(child, parts);
+                    collect_html_cell_node(child, parts, config);
                 }
             }
         }
         LayoutNode::Table(nested) => {
-            let text = nested.text();
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                parts.push(escape_html_text(trimmed).replace('\n', "<br>"));
+            for cell in &nested.cells {
+                for child in &cell.contents {
+                    collect_html_cell_node(child, parts, config);
+                }
             }
         }
         LayoutNode::HeaderFooter(hf) => {
             for child in &hf.contents {
-                collect_html_cell_node(child, parts);
+                collect_html_cell_node(child, parts, config);
             }
         }
-        LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::LineArt(_) => {}
+        LayoutNode::Image(image) => push_html_asset(
+            image.asset_file.as_deref(),
+            image.alt_text.as_deref(),
+            config,
+            parts,
+        ),
+        LayoutNode::Figure(figure) => push_html_asset(
+            figure.asset_file.as_deref(),
+            figure.alt_text.as_deref(),
+            config,
+            parts,
+        ),
+        LayoutNode::LineArt(_) => {}
     }
+}
+
+fn push_html_asset(
+    file: Option<&str>,
+    alt: Option<&str>,
+    config: &MarkdownConfig,
+    parts: &mut Vec<String>,
+) {
+    let (Some(file), Some(prefix)) = (file, config.image_link_prefix.as_deref()) else {
+        return;
+    };
+    let target = format!("{}/{file}", prefix.trim_end_matches('/'));
+    parts.push(format!(
+        "<img src=\"{}\" alt=\"{}\">",
+        escape_html_text(&target).replace('"', "&quot;"),
+        escape_html_text(alt.unwrap_or("")).replace('"', "&quot;")
+    ));
 }
 
 fn push_html_lines(lines: &[TextLine], policy: &dyn HyphenationPolicy, parts: &mut Vec<String>) {

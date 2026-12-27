@@ -1074,6 +1074,10 @@ fn check_prefix_and_suffix(
         return false;
     }
     match algo {
+        AlgoKind::Alpha1 | AlgoKind::Alpha2 => {
+            prefix.chars().last().is_none_or(|c| !c.is_alphabetic())
+                && suffix.chars().next().is_none_or(|c| !c.is_alphabetic())
+        }
         AlgoKind::Roman | AlgoKind::RomanUpper | AlgoKind::RomanLower => {
             let prev_ok = prefix.chars().last().is_none_or(|c| !c.is_alphabetic());
             let next_ok = suffix.chars().next().is_none_or(|c| !c.is_alphabetic());

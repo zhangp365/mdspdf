@@ -10,6 +10,7 @@ use crate::model::{
 };
 
 struct CoarseSubBand {
+    grouped_cols: Vec<(usize, usize)>,
     contents_by_col: Vec<Vec<TableInputItem>>,
     top_y: f32,
     bottom_y: f32,
@@ -543,6 +544,7 @@ fn merge_wrapped_label_sub_bands(bands: &mut Vec<CoarseSubBand>) {
         merged.push(std::mem::replace(
             &mut bands[i],
             CoarseSubBand {
+                grouped_cols: Vec::new(),
                 contents_by_col: Vec::new(),
                 top_y: 0.0,
                 bottom_y: 0.0,
@@ -615,6 +617,16 @@ fn extract_coarse_cell_lines(
         built
     };
     lines.retain(|l| !l.is_empty() && !l.is_whitespace_only());
+    for line in &mut lines {
+        if let Some(host) = line
+            .spans
+            .iter()
+            .filter(|s| !s.is_whitespace_only())
+            .max_by(|a, b| a.font_size.0.total_cmp(&b.font_size.0))
+        {
+            line.baseline = host.baseline;
+        }
+    }
     (lines, non_text)
 }
 
@@ -628,11 +640,18 @@ fn cluster_coarse_row_lines(
         .enumerate()
         .flat_map(|(c, lines)| lines.into_iter().map(move |l| (c, l)))
         .collect();
+    let mut sizes: Vec<f32> = tagged.iter().map(|(_, line)| line.font_size.0).collect();
+    sizes.sort_by(f32::total_cmp);
+    let body_size = sizes.get(sizes.len() / 2).copied().unwrap_or(1.0);
     tagged.sort_by(|a, b| {
-        b.1.baseline
-            .0
-            .total_cmp(&a.1.baseline.0)
-            .then_with(|| a.0.cmp(&b.0))
+        let a_script = a.1.font_size.0 < body_size * 0.82;
+        let b_script = b.1.font_size.0 < body_size * 0.82;
+        a_script.cmp(&b_script).then_with(|| {
+            b.1.baseline
+                .0
+                .total_cmp(&a.1.baseline.0)
+                .then_with(|| a.0.cmp(&b.0))
+        })
     });
     let mut bands: Vec<CoarseSubBand> = Vec::new();
     for (col, text_line) in tagged {
@@ -652,6 +671,7 @@ fn cluster_coarse_row_lines(
             Some(i) => i,
             None => {
                 bands.push(CoarseSubBand {
+                    grouped_cols: Vec::new(),
                     contents_by_col: vec![Vec::new(); col_count],
                     top_y: text_line.bbox.top.0,
                     bottom_y: text_line.bbox.bottom.0,
@@ -670,7 +690,26 @@ fn cluster_coarse_row_lines(
     bands.sort_by(|a, b| b.baseline.total_cmp(&a.baseline));
     merge_coarse_script_sub_bands(&mut bands);
     merge_indented_continuation_sub_bands(&mut bands);
+    attach_centered_record_labels(&mut bands);
     bands
+}
+
+fn attach_centered_record_labels(bands: &mut Vec<CoarseSubBand>) {
+    if bands.len() != 3
+        || !bands[0].has_numeric
+        || !bands[2].has_numeric
+        || bands[0].occupied_cols < 2
+        || bands[2].occupied_cols < 2
+        || bands[1].occupied_cols != 1
+        || bands[1].contents_by_col[0].is_empty()
+        || !bands[0].contents_by_col[0].is_empty()
+        || !bands[2].contents_by_col[0].is_empty()
+    {
+        return;
+    }
+    let label = bands.remove(1);
+    absorb_coarse_script_band(&mut bands[0], label);
+    bands[0].grouped_cols.push((0, 2));
 }
 
 fn merge_indented_continuation_sub_bands(bands: &mut Vec<CoarseSubBand>) {
@@ -793,7 +832,13 @@ fn push_line_to_coarse_band(band: &mut CoarseSubBand, col: usize, text_line: Tex
     let was_empty = band.contents_by_col[col].is_empty();
     let trimmed = text_line.text();
     let t = trimmed.trim();
-    if is_numeric_value(t) || cluster::looks_numeric_or_quantity_cell(t) {
+    if is_numeric_value(t)
+        || cluster::looks_numeric_or_quantity_cell(t)
+        || text_line
+            .spans
+            .iter()
+            .any(|s| !s.is_whitespace_only() && is_numeric_value(s.text.trim()))
+    {
         band.has_numeric = true;
     }
     let n = band.line_count as f32;
@@ -995,7 +1040,7 @@ fn bands_look_like_wrapped_prose(bands: &[CoarseSubBand]) -> bool {
             let ends_cont = ut.ends_with(['-', ','])
                 || ut.split_whitespace().last().is_some_and(|w| {
                     matches!(
-                        w.to_ascii_lowercase().as_str(),
+                        w,
                         "the" | "of" | "and" | "in" | "to" | "for" | "with" | "a" | "an" | "or"
                     )
                 });
@@ -1034,7 +1079,11 @@ fn bands_look_like_hyphenated_header(bands: &[CoarseSubBand]) -> bool {
         .iter()
         .flat_map(|b| b.contents_by_col.iter().flatten())
         .filter(|item| match item {
-            TableInputItem::TextLine(l) => l.text().trim_end().ends_with('-'),
+            TableInputItem::TextLine(l) => {
+                let text = l.text();
+                let mut chars = text.trim_end().chars().rev();
+                chars.next() == Some('-') && chars.next().is_some_and(char::is_alphabetic)
+            }
             _ => false,
         })
         .count();
@@ -1235,11 +1284,26 @@ fn emit_split_coarse_row(
         let top = y_coords[r] + 0.5 * y_widths[r];
         let bottom = y_coords[r + 1] - 0.5 * y_widths[r + 1];
         for (c, col_items) in band.contents_by_col.into_iter().enumerate() {
+            if grid[r][c].is_some() {
+                continue;
+            }
+            let row_span = band
+                .grouped_cols
+                .iter()
+                .find(|&&(col, _)| col == c)
+                .map_or(1, |&(_, count)| count);
             let cid = CellId::new(cells.len());
+            let bottom = if row_span == 1 {
+                bottom
+            } else {
+                y_coords[r + row_span]
+            };
             let bbox = BBox::new(original.col_left(c), bottom, original.col_right(c), top);
-            cells.push(TableCell::new(original.page, r, c, 1, 1, bbox));
+            cells.push(TableCell::new(original.page, r, c, row_span, 1, bbox));
             buckets.push(col_items);
-            grid[r][c] = Some(cid);
+            for row in grid.iter_mut().skip(r).take(row_span) {
+                row[c] = Some(cid);
+            }
         }
     }
 }

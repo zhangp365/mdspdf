@@ -5,6 +5,8 @@ use super::primitive::{ImageBox, VectorLine};
 pub enum FigureOrigin {
     VectorPlot,
     CaptionedComposite,
+    TechnicalDiagram,
+    MathFormula,
     TiledImages,
     RasterSubCrop { source_slot: ImageSlot },
     FullPageVisual,

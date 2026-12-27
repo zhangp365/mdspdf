@@ -86,6 +86,9 @@ fn is_continuation_table_pair(
     if curr.page.zero_based() != prev.end_page.zero_based().saturating_add(1) {
         return false;
     }
+    if header_refines_to(prev, curr) {
+        return is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
+    }
     if !tables_match_column_geometry(prev, curr) {
         return false;
     }
@@ -349,6 +352,8 @@ fn dummy_empty_node(page: PageIndex) -> LayoutNode {
 }
 
 fn append_continuation_table(head: &mut Table, mut curr: Table) {
+    let refines_header = header_refines_to(head, &curr);
+    refine_continuation_header(head, &curr);
     ensure_table_coords(head);
     ensure_table_coords(&mut curr);
     if head.page_segments.is_empty() {
@@ -360,6 +365,20 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     }
     let body_has_row_headers = head_body_has_row_headers(head);
     let row_offset = head.row_count();
+    let appended_header = refines_header
+        && curr.row_count() >= 2
+        && curr
+            .cell_at(0, 0)
+            .is_some_and(|c| c.text().trim().is_empty())
+        && curr
+            .cell_at(1, 0)
+            .is_some_and(|c| !c.text().trim().is_empty());
+    let carried_header = appended_header
+        .then(|| head.cell_id_at(row_offset - 1, 0))
+        .flatten();
+    if let Some(id) = carried_header {
+        head.cells[id.index()].row_span += 1;
+    }
     let curr_segments = extract_kept_segments(&curr, skip_rows, row_offset);
     let mut old_to_new_cell: HashMap<usize, CellId> = HashMap::new();
 
@@ -367,8 +386,16 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
         if cell.row < skip_rows {
             continue;
         }
+        if cell.row == 0
+            && cell.col == 0
+            && let Some(id) = carried_header
+        {
+            old_to_new_cell.insert(old_idx, id);
+            continue;
+        }
+        let is_header = appended_header && cell.row == 0;
         cell.row = cell.row - skip_rows + row_offset;
-        cell.kind = if body_has_row_headers && cell.col == 0 && cell.is_header() {
+        cell.kind = if is_header || (body_has_row_headers && cell.col == 0 && cell.is_header()) {
             TableCellKind::Header
         } else {
             TableCellKind::Data
@@ -379,8 +406,9 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     }
     let mut appended_rows = 0usize;
     for mut row in curr.rows.into_iter().skip(skip_rows) {
+        let is_header = appended_header && row.row_index == 0;
         row.row_index = row.row_index - skip_rows + row_offset;
-        row.is_header_row = false;
+        row.is_header_row = is_header;
         row.cell_ids = row
             .cell_ids
             .into_iter()
@@ -396,6 +424,65 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     }
     head.end_page = curr.end_page;
     head.next_table_id = curr.next_table_id;
+}
+
+fn header_refines_to(head: &Table, curr: &Table) -> bool {
+    head.col_count() >= 2
+        && head.col_count() < curr.col_count()
+        && head.row_count() <= 3
+        && head
+            .cells
+            .iter()
+            .all(|cell| !is_numeric_value(cell.text().trim()))
+        && head.x_coords.len() == head.col_count() + 1
+        && curr.x_coords.len() == curr.col_count() + 1
+        && (head.bbox.left.0 - curr.bbox.left.0).abs() <= 3.0
+        && (head.bbox.right.0 - curr.bbox.right.0).abs() <= 3.0
+        && head
+            .x_coords
+            .iter()
+            .all(|&x| curr.x_coords.iter().any(|&other| (x - other).abs() <= 3.0))
+        && head
+            .cells
+            .iter()
+            .filter(|cell| !cell.text().trim().is_empty())
+            .count()
+            >= head.col_count()
+}
+
+fn refine_continuation_header(head: &mut Table, curr: &Table) {
+    if !header_refines_to(head, curr) {
+        return;
+    }
+    let boundary = |index: usize| {
+        curr.x_coords
+            .iter()
+            .position(|&x| (x - head.x_coords[index]).abs() <= 3.0)
+    };
+    let mut cells = head.cells.clone();
+    for cell in &mut cells {
+        let (Some(start), Some(end)) = (boundary(cell.col), boundary(cell.col + cell.col_span))
+        else {
+            return;
+        };
+        cell.col = start;
+        cell.col_span = end - start;
+        cell.kind = TableCellKind::Header;
+    }
+    let Some(mut refined) = Table::from_cells(head.page, head.row_count(), curr.col_count(), cells)
+    else {
+        return;
+    };
+    refined.id = head.id;
+    refined.previous_table_id = head.previous_table_id;
+    refined.next_table_id = head.next_table_id;
+    refined.is_borderless = head.is_borderless;
+    refined.x_coords.clone_from(&curr.x_coords);
+    refined.x_widths.clone_from(&curr.x_widths);
+    for row in &mut refined.rows {
+        row.is_header_row = true;
+    }
+    *head = refined;
 }
 
 fn ensure_table_coords(table: &mut Table) {
@@ -445,7 +532,9 @@ fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
     let Some(first_col_cell) = curr.cell_at(0, 0) else {
         return false;
     };
-    if !first_col_cell.text().trim().is_empty() {
+    let first_text = first_col_cell.text();
+    let first_text = first_text.trim();
+    if !first_text.is_empty() && !is_split_label_continuation(head, curr, first_text) {
         return false;
     }
     let mut non_empty_cols = 0usize;
@@ -482,6 +571,24 @@ fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
         }
     }
     non_empty_cols >= 1 && non_empty_cols <= col_count / 2 && has_prose_continuation
+}
+
+fn is_split_label_continuation(head: &Table, curr: &Table, text: &str) -> bool {
+    let Some(last) = head.cell_at(head.row_count() - 1, 0) else {
+        return false;
+    };
+    let previous = last.text();
+    let previous = previous.trim();
+    // Only an unfinished, long label at a page boundary, with no values on
+    // the continuation fragment. A new keyed record must remain a new row.
+    previous.chars().count() >= 24
+        && !previous.ends_with(['。', '.', '；', ';', '：', ':', '）', ')'])
+        && (2..=24).contains(&text.chars().count())
+        && text.chars().any(|ch| matches!(ch, '\u{3400}'..='\u{9fff}'))
+        && (1..curr.col_count()).all(|col| {
+            curr.cell_at(0, col)
+                .is_some_and(|cell| cell.text().trim().is_empty())
+        })
 }
 
 fn is_atomic_row_marker(text: &str) -> bool {

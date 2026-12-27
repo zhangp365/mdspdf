@@ -132,6 +132,7 @@ pub fn process_headers_and_footers_with_slots(
         );
         header_indices.extend(&repeated[slot_idx].headers);
         footer_indices.extend(&repeated[slot_idx].footers);
+        header_indices.retain(|&idx| !is_section_qualifier(&pages[slot_idx], idx));
         for indices in [&mut header_indices, &mut footer_indices] {
             indices.sort_by(|&a, &b| {
                 compare_layout_position(&pages[slot_idx][a], &pages[slot_idx][b])
@@ -163,6 +164,32 @@ pub fn process_headers_and_footers_with_slots(
         pages[slot_idx] = updated;
     }
     apply_repeated_divider_slots(pages, &divider_slots, slot_map);
+}
+
+fn is_section_qualifier(nodes: &[LayoutNode], index: usize) -> bool {
+    let LayoutNode::TextLine(line) = &nodes[index] else {
+        return false;
+    };
+    let text = line.text();
+    let text = text.trim();
+    if !text.starts_with(['(', '（']) || !text.ends_with([')', '）']) || text.chars().count() > 48
+    {
+        return false;
+    }
+    nodes.iter().enumerate().any(|(i, other)| {
+        if i == index {
+            return false;
+        }
+        let LayoutNode::TextLine(title) = other else {
+            return false;
+        };
+        let gap = title.bbox.bottom.0 - line.bbox.top.0;
+        gap >= -line.font_size.0 * 0.25
+            && gap <= line.font_size.0 * 3.0
+            && (title.bbox.left.0 - line.bbox.left.0).abs() <= line.font_size.0
+            && title.font_size.0 >= line.font_size.0
+            && !title.text().trim_start().starts_with(['(', '（'])
+    })
 }
 
 fn find_repeated_margin_nodes(

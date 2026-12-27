@@ -2,6 +2,7 @@ pub mod bordered;
 mod bordered_refine;
 pub(crate) mod chart_guard;
 pub mod cluster;
+pub(crate) mod column_labels;
 pub mod grid;
 pub(crate) mod proposers;
 mod rotated;

@@ -211,6 +211,9 @@ pub(crate) fn is_caption_prefix_token(text: &str) -> bool {
     if is_figure_caption_text(trimmed) || is_table_caption_text(trimmed) {
         return true;
     }
+    if CN_FIGURE_PREFIXES.contains(&trimmed) || CN_TABLE_PREFIXES.contains(&trimmed) {
+        return true;
+    }
     let lower = trimmed.trim_end_matches('.').to_ascii_lowercase();
     matches!(
         lower.as_str(),

@@ -152,6 +152,9 @@ fn detect_column_sub_gutters(
     let col_width = (col_right - col_left).max(1.0);
     let filtered_lines = exclude_continuous_prose_banners(&all_lines, col_width);
     let lines = filtered_lines.as_deref().unwrap_or(&all_lines);
+    if let Some(gutters) = sparse_numeric_schema(lines) {
+        return gutters;
+    }
     let median_fs = median_line_font_size(lines);
     let scale = small_text_scale(median_fs);
     let projection = build_non_bridging_projection(lines, median_fs);
@@ -176,6 +179,59 @@ fn detect_column_sub_gutters(
         return Vec::new();
     }
     gutters
+}
+
+// Ablation/parameter tables often change only one of many parameters per row.
+// Requiring dense occupancy in most rows collapses those logical columns. A
+// complete numeric record, repeated values and matching header anchors supply
+// independent evidence for the otherwise sparse schema.
+fn sparse_numeric_schema(lines: &[SubColLine]) -> Option<Vec<f32>> {
+    let anchor = lines
+        .iter()
+        .filter(|line| {
+            line.row_idx > 0
+                && line.tokens.len() >= 4
+                && line
+                    .tokens
+                    .iter()
+                    .all(|token| is_subcol_numeric(&token.text) && token.text.chars().count() <= 12)
+        })
+        .max_by_key(|line| line.tokens.len())?;
+    let gutters: Vec<f32> = anchor
+        .tokens
+        .windows(2)
+        .map(|w| (w[0].bbox.right.0 + w[1].bbox.left.0) * 0.5)
+        .collect();
+    if anchor
+        .tokens
+        .windows(2)
+        .any(|w| w[1].bbox.left.0 - w[0].bbox.right.0 < anchor.font_size * 0.4)
+    {
+        return None;
+    }
+    for token in &anchor.tokens {
+        let cx = token.bbox.center().0.0;
+        let matches =
+            |other: &SubColToken| (other.bbox.center().0.0 - cx).abs() <= anchor.font_size * 0.7;
+        if !lines
+            .iter()
+            .any(|line| line.row_idx == 0 && line.tokens.iter().any(matches))
+            || !lines.iter().any(|line| {
+                line.row_idx != anchor.row_idx
+                    && line.row_idx > 0
+                    && line
+                        .tokens
+                        .iter()
+                        .any(|other| matches(other) && is_subcol_numeric(&other.text))
+            })
+        {
+            return None;
+        }
+    }
+    (!gutters
+        .iter()
+        .any(|&x| gutter_has_too_many_body_crossings(lines, x)))
+    .then_some(gutters)
 }
 
 fn exclude_continuous_prose_banners(

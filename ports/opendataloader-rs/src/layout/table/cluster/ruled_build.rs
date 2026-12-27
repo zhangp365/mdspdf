@@ -197,15 +197,30 @@ fn extend_segment_top_header(
             effective_segment.insert(0, synthetic_hrule(*top_y, left, right));
         }
     } else if segment.len() >= 2
-        && !first_band_looks_like_header(bands)
         && let Some(above) =
             find_header_band_above_rule(spans, left - 4.0, right + 4.0, top_rule_y, bands)
+        && (!first_band_looks_like_header(bands) || is_date_header_band(&above))
     {
         *header_divider_y = Some(top_rule_y);
         *top_y = above.top_y + 2.0;
         bands.insert(0, above);
         effective_segment.insert(0, synthetic_hrule(*top_y, left, right));
     }
+}
+
+fn is_date_header_band(band: &RowBand) -> bool {
+    band.runs.len() >= 3
+        && band
+            .runs
+            .iter()
+            .filter(|run| {
+                let text = run.text.trim();
+                text.chars().any(|c| c.is_ascii_digit())
+                    && text.chars().any(|c| c.is_ascii_alphabetic())
+                    && text.contains(['-', '/', '.'])
+            })
+            .count()
+            >= 3
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -542,7 +557,14 @@ pub(super) fn is_trailing_prose_or_larger_font(
     above_bands: &[RowBand],
     rule_w: f32,
 ) -> bool {
-    if median_band_font_size(above_bands).is_some_and(|med| first.font_size > med * 1.18) {
+    if median_band_font_size(above_bands).is_some_and(|med| first.font_size > med * 1.18)
+        && first
+            .runs
+            .iter()
+            .filter(|run| looks_numeric_or_quantity_cell(run.text.trim()))
+            .count()
+            < 3
+    {
         return true;
     }
     let text = first.text();

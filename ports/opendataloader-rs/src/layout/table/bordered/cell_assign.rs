@@ -286,6 +286,7 @@ pub(super) fn finalize_single_table(
     } else {
         detect_header_rows(&mut table, double_rule_ys, ctx.rects);
     }
+    super::currency::compact_currency_columns(&mut table);
     table
 }
 
