@@ -2,11 +2,13 @@ mod support;
 
 use opendataloader_rs::{
     layout,
-    model::{BBox, ImageBox, LayoutConfig, LayoutNode, PaintOrder, RawPage, Rgba},
+    model::{
+        BBox, ImageBox, LayoutConfig, LayoutNode, NodeId, PaintOrder, Paragraph, RawPage, Rgba,
+    },
 };
 use support::mock_page::{
-    make_filled_rect, make_horizontal_line, make_raw_document, make_raw_page, make_raw_span,
-    make_vertical_line,
+    make_filled_rect, make_horizontal_line, make_image_node, make_raw_document, make_raw_page,
+    make_raw_span, make_text_line, make_vertical_line,
 };
 
 fn add_image(page: &mut RawPage, bbox: BBox) {
@@ -1070,4 +1072,119 @@ fn repeated_margin_logo_is_pruned_before_reading_order_sort() {
     let rt = text.find("Right top alpha").expect(&text);
     let rb = text.find("Right bottom alpha").expect(&text);
     assert!(lt < lb && lb < rt && rt < rb, "{text}");
+}
+
+#[test]
+fn ordered_toc_list_does_not_absorb_following_unnumbered_toc_entries() {
+    let spans = vec![
+        make_raw_span(
+            "1. Introduction.......................1",
+            72.0,
+            680.0,
+            500.0,
+            692.0,
+            10.0,
+            682.0,
+        ),
+        make_raw_span(
+            "2. Scope..............................4",
+            72.0,
+            662.0,
+            500.0,
+            674.0,
+            10.0,
+            664.0,
+        ),
+        make_raw_span(
+            "3. Profile............................6",
+            72.0,
+            644.0,
+            500.0,
+            656.0,
+            10.0,
+            646.0,
+        ),
+        make_raw_span(
+            "References...........................18",
+            72.0,
+            626.0,
+            500.0,
+            638.0,
+            10.0,
+            628.0,
+        ),
+        make_raw_span(
+            "Appendix A. Glossary.................20",
+            72.0,
+            608.0,
+            500.0,
+            620.0,
+            10.0,
+            610.0,
+        ),
+    ];
+    let page = make_raw_page(0, 612.0, 792.0, spans);
+    let doc = layout::analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md =
+        opendataloader_rs::render_document(&doc, &opendataloader_rs::MarkdownConfig::default())
+            .combined_markdown();
+    let profile_line = md
+        .lines()
+        .find(|l| l.contains("Profile"))
+        .expect("Profile line");
+    assert!(!profile_line.contains("References"), "{md}");
+    assert!(!profile_line.contains("Glossary"), "{md}");
+    assert!(
+        md.lines()
+            .any(|l| l.contains("References") && !l.contains("Glossary")),
+        "{md}"
+    );
+}
+
+#[test]
+fn stacked_images_with_stream_order_separated_captions_bind_one_to_one() {
+    let mut img9 = make_image_node(172.0, 376.0, 439.0, 665.0);
+    let mut img10 = make_image_node(112.0, 166.0, 500.0, 344.0);
+    img9.set_id(NodeId(1));
+    img10.set_id(NodeId(2));
+    let cap9 = LayoutNode::Paragraph(Paragraph::from_line(make_text_line(
+        0,
+        "Fig. 9. Decentralized API gateway pattern",
+        221.0,
+        353.0,
+        391.0,
+        367.0,
+        10.0,
+        356.0,
+    )));
+    let cap10 = LayoutNode::Paragraph(Paragraph::from_line(make_text_line(
+        0,
+        "Fig. 10. Service-to-service traffic flows",
+        150.0,
+        143.0,
+        462.0,
+        157.0,
+        10.0,
+        146.0,
+    )));
+    let mut nodes = vec![img9, img10, cap9, cap10];
+    layout::caption::process_captions(&mut nodes);
+    let linked: Vec<(Option<NodeId>, String)> = nodes
+        .iter()
+        .filter_map(|n| match n {
+            LayoutNode::Caption(c) => Some((c.linked_content_id, c.paragraph.text())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(linked.len(), 2, "{linked:?}");
+    assert!(
+        linked
+            .iter()
+            .any(|(id, t)| *id == Some(NodeId(1)) && t.contains("Fig. 9."))
+    );
+    assert!(
+        linked
+            .iter()
+            .any(|(id, t)| *id == Some(NodeId(2)) && t.contains("Fig. 10."))
+    );
 }

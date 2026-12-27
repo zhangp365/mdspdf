@@ -15,7 +15,10 @@ pub(crate) use rules::{
 use crate::{
     layout::{
         features::PageFeatures,
-        figure::proposers::{CaptionedFigureProposer, RasterSubCropProposer, VectorPlotProposer},
+        figure::proposers::{
+            AnnotatedImageProposer, CaptionedFigureProposer, RasterSubCropProposer,
+            VectorPlotProposer,
+        },
         table::proposers::{
             BorderedGridTableProposer, BorderlessClusterTableProposer, RotatedTableProposer,
             RuledAndShadedTableProposer,
@@ -43,11 +46,12 @@ fn collect_page_proposals(
     features: &PageFeatures<'_>,
     config: &LayoutConfig,
 ) -> Vec<RegionProposal> {
-    let primary_proposers: [&dyn RegionProposer; 6] = [
+    let primary_proposers: [&dyn RegionProposer; 7] = [
         &RotatedTableProposer,
         &BorderedGridTableProposer,
         &RuledAndShadedTableProposer,
         &CaptionedFigureProposer,
+        &AnnotatedImageProposer,
         &VectorPlotProposer,
         &RasterSubCropProposer,
     ];

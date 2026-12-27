@@ -230,9 +230,27 @@ impl ArbitrationRule for DeduplicateAndNestRule {
         }
         figure_indices
             .sort_by(|&a, &b| figure_rank(&proposals[b]).cmp(&figure_rank(&proposals[a])));
+        let superset_boxes: Vec<(usize, BBox)> = figure_indices
+            .iter()
+            .filter_map(|&idx| match &proposals[idx].proposal.kind {
+                ProposalKind::Figure(fig) if fig.caption_anchored => {
+                    Some((idx, proposals[idx].proposal.bbox))
+                }
+                _ => None,
+            })
+            .collect();
         let mut accepted: Vec<BBox> = Vec::with_capacity(figure_indices.len());
         for idx in figure_indices {
             let bbox = proposals[idx].proposal.bbox;
+            let strictly_contained_subpanel = superset_boxes.iter().any(|&(sup_idx, sup_box)| {
+                sup_idx != idx
+                    && bbox.intersection_percent(sup_box) >= 0.85
+                    && sup_box.area() > bbox.area() * 1.25
+            });
+            if strictly_contained_subpanel {
+                proposals[idx].reject(RejectReason::DuplicateOrNestedFigure);
+                continue;
+            }
             let duplicate = accepted.iter().any(|&other| {
                 bbox.intersection_percent(other) >= 0.85
                     || bbox.intersection_percent(other) > 0.50

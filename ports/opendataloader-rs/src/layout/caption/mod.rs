@@ -41,41 +41,152 @@ pub fn process_captions(contents: &mut [LayoutNode]) {
         }
     }
     link_preclassified_captions(contents);
-    let mut target: Option<VisualTarget> = None;
-    let mut last_text_idx: Option<usize> = None;
-    for idx in 0..contents.len() {
-        match classify_caption_step(&contents[idx]) {
-            CaptionStep::Skip => {}
-            CaptionStep::Paragraph => {
-                if let Some(vis) = target
-                    && is_node_not_contained(contents, idx, vis.bbox)
-                {
-                    accept_caption(contents, vis, last_text_idx, Some(idx));
-                    target = None;
-                }
-                last_text_idx = Some(idx);
-            }
-            CaptionStep::NonCaptionText => {
-                if let Some(vis) = target {
-                    accept_caption(contents, vis, last_text_idx, Some(idx));
-                    target = None;
-                }
-                last_text_idx = Some(idx);
-            }
-            CaptionStep::Visual(next_target) => {
-                if let Some(vis) = target
-                    && last_text_idx.is_none_or(|t| is_node_not_contained(contents, t, vis.bbox))
-                {
-                    accept_caption(contents, vis, last_text_idx, None);
-                    last_text_idx = None;
-                }
-                target = Some(next_target);
+    bind_remaining_captions_spatially(contents);
+}
+
+fn bind_remaining_captions_spatially(contents: &mut [LayoutNode]) {
+    let mut linked_visuals: Vec<NodeId> = contents
+        .iter()
+        .filter_map(|node| match node {
+            LayoutNode::Caption(c) => c.linked_content_id,
+            _ => None,
+        })
+        .collect();
+    let visuals: Vec<(usize, VisualTarget)> = contents
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| {
+            visual_target_of(node)
+                .filter(|vis| vis.id.is_none_or(|id| !linked_visuals.contains(&id)))
+                .map(|vis| (idx, vis))
+        })
+        .collect();
+    if visuals.is_empty() {
+        return;
+    }
+    let mut candidates = collect_spatial_caption_candidates(contents, &visuals);
+    candidates.sort_by(|a, b| {
+        b.explicit
+            .cmp(&a.explicit)
+            .then_with(|| b.preferred_side.cmp(&a.preferred_side))
+            .then_with(|| b.prob.total_cmp(&a.prob))
+            .then_with(|| a.gap.total_cmp(&b.gap))
+    });
+    let mut used_visuals = vec![false; visuals.len()];
+    let mut used_paras = vec![false; contents.len()];
+    for cand in candidates {
+        if used_visuals[cand.vis_slot] || used_paras[cand.para_idx] {
+            continue;
+        }
+        let target = visuals[cand.vis_slot].1;
+        if let LayoutNode::Paragraph(para) = &contents[cand.para_idx] {
+            let caption = Caption::from_paragraph(para.clone(), target.id);
+            contents[cand.para_idx] = LayoutNode::Caption(caption);
+            used_visuals[cand.vis_slot] = true;
+            used_paras[cand.para_idx] = true;
+            if let Some(id) = target.id {
+                linked_visuals.push(id);
             }
         }
     }
-    if let Some(vis) = target {
-        accept_caption(contents, vis, last_text_idx, None);
+}
+
+struct SpatialCaptionCandidate {
+    vis_slot: usize,
+    para_idx: usize,
+    explicit: bool,
+    preferred_side: bool,
+    prob: f32,
+    gap: f32,
+}
+
+fn collect_spatial_caption_candidates(
+    contents: &[LayoutNode],
+    visuals: &[(usize, VisualTarget)],
+) -> Vec<SpatialCaptionCandidate> {
+    let mut candidates = Vec::new();
+    for (vis_slot, &(vis_idx, vis)) in visuals.iter().enumerate() {
+        for (para_idx, node) in contents.iter().enumerate() {
+            let LayoutNode::Paragraph(para) = node else {
+                continue;
+            };
+            if para.is_space_only()
+                || para.page != vis.page
+                || vis.bbox.contains_center_of(para.bbox)
+                || para.bbox.intersection_percent(vis.bbox) >= 0.5
+            {
+                continue;
+            }
+            let prob = node_caption_probability(node, vis);
+            if prob < CAPTION_PROBABILITY
+                || has_intervening_block(contents, vis_idx, para_idx, vis.bbox, para.bbox)
+            {
+                continue;
+            }
+            let explicit = caption_content_probability(para, vis.is_table) > EPSILON;
+            let is_below = para.bbox.top.0 <= vis.bbox.bottom.0 + FLOATING_POINT_EPS;
+            let is_above = para.bbox.bottom.0 >= vis.bbox.top.0 - FLOATING_POINT_EPS;
+            let preferred_side = if vis.is_table { is_above } else { is_below };
+            let gap = if is_below {
+                (vis.bbox.bottom.0 - para.bbox.top.0).max(0.0)
+            } else if is_above {
+                (para.bbox.bottom.0 - vis.bbox.top.0).max(0.0)
+            } else {
+                (para.bbox.left.0 - vis.bbox.right.0)
+                    .max(vis.bbox.left.0 - para.bbox.right.0)
+                    .max(0.0)
+            };
+            candidates.push(SpatialCaptionCandidate {
+                vis_slot,
+                para_idx,
+                explicit,
+                preferred_side,
+                prob,
+                gap,
+            });
+        }
     }
+    candidates
+}
+
+fn has_intervening_block(
+    contents: &[LayoutNode],
+    vis_idx: usize,
+    para_idx: usize,
+    vis_box: BBox,
+    para_box: BBox,
+) -> bool {
+    let (band_bottom, band_top) = if para_box.top.0 <= vis_box.bottom.0 + FLOATING_POINT_EPS {
+        (para_box.top.0, vis_box.bottom.0)
+    } else if para_box.bottom.0 >= vis_box.top.0 - FLOATING_POINT_EPS {
+        (vis_box.top.0, para_box.bottom.0)
+    } else {
+        return false;
+    };
+    let left = vis_box.left.0.min(para_box.left.0);
+    let right = vis_box.right.0.max(para_box.right.0);
+    contents.iter().enumerate().any(|(idx, node)| {
+        if idx == vis_idx || idx == para_idx {
+            return false;
+        }
+        let is_blocker = matches!(
+            node,
+            LayoutNode::Image(_)
+                | LayoutNode::Figure(_)
+                | LayoutNode::Table(_)
+                | LayoutNode::Heading(_)
+                | LayoutNode::Paragraph(_)
+                | LayoutNode::Caption(_)
+                | LayoutNode::List(_)
+        );
+        if !is_blocker {
+            return false;
+        }
+        let b = node.bbox();
+        let cy = b.center().1.0;
+        let x_overlap = b.right.0.min(right) - b.left.0.max(left);
+        cy > band_bottom + 1.0 && cy < band_top - 1.0 && x_overlap > 10.0
+    })
 }
 
 fn link_preclassified_captions(contents: &mut [LayoutNode]) {
@@ -107,52 +218,33 @@ fn link_preclassified_captions(contents: &mut [LayoutNode]) {
     }
 }
 
-enum CaptionStep {
-    Skip,
-    Paragraph,
-    NonCaptionText,
-    Visual(VisualTarget),
-}
-
-fn classify_caption_step(node: &LayoutNode) -> CaptionStep {
+fn visual_target_of(node: &LayoutNode) -> Option<VisualTarget> {
     match node {
-        LayoutNode::Paragraph(para) => {
-            if para.is_space_only() {
-                CaptionStep::Skip
-            } else {
-                CaptionStep::Paragraph
-            }
-        }
-        LayoutNode::Heading(_) | LayoutNode::List(_) => CaptionStep::NonCaptionText,
-        LayoutNode::Table(table) if !table.is_text_block() => CaptionStep::Visual(VisualTarget {
+        LayoutNode::Table(table) if !table.is_text_block() => Some(VisualTarget {
             id: table.id,
             page: table.page,
             bbox: table.bbox,
             is_table: true,
         }),
-        LayoutNode::Image(img) if !is_image_subtle(&img.image) => {
-            CaptionStep::Visual(VisualTarget {
-                id: img.id,
-                page: img.page,
-                bbox: img.image.bbox,
-                is_table: false,
-            })
-        }
-        LayoutNode::Figure(fig) => CaptionStep::Visual(VisualTarget {
+        LayoutNode::Image(img) if !is_image_subtle(&img.image) => Some(VisualTarget {
+            id: img.id,
+            page: img.page,
+            bbox: img.image.bbox,
+            is_table: false,
+        }),
+        LayoutNode::Figure(fig) => Some(VisualTarget {
             id: fig.id,
             page: fig.page,
             bbox: fig.bbox,
             is_table: false,
         }),
-        LayoutNode::LineArt(art) if is_captionable_line_art(art.bbox) => {
-            CaptionStep::Visual(VisualTarget {
-                id: art.id,
-                page: art.page,
-                bbox: art.bbox,
-                is_table: false,
-            })
-        }
-        _ => CaptionStep::Skip,
+        LayoutNode::LineArt(art) if is_captionable_line_art(art.bbox) => Some(VisualTarget {
+            id: art.id,
+            page: art.page,
+            bbox: art.bbox,
+            is_table: false,
+        }),
+        _ => None,
     }
 }
 
@@ -164,13 +256,6 @@ fn is_captionable_line_art(bbox: BBox) -> bool {
     }
     let ratio = w.min(h) / w.max(h);
     ratio >= 0.1
-}
-
-fn is_node_not_contained(contents: &[LayoutNode], idx: usize, bbox: BBox) -> bool {
-    match &contents[idx] {
-        LayoutNode::Paragraph(para) => is_text_not_contained_in_target(bbox, para),
-        _ => true,
-    }
 }
 
 pub fn is_image_subtle(image: &ImageBox) -> bool {
@@ -190,28 +275,6 @@ pub fn is_text_not_contained_in_target(target_bbox: BBox, para: &Paragraph) -> b
         size * CAPTION_HORIZONTAL_OFFSET_RATIO,
         size * CAPTION_VERTICAL_OFFSET_RATIO,
     )
-}
-
-fn accept_caption(
-    contents: &mut [LayoutNode],
-    target: VisualTarget,
-    prev_idx: Option<usize>,
-    next_idx: Option<usize>,
-) {
-    let prev_prob = prev_idx.map_or(0.0, |i| node_caption_probability(&contents[i], target));
-    let next_prob = next_idx.map_or(0.0, |i| node_caption_probability(&contents[i], target));
-    let (best_prob, best_idx) = if prev_prob > next_prob {
-        (prev_prob, prev_idx)
-    } else {
-        (next_prob, next_idx)
-    };
-    if best_prob >= CAPTION_PROBABILITY
-        && let Some(idx) = best_idx
-        && let LayoutNode::Paragraph(para) = &contents[idx]
-    {
-        let caption = Caption::from_paragraph(para.clone(), target.id);
-        contents[idx] = LayoutNode::Caption(caption);
-    }
 }
 
 fn node_caption_probability(node: &LayoutNode, target: VisualTarget) -> f32 {

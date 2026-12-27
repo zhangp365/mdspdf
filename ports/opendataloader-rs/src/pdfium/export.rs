@@ -360,6 +360,7 @@ fn export_image_node(
         sink.record_skipped(ctx.page_index, "blank_image");
         return Ok(());
     }
+    let image = flatten_dark_ink_rgba_over_white(image);
     node.asset_file = Some(write_exported_image(sink, ctx.page_index, image, false)?);
     Ok(())
 }
@@ -488,6 +489,7 @@ fn export_figure_node(
                 sink.record_skipped(ctx.page_index, "blank_image");
                 return Ok(());
             }
+            let image = flatten_dark_ink_rgba_over_white(image);
             node.asset_file = Some(write_exported_image(
                 sink,
                 ctx.page_index,
@@ -551,6 +553,39 @@ fn export_cropped_figure(
         node.is_vector_figure(),
     )?);
     Ok(())
+}
+
+fn flatten_dark_ink_rgba_over_white(image: RasterPixels) -> RasterPixels {
+    if image.format != ExportedPixelFormat::Rgba8 {
+        return image;
+    }
+    let mut opaque = 0usize;
+    let mut non_white_ink = 0usize;
+    for px in image.data.chunks_exact(4) {
+        if px[3] >= 128 {
+            opaque += 1;
+            if px[0] < 230 || px[1] < 230 || px[2] < 230 {
+                non_white_ink += 1;
+            }
+        }
+    }
+    if non_white_ink < 16 || non_white_ink * 4 < opaque {
+        return image;
+    }
+    let mut rgb = Vec::with_capacity((image.data.len() / 4) * 3);
+    for px in image.data.chunks_exact(4) {
+        let a = u16::from(px[3]);
+        let inv = 255 - a;
+        rgb.push(((u16::from(px[0]) * a + 255 * inv + 127) / 255) as u8);
+        rgb.push(((u16::from(px[1]) * a + 255 * inv + 127) / 255) as u8);
+        rgb.push(((u16::from(px[2]) * a + 255 * inv + 127) / 255) as u8);
+    }
+    RasterPixels {
+        width: image.width,
+        height: image.height,
+        format: ExportedPixelFormat::Rgb8,
+        data: rgb,
+    }
 }
 
 fn write_exported_image(
@@ -912,5 +947,30 @@ mod tests {
                 "outside text entered crop: {crop:?}, {bbox:?}"
             );
         }
+    }
+
+    #[test]
+    fn dark_ink_transparent_diagram_flattens_over_white_while_white_logo_stays_rgba() {
+        let mut diagram_rgba = [0, 0, 0, 0].repeat(80);
+        diagram_rgba.extend_from_slice(&[20, 20, 20, 255].repeat(20));
+        let flattened = flatten_dark_ink_rgba_over_white(RasterPixels {
+            width: 10,
+            height: 10,
+            format: ExportedPixelFormat::Rgba8,
+            data: diagram_rgba,
+        });
+        assert_eq!(flattened.format, ExportedPixelFormat::Rgb8);
+        assert_eq!(&flattened.data[0..3], &[255, 255, 255]);
+        assert_eq!(&flattened.data[80 * 3..80 * 3 + 3], &[20, 20, 20]);
+
+        let mut white_logo = [255, 255, 255, 0].repeat(80);
+        white_logo.extend_from_slice(&[255, 255, 255, 255].repeat(20));
+        let kept = flatten_dark_ink_rgba_over_white(RasterPixels {
+            width: 10,
+            height: 10,
+            format: ExportedPixelFormat::Rgba8,
+            data: white_logo,
+        });
+        assert_eq!(kept.format, ExportedPixelFormat::Rgba8);
     }
 }

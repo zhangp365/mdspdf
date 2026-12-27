@@ -1025,6 +1025,12 @@ fn is_list_item_line(
     let Some(list_line) = item.last_line() else {
         return false;
     };
+    if paragraph::is_toc_entry_line(list_line)
+        || (paragraph::is_toc_entry_line(current)
+            && !paragraph::looks_like_toc_wrap_prefix(list_line, current))
+    {
+        return false;
+    }
     if merge_leading_probability_lines(list_line, current) < LIST_ITEM_PROBABILITY {
         return false;
     }

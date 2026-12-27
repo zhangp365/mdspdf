@@ -100,11 +100,19 @@ impl Captions {
                     bbox.right.0.min(candidate.right.0) - bbox.left.0.max(candidate.left.0);
                 let gap = (candidate.bottom.0 - bbox.top.0).max(bbox.bottom.0 - candidate.top.0);
                 let height = candidate.height().0;
-                (x_overlap > 0.0 && gap >= -height && gap <= 3.0 * height)
-                    .then_some((gap.abs(), text.as_str()))
+                let preferred_side = if table {
+                    candidate.bottom.0 >= bbox.top.0 - 1.0
+                } else {
+                    candidate.top.0 <= bbox.bottom.0 + 1.0
+                };
+                (x_overlap > 0.0 && gap >= -height && gap <= 3.0 * height).then_some((
+                    !preferred_side,
+                    gap.abs(),
+                    text.as_str(),
+                ))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, text)| text)
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+            .map(|(_, _, text)| text)
     }
 
     #[cfg(feature = "pdfium")]

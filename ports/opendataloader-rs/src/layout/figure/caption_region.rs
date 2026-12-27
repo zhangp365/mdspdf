@@ -143,19 +143,28 @@ pub(super) fn propose_caption_figures(features: &PageFeatures<'_>) -> Vec<BBox> 
 }
 
 fn is_graphic_annotation(line: &BaseLine, caption: &CaptionAnchor, graphics: &[Graphic]) -> bool {
-    line.font_size < caption.font_size * 0.99
-        && graphics.iter().any(|graphic| {
-            matches!(graphic.kind, GraphicKind::Image | GraphicKind::Shape)
-                && graphic.bbox.width().0 >= 10.0
-                && graphic.bbox.height().0 >= 10.0
-                && expand_bbox(
-                    graphic.bbox,
-                    line.font_size,
-                    line.font_size * 3.0,
-                    line.font_size,
-                    line.font_size * 3.0,
-                )
+    if line.font_size >= caption.font_size * 0.99 {
+        return false;
+    }
+    let margin_y = line.font_size.max(6.0) * 3.0;
+    let margin_x = line.font_size.max(6.0) * 2.0;
+    let near_shape = graphics.iter().any(|graphic| {
+        matches!(graphic.kind, GraphicKind::Image | GraphicKind::Shape)
+            && graphic.bbox.width().0 >= 10.0
+            && graphic.bbox.height().0 >= 10.0
+            && expand_bbox(graphic.bbox, margin_x, margin_y, margin_x, margin_y)
                 .contains_center_of(line.bbox)
+    });
+    if near_shape {
+        return true;
+    }
+    let trimmed = line.text.trim();
+    line.font_size <= caption.font_size * 0.78
+        && !trimmed.ends_with(['.', '。', '!', '！', '?', '？'])
+        && graphics.iter().any(|graphic| {
+            expand_bbox(graphic.bbox, margin_x, margin_y, margin_x, margin_y)
+                .overlap_area(line.bbox)
+                > 0.0
         })
 }
 
@@ -212,7 +221,17 @@ fn figure_near_caption(
                 .0
                 .total_cmp(&side.map(b.bbox).bottom.0)
         })?;
-    if side.map(nearest.bbox).bottom.0 - caption_box.top.0 > caption.font_size * 6.0 {
+    let gap_to_graphic = side.map(nearest.bbox).bottom.0 - caption_box.top.0;
+    if gap_to_graphic > caption.font_size * 6.0
+        && !has_bridging_figure_labels(
+            caption,
+            caption_box,
+            side.map(nearest.bbox).bottom.0,
+            search,
+            side,
+            inside,
+        )
+    {
         return None;
     }
     let bbox = grow_graphic_cluster(side.map(nearest.bbox), caption, search, side, inside);
@@ -371,8 +390,7 @@ fn expand_with_figure_labels(
                     || is_graphic_annotation(line, caption, search.graphics))
                 && inside(line_box)
                 && (graphic_box.contains_center_of(line_box)
-                    || (line.font_size <= caption.font_size * 1.2
-                        && !(line.is_bold && line.font_size > caption.font_size * 1.1)))
+                    || is_attachable_figure_label(line, caption))
                 && expand_bbox(bbox, pad, pad, pad, pad).overlap_area(line_box) > 0.0
                 && !search
                     .tables
@@ -387,4 +405,48 @@ fn expand_with_figure_labels(
         }
     }
     bbox
+}
+
+fn has_bridging_figure_labels(
+    caption: &CaptionAnchor,
+    caption_box: BBox,
+    graphic_bottom: f32,
+    search: FigureSearch<'_>,
+    side: FigureSide,
+    inside: impl Fn(BBox) -> bool,
+) -> bool {
+    let gap = graphic_bottom - caption_box.top.0;
+    if gap > caption.font_size * 11.0 {
+        return false;
+    }
+    let bridge_labels = search
+        .lines
+        .iter()
+        .filter(|line| {
+            let line_box = side.map(line.bbox);
+            inside(line_box)
+                && line_box.bottom.0 >= caption_box.top.0 - 2.0
+                && line_box.top.0 <= graphic_bottom + 2.0
+                && !caption::is_figure_caption_text(&line.text)
+                && !caption::is_table_caption_text(&line.text)
+                && !caption::is_source_or_note_line(&line.text)
+                && !is_body_prose(&line.text)
+                && !search
+                    .prose
+                    .iter()
+                    .any(|p| line.bbox.intersection_percent(*p) > 0.25)
+                && is_attachable_figure_label(line, caption)
+        })
+        .count();
+    bridge_labels >= 2
+}
+
+fn is_attachable_figure_label(line: &BaseLine, caption: &CaptionAnchor) -> bool {
+    if line.font_size <= caption.font_size * 1.2
+        && !(line.is_bold && line.font_size > caption.font_size * 1.1)
+    {
+        return true;
+    }
+    let compact_len = line.text.chars().filter(|c| !c.is_whitespace()).count();
+    !line.is_bold && compact_len <= 6 && line.font_size <= caption.font_size * 1.4
 }

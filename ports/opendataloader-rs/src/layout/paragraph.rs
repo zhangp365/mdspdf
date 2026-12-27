@@ -695,7 +695,7 @@ fn first_word_width(line: &TextLine) -> f32 {
     0.0
 }
 
-fn is_toc_entry_line(line: &TextLine) -> bool {
+pub(crate) fn is_toc_entry_line(line: &TextLine) -> bool {
     let raw = line.text();
     let trimmed = raw.trim();
     let Some(before_page) = strip_toc_page_number(trimmed) else {
@@ -747,7 +747,7 @@ fn has_toc_dot_leader(prefix: &str) -> bool {
     false
 }
 
-fn looks_like_toc_wrap_prefix(prev: &TextLine, next: &TextLine) -> bool {
+pub(crate) fn looks_like_toc_wrap_prefix(prev: &TextLine, next: &TextLine) -> bool {
     let next_raw = next.text();
     let Some(prefix) = strip_toc_page_number(next_raw.trim()) else {
         return false;
