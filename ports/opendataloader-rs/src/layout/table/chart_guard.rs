@@ -47,6 +47,9 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return false;
     }
 
+    if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile) {
+        return true;
+    }
     if has_axis_ticks
         && (profile.occupied_ratio < 0.6
             || profile.empty_cols >= 1
@@ -65,6 +68,44 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return true;
     }
     has_bars_or_area && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+fn looks_like_framed_plot_panel_grid(
+    table: &Table,
+    spans: &[StyledSpan],
+    line_arts: &[BBox],
+    profile: &GridContentProfile,
+) -> bool {
+    if table.row_count() > 2 || table.col_count() > 4 {
+        return false;
+    }
+    let mut vertical_axis_labels = 0usize;
+    let mut internal_fig_captions = 0usize;
+    let mut internal_ticks = 0usize;
+    for span in spans {
+        let trimmed = span.text.trim();
+        if trimmed.is_empty() || span.bbox.intersection_percent(table.bbox) <= 0.5 {
+            continue;
+        }
+        let rot = span.rotation.0.rem_euclid(180.0);
+        if (rot - 90.0).abs() <= 10.0 && trimmed.chars().filter(|c| c.is_alphabetic()).count() >= 3
+        {
+            vertical_axis_labels += 1;
+        }
+        if caption::is_figure_caption_text(trimmed) {
+            internal_fig_captions += 1;
+        }
+        if looks_like_tick_token(trimmed) {
+            internal_ticks += 1;
+        }
+    }
+    let has_plot_art = profile.inside_line_arts >= 1
+        || line_arts
+            .iter()
+            .any(|&b| !b.is_close_to(table.bbox, 2.0) && b.intersection_percent(table.bbox) > 0.4);
+    (vertical_axis_labels >= 1
+        && (internal_fig_captions >= 1 || internal_ticks >= 4 || has_plot_art))
+        || (internal_fig_captions >= 1 && internal_ticks >= 4)
 }
 
 fn is_checkmark_matrix(table: &Table, spans: &[StyledSpan]) -> bool {

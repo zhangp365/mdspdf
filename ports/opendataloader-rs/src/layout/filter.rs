@@ -101,8 +101,9 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         &mut hidden_text,
     );
     if config.filter_watermarks {
-        filter_watermark_spans(&mut spans);
+        filter_watermark_spans(page_box, &mut spans);
     }
+    filter_margin_line_numbers(page_box, &mut spans);
     let has_dense_math = detect_dense_math_spans(&spans);
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
@@ -1239,7 +1240,7 @@ fn has_visible_contrast(span: &StyledSpan, bg: Rgba) -> bool {
     }
 }
 
-fn filter_watermark_spans(spans: &mut Vec<StyledSpan>) {
+fn filter_watermark_spans(page_box: BBox, spans: &mut Vec<StyledSpan>) {
     if spans.is_empty() {
         return;
     }
@@ -1253,15 +1254,19 @@ fn filter_watermark_spans(spans: &mut Vec<StyledSpan>) {
         })
         .map(|span| span.bbox)
         .collect();
-    spans.retain(|span| !is_watermark_span(span, &horizontal_boxes));
+    spans.retain(|span| !is_watermark_span(page_box, span, &horizontal_boxes));
 }
 
-fn is_watermark_span(span: &StyledSpan, horizontal_boxes: &[BBox]) -> bool {
-    if span.text.trim().is_empty() {
+fn is_watermark_span(page_box: BBox, span: &StyledSpan, horizontal_boxes: &[BBox]) -> bool {
+    let trimmed = span.text.trim();
+    if trimmed.is_empty() {
         return false;
     }
     let color = effective_span_color(span);
     let contrast = contrast_ratio_over(color, Rgba::WHITE);
+    if is_vertical_margin_stamp(page_box, span, trimmed, color, contrast) {
+        return true;
+    }
     let diagonal = angle_from_axis(span.rotation.0) >= 10.0;
     if diagonal {
         if color.a <= 100 {
@@ -1282,6 +1287,251 @@ fn is_watermark_span(span: &StyledSpan, horizontal_boxes: &[BBox]) -> bool {
         && horizontal_boxes
             .iter()
             .any(|other| span.bbox.overlaps(*other))
+}
+
+fn is_vertical_margin_stamp(
+    page_box: BBox,
+    span: &StyledSpan,
+    trimmed: &str,
+    color: Rgba,
+    contrast: f32,
+) -> bool {
+    let page_w = page_box.width().0;
+    if page_w <= 1.0 {
+        return false;
+    }
+    let rot_mod = span.rotation.0.rem_euclid(180.0);
+    if (rot_mod - 90.0).abs() > 8.0 {
+        return false;
+    }
+    let in_left_margin = span.bbox.right.0 <= page_box.left.0 + page_w * 0.11;
+    let in_right_margin = span.bbox.left.0 >= page_box.right.0 - page_w * 0.11;
+    if !in_left_margin && !in_right_margin {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let keyword_stamp = lower.starts_with("arxiv:")
+        || lower.contains("arxiv:")
+        || lower.starts_with("preprint")
+        || lower.starts_with("confidential")
+        || lower.starts_with("draft")
+        || lower.contains("initial public draft");
+    if keyword_stamp {
+        return true;
+    }
+    span.font_size.0 >= 14.0 && (color.a <= 180 || contrast < 4.5) && span.bbox.height().0 >= 80.0
+}
+
+struct MarginLineNumCandidate {
+    span_indices: Vec<usize>,
+    value: i32,
+    left: f32,
+    right: f32,
+    center_x: f32,
+    center_y: f32,
+    top: f32,
+    bottom: f32,
+}
+
+fn filter_margin_line_numbers(page_box: BBox, spans: &mut Vec<StyledSpan>) {
+    let page_w = page_box.width().0;
+    if page_w <= 1.0 || spans.len() < 8 {
+        return;
+    }
+    let left_limit = page_box.left.0 + page_w * 0.115;
+    let right_limit = page_box.right.0 - page_w * 0.115;
+    let mut left_cands = collect_margin_number_candidates(spans, page_box.left.0, left_limit);
+    let mut right_cands = collect_margin_number_candidates(spans, right_limit, page_box.right.0);
+    let mut drop_flags = vec![false; spans.len()];
+    mark_margin_line_number_column(&mut left_cands, spans, true, &mut drop_flags);
+    mark_margin_line_number_column(&mut right_cands, spans, false, &mut drop_flags);
+    if drop_flags.iter().any(|&d| d) {
+        let mut idx = 0;
+        spans.retain(|_| {
+            let keep = !drop_flags[idx];
+            idx += 1;
+            keep
+        });
+    }
+}
+
+fn collect_margin_number_candidates(
+    spans: &[StyledSpan],
+    band_left: f32,
+    band_right: f32,
+) -> Vec<MarginLineNumCandidate> {
+    let mut raw: Vec<(usize, &StyledSpan)> = spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| is_margin_digit_span(span, band_left, band_right))
+        .collect();
+    raw.sort_by(|a, b| {
+        b.1.bbox
+            .center()
+            .1
+            .0
+            .total_cmp(&a.1.bbox.center().1.0)
+            .then_with(|| a.1.bbox.left.0.total_cmp(&b.1.bbox.left.0))
+    });
+    merge_adjacent_margin_digit_spans(&raw)
+}
+
+fn is_margin_digit_span(span: &StyledSpan, band_left: f32, band_right: f32) -> bool {
+    if span.is_hidden || span.is_bold || angle_from_axis(span.rotation.0) >= 10.0 {
+        return false;
+    }
+    let trimmed = span.text.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 4
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && span.bbox.width().0 <= 36.0
+        && span.bbox.left.0 >= band_left - 2.0
+        && span.bbox.right.0 <= band_right + 2.0
+}
+
+fn merge_adjacent_margin_digit_spans(raw: &[(usize, &StyledSpan)]) -> Vec<MarginLineNumCandidate> {
+    let mut merged = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let (idx0, s0) = raw[i];
+        let mut text = s0.text.trim().to_string();
+        let mut bbox = s0.bbox;
+        let mut indices = vec![idx0];
+        let mut j = i + 1;
+        while j < raw.len() {
+            let (idx_next, sn) = raw[j];
+            let same_row = (sn.bbox.center().1.0 - bbox.center().1.0).abs() <= 3.0;
+            let gap_x = sn.bbox.left.0 - bbox.right.0;
+            if same_row && (-1.0..=3.5).contains(&gap_x) && text.len() + sn.text.trim().len() <= 4 {
+                text.push_str(sn.text.trim());
+                bbox = bbox.union(sn.bbox);
+                indices.push(idx_next);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if let Ok(value) = text.parse::<i32>()
+            && bbox.width().0 <= 38.0
+        {
+            merged.push(MarginLineNumCandidate {
+                span_indices: indices,
+                value,
+                left: bbox.left.0,
+                right: bbox.right.0,
+                center_x: bbox.center().0.0,
+                center_y: bbox.center().1.0,
+                top: bbox.top.0,
+                bottom: bbox.bottom.0,
+            });
+        }
+        i = j;
+    }
+    merged
+}
+
+fn mark_margin_line_number_column(
+    cands: &mut [MarginLineNumCandidate],
+    spans: &[StyledSpan],
+    is_left: bool,
+    drop_flags: &mut [bool],
+) {
+    if cands.len() < 5 {
+        return;
+    }
+    cands.sort_by(|a, b| b.center_y.total_cmp(&a.center_y));
+    let best_group = largest_aligned_margin_column(cands);
+    let min_count = if best_group.first().is_some_and(|&idx| cands[idx].value == 1) {
+        12
+    } else {
+        5
+    };
+    if best_group.len() < min_count || !has_sequential_line_number_steps(cands, &best_group) {
+        return;
+    }
+    if !margin_column_aligns_with_body(cands, &best_group, spans, is_left) {
+        return;
+    }
+    for idx in best_group {
+        for &span_idx in &cands[idx].span_indices {
+            drop_flags[span_idx] = true;
+        }
+    }
+}
+
+fn largest_aligned_margin_column(cands: &[MarginLineNumCandidate]) -> Vec<usize> {
+    let mut best_group: Vec<usize> = Vec::new();
+    for cand in cands {
+        let group: Vec<usize> = cands
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| {
+                (other.center_x - cand.center_x).abs() <= 12.0
+                    || (other.right - cand.right).abs() <= 6.0
+                    || (other.left - cand.left).abs() <= 6.0
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if group.len() > best_group.len() {
+            best_group = group;
+        }
+    }
+    best_group
+}
+
+fn has_sequential_line_number_steps(cands: &[MarginLineNumCandidate], group: &[usize]) -> bool {
+    let mut step_one_pairs = 0usize;
+    let mut total_pairs = 0usize;
+    for win in group.windows(2) {
+        let a = &cands[win[0]];
+        let b = &cands[win[1]];
+        let dy = a.center_y - b.center_y;
+        if dy <= 1.0 {
+            continue;
+        }
+        total_pairs += 1;
+        let dv = b.value - a.value;
+        if dv == 1 || (dv == 2 && dy <= 48.0) {
+            step_one_pairs += 1;
+        }
+    }
+    total_pairs >= 4 && step_one_pairs * 10 >= total_pairs * 8
+}
+
+fn margin_column_aligns_with_body(
+    cands: &[MarginLineNumCandidate],
+    group: &[usize],
+    spans: &[StyledSpan],
+    is_left: bool,
+) -> bool {
+    let group_edge = if is_left {
+        group
+            .iter()
+            .map(|&i| cands[i].right)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + 6.0
+    } else {
+        group
+            .iter()
+            .map(|&i| cands[i].left)
+            .fold(f32::INFINITY, f32::min)
+            - 6.0
+    };
+    let body_aligned = group
+        .iter()
+        .filter(|&&i| {
+            let cand = &cands[i];
+            spans.iter().any(|s| {
+                !s.is_hidden
+                    && !s.text.trim().is_empty()
+                    && ((is_left && s.bbox.left.0 > group_edge)
+                        || (!is_left && s.bbox.right.0 < group_edge))
+                    && s.bbox.top.0 >= cand.bottom - 2.0
+                    && s.bbox.bottom.0 <= cand.top + 2.0
+            })
+        })
+        .count();
+    body_aligned * 2 >= group.len()
 }
 
 fn effective_span_color(span: &StyledSpan) -> Rgba {

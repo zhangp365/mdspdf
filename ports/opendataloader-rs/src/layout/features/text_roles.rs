@@ -175,8 +175,16 @@ pub(crate) fn classify_page_text_roles(
     lines: &[BaseLine],
     body_font: f32,
 ) -> (Vec<ProvisionalTextRole>, ProtectedTextSummary) {
+    classify_page_text_roles_with_images(lines, body_font, &[])
+}
+
+pub(crate) fn classify_page_text_roles_with_images(
+    lines: &[BaseLine],
+    body_font: f32,
+    figure_image_boxes: &[BBox],
+) -> (Vec<ProvisionalTextRole>, ProtectedTextSummary) {
     let mut roles = vec![ProvisionalTextRole::ShortLabel; lines.len()];
-    let prose_runs = collect_confirmed_prose_runs(lines);
+    let prose_runs = collect_confirmed_prose_runs(lines, body_font, figure_image_boxes);
     let mut multi_line_prose = Vec::with_capacity(prose_runs.len());
     for (block_idx, run) in prose_runs.into_iter().enumerate() {
         let count = run.line_indices.len().min(u16::MAX as usize) as u16;
@@ -193,6 +201,10 @@ pub(crate) fn classify_page_text_roles(
     let mut note_baseline: Option<f32> = None;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.text.trim();
+        if is_small_image_overlay_line(line, body_font, figure_image_boxes) {
+            note_baseline = None;
+            continue;
+        }
         if let Some(matched) = caption::parse_caption_label(trimmed)
             && caption::is_numbered_caption(trimmed)
         {
@@ -233,11 +245,32 @@ pub(crate) fn classify_page_text_roles(
     )
 }
 
-fn collect_confirmed_prose_runs(lines: &[BaseLine]) -> Vec<ProseRun> {
+fn is_small_image_overlay_line(
+    line: &BaseLine,
+    body_font: f32,
+    figure_image_boxes: &[BBox],
+) -> bool {
+    if figure_image_boxes.is_empty() || line.font_size >= body_font * 0.80 {
+        return false;
+    }
+    figure_image_boxes
+        .iter()
+        .any(|img| img.contains_center_of(line.bbox) && line.bbox.intersection_percent(*img) > 0.7)
+}
+
+fn collect_confirmed_prose_runs(
+    lines: &[BaseLine],
+    body_font: f32,
+    figure_image_boxes: &[BBox],
+) -> Vec<ProseRun> {
     let mut runs: Vec<ProseRun> = Vec::new();
     let mut note_baseline: Option<f32> = None;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.text.trim();
+        if is_small_image_overlay_line(line, body_font, figure_image_boxes) {
+            note_baseline = None;
+            continue;
+        }
         if caption::is_source_or_note_line(trimmed)
             || note_baseline.is_some_and(|y| (y - line.baseline).abs() <= 16.0)
         {

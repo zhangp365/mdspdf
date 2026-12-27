@@ -3,6 +3,14 @@ use crate::model::Paragraph;
 const CAPTION_CONTENT_STEP: f32 = 0.1;
 
 const CN_FIGURE_PREFIXES: &[&str] = &["附图", "插图", "图"];
+const CN_STANDALONE_FIGURE_SUFFIXES: &[&str] = &[
+    "功能框图",
+    "系统框图",
+    "架构框图",
+    "原理框图",
+    "硬件框图",
+    "结构框图",
+];
 const CN_TABLE_PREFIXES: &[&str] = &["续表", "附表", "表格", "图表", "表"];
 const CN_NOTE_PREFIXES: &[&str] = &[
     "资料来源",
@@ -49,7 +57,27 @@ pub(crate) fn parse_caption_label(text: &str) -> Option<CaptionMatch<'_>> {
     if let Some(matched) = parse_chinese_caption(trimmed) {
         return Some(matched);
     }
+    if is_standalone_cn_diagram_caption(trimmed) {
+        return Some(CaptionMatch {
+            kind: CaptionKind::Figure,
+            number: "",
+            has_delimiter: true,
+            is_cjk: true,
+        });
+    }
     parse_english_caption(trimmed)
+}
+
+fn is_standalone_cn_diagram_caption(trimmed: &str) -> bool {
+    let char_len = trimmed.chars().count();
+    if !(4..=24).contains(&char_len)
+        || trimmed.ends_with(['。', '，', '；', '！', '？', '.', ',', ';'])
+    {
+        return false;
+    }
+    CN_STANDALONE_FIGURE_SUFFIXES
+        .iter()
+        .any(|suffix| trimmed.ends_with(suffix))
 }
 
 fn parse_chinese_caption(trimmed: &str) -> Option<CaptionMatch<'_>> {
@@ -209,6 +237,9 @@ pub(crate) fn is_figure_caption_text(trimmed: &str) -> bool {
     let trimmed = trimmed.trim_start();
     if trimmed.is_empty() {
         return false;
+    }
+    if is_standalone_cn_diagram_caption(trimmed.trim_end()) {
+        return true;
     }
     if !trimmed.starts_with("图表")
         && let Some(rest) = CN_FIGURE_PREFIXES

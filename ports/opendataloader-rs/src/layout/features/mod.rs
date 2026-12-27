@@ -8,7 +8,8 @@ pub(crate) use geometry::{
 };
 pub(crate) use text_roles::{
     CaptionAnchor, ProtectedTextSummary, ProvisionalTextRole, classify_page_text_roles,
-    collect_caption_anchors, estimate_page_body_font_size, is_body_prose, is_prose_sentence,
+    classify_page_text_roles_with_images, collect_caption_anchors, estimate_page_body_font_size,
+    is_body_prose, is_prose_sentence,
 };
 
 use crate::{
@@ -212,7 +213,22 @@ impl<'a> PageFeatures<'a> {
     pub(crate) fn from_prepared(filtered: &'a FilteredPage, prepared: PreparedPageGrid) -> Self {
         let base_lines = group_spans_into_column_lines(filtered.page_box, &filtered.spans);
         let median_body_font = estimate_page_body_font_size(&base_lines);
-        let (text_roles, protected_text) = classify_page_text_roles(&base_lines, median_body_font);
+        let page_area = filtered.page_box.area().max(1.0);
+        let figure_image_boxes: Vec<BBox> = filtered
+            .images
+            .iter()
+            .filter(|img| {
+                img.bbox.area() < page_area * 0.70
+                    && img.bbox.width().0 >= 40.0
+                    && img.bbox.height().0 >= 30.0
+            })
+            .map(|img| img.bbox)
+            .collect();
+        let (text_roles, protected_text) = classify_page_text_roles_with_images(
+            &base_lines,
+            median_body_font,
+            &figure_image_boxes,
+        );
         let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
         Self {
             filtered,

@@ -209,6 +209,17 @@ pub(super) fn extract_text_page(
         // SAFETY: handle 在会话锁内有效，index 处于 0..count。
         let is_generated = unsafe { ffi::FPDFText_IsGenerated(handle, index) } == 1;
         if is_generated && matches!(raw_code, 0x000A | 0x000D | 0x0009 | 0x0020 | 0x00A0) {
+            if matches!(raw_code, 0x0020 | 0x00A0)
+                && let Some(open) = collector.current.as_mut()
+                && open
+                    .span
+                    .text
+                    .chars()
+                    .last()
+                    .is_some_and(|ch| !is_cjk_script_char(ch))
+            {
+                open.pending_spaces += 1;
+            }
             collector.flush();
             index += 1;
             continue;
@@ -1643,8 +1654,9 @@ fn query_char_style(
         TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip
     ) && !fill_color.is_transparent()
         && stroke_color.is_some_and(|sc| !sc.is_transparent() && fill_color.is_near(sc, 32));
-    let is_bold = font_weight.is_some_and(|w| w >= 600)
-        || font_flags.is_force_bold()
+    let is_cjk_regular_subset = is_latex_cjk_regular_plane_font(&font_name);
+    let is_bold = (!is_cjk_regular_subset
+        && (font_weight.is_some_and(|w| w >= 600) || font_flags.is_force_bold()))
         || name_indicates_bold(&font_name)
         || is_faux_stroke_bold;
     let is_italic =
@@ -2014,6 +2026,25 @@ fn angle_diff(a: f32, b: f32) -> f32 {
 fn normalized_font_tail(name: &str) -> String {
     let tail = name.split_once('+').map_or(name, |(_, rhs)| rhs);
     tail.to_ascii_lowercase()
+}
+
+fn is_latex_cjk_regular_plane_font(name: &str) -> bool {
+    if name_indicates_bold(name) {
+        return false;
+    }
+    let tail = name
+        .rsplit_once('+')
+        .map_or(name, |(_, right)| right)
+        .to_ascii_lowercase();
+    for prefix in ["gbsnu", "gkaiu", "bsmiu", "bkaiu", "gbsn", "gkai", "cyberb"] {
+        if let Some(rest) = tail.strip_prefix(prefix)
+            && (rest.len() == 2 || rest.len() == 3)
+            && rest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn name_indicates_bold(name: &str) -> bool {

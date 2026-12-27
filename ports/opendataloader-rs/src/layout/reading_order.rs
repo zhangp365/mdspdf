@@ -40,6 +40,7 @@ impl CutInfo {
 #[derive(Clone, Copy)]
 struct SortItem {
     bbox: BBox,
+    top_baseline: Option<f32>,
     font_size: Option<f32>,
     is_heading: bool,
     is_line_art: bool,
@@ -49,8 +50,10 @@ struct SortItem {
 
 impl SortItem {
     fn from_node(node: &LayoutNode, origin: usize) -> Self {
+        let top_baseline = node_top_baseline(node);
         Self {
             bbox: node.bbox(),
+            top_baseline,
             font_size: node.font_size().map(|f| f.0),
             is_heading: matches!(node, LayoutNode::Heading(_)),
             is_line_art: matches!(node, LayoutNode::LineArt(_)),
@@ -62,6 +65,7 @@ impl SortItem {
     fn rule_proxy(bbox: BBox, origin: usize) -> Self {
         Self {
             bbox,
+            top_baseline: None,
             font_size: None,
             is_heading: false,
             is_line_art: true,
@@ -139,7 +143,93 @@ fn sort_body(nodes: Vec<LayoutNode>, beta: f32, density_threshold: f32) -> Vec<L
     } else {
         sort_with_cross_layout_bands(remaining_indices, cross_indices, &items, density_threshold)
     };
-    reconstruct_nodes(nodes, &items, &ordered_item_indices)
+    let ordered = reconstruct_nodes(nodes, &items, &ordered_item_indices);
+    stabilize_floating_order(ordered)
+}
+
+fn stabilize_floating_order(mut nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
+    reattach_separated_table_captions(&mut nodes);
+    defer_mid_sentence_floating_figures(&mut nodes);
+    nodes
+}
+
+fn reattach_separated_table_captions(nodes: &mut Vec<LayoutNode>) {
+    let mut moved = true;
+    let mut guard = 0;
+    while moved && guard < nodes.len() {
+        moved = false;
+        guard += 1;
+        for cap_idx in 0..nodes.len() {
+            let LayoutNode::Caption(cap) = &nodes[cap_idx] else {
+                continue;
+            };
+            let Some(linked_id) = cap.linked_content_id else {
+                continue;
+            };
+            let Some(tbl_idx) = nodes.iter().position(|n| match n {
+                LayoutNode::Table(t) => t.id == Some(linked_id),
+                _ => false,
+            }) else {
+                continue;
+            };
+            if cap_idx.abs_diff(tbl_idx) <= 1 {
+                continue;
+            }
+            let cap_below = cap.bbox().center().1.0 < nodes[tbl_idx].bbox().center().1.0;
+            let cap_node = nodes.remove(cap_idx);
+            let new_tbl_idx = if cap_idx < tbl_idx {
+                tbl_idx - 1
+            } else {
+                tbl_idx
+            };
+            let insert_at = if cap_below {
+                (new_tbl_idx + 1).min(nodes.len())
+            } else {
+                new_tbl_idx
+            };
+            nodes.insert(insert_at, cap_node);
+            moved = true;
+            break;
+        }
+    }
+}
+
+fn defer_mid_sentence_floating_figures(nodes: &mut [LayoutNode]) {
+    let mut idx = 1usize;
+    while idx + 1 < nodes.len() {
+        let is_floating_img = matches!(nodes[idx], LayoutNode::Image(_) | LayoutNode::Figure(_));
+        if !is_floating_img {
+            idx += 1;
+            continue;
+        }
+        let (LayoutNode::Paragraph(prev), LayoutNode::Paragraph(next)) =
+            (&nodes[idx - 1], &nodes[idx + 1])
+        else {
+            idx += 1;
+            continue;
+        };
+        let same_col = (prev.bbox.left.0 - next.bbox.left.0).abs() <= 24.0
+            && prev.bbox.bottom.0 >= next.bbox.top.0 - 4.0
+            && prev.bbox.bottom.0 - next.bbox.top.0 <= prev.font_size().0.max(10.0) * 3.0;
+        let prev_text = prev.text();
+        let next_text = next.text();
+        let prev_open = prev_text
+            .trim_end()
+            .chars()
+            .last()
+            .is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | '。' | '！' | '？' | '：'));
+        let next_cont = next_text
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(char::is_lowercase);
+        if same_col && prev_open && next_cont {
+            nodes.swap(idx, idx + 1);
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
 }
 
 struct CrossBand {
@@ -1553,19 +1643,48 @@ fn merge_cross_layout_indices(
 }
 
 fn sort_indices_by_y_then_x(mut indices: Vec<usize>, items: &[SortItem]) -> Vec<usize> {
-    indices.sort_by(|&a, &b| {
-        items[b]
-            .bbox
-            .top
-            .0
-            .total_cmp(&items[a].bbox.top.0)
-            .then_with(|| items[a].bbox.left.0.total_cmp(&items[b].bbox.left.0))
-    });
+    indices.sort_by(|&a, &b| compare_sort_items_y_then_x(items[a], items[b]));
     indices
+}
+
+fn compare_sort_items_y_then_x(a: SortItem, b: SortItem) -> std::cmp::Ordering {
+    if let (Some(base_a), Some(base_b)) = (a.top_baseline, b.top_baseline)
+        && a.bbox.horizontal_overlap(b.bbox) > 0.0
+        && (a.bbox.top.0 - b.bbox.top.0).abs() <= 14.0
+        && (base_a - base_b).abs() > 1.5
+    {
+        return base_b
+            .total_cmp(&base_a)
+            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    }
+    b.bbox
+        .top
+        .0
+        .total_cmp(&a.bbox.top.0)
+        .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
+}
+
+fn node_top_baseline(node: &LayoutNode) -> Option<f32> {
+    match node {
+        LayoutNode::TextLine(line) => Some(line.baseline.0),
+        LayoutNode::Paragraph(para) => para.first_line().map(|line| line.baseline.0),
+        LayoutNode::Heading(heading) => heading.paragraph.first_line().map(|line| line.baseline.0),
+        LayoutNode::Caption(caption) => caption.paragraph.first_line().map(|line| line.baseline.0),
+        _ => None,
+    }
 }
 
 fn sort_nodes_by_y_then_x(mut nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
     nodes.sort_by(|a, b| {
+        if let (Some(base_a), Some(base_b)) = (node_top_baseline(a), node_top_baseline(b))
+            && a.bbox().horizontal_overlap(b.bbox()) > 0.0
+            && (a.bbox().top.0 - b.bbox().top.0).abs() <= 14.0
+            && (base_a - base_b).abs() > 1.5
+        {
+            return base_b
+                .total_cmp(&base_a)
+                .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0));
+        }
         b.bbox()
             .top
             .0

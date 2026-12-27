@@ -42,6 +42,61 @@ const BOUND_WORD_SUFFIXES: &[&str] = &[
     "izing", "ising",
 ];
 
+const COMPOUND_HYPHEN_RIGHT_WORDS: &[&str] = &[
+    "based",
+    "developed",
+    "driven",
+    "end",
+    "free",
+    "level",
+    "like",
+    "model",
+    "models",
+    "order",
+    "oriented",
+    "related",
+    "right",
+    "scale",
+    "side",
+    "specific",
+    "term",
+    "time",
+    "tuned",
+    "tuning",
+    "wide",
+    "wise",
+];
+
+const COMPOUND_HYPHEN_LEFT_WORDS: &[&str] = &[
+    "cross",
+    "double",
+    "fine",
+    "full",
+    "half",
+    "high",
+    "large",
+    "left",
+    "long",
+    "low",
+    "multi",
+    "non",
+    "open",
+    "organization",
+    "post",
+    "real",
+    "right",
+    "self",
+    "short",
+    "single",
+    "small",
+    "state",
+    "task",
+    "two",
+    "user",
+    "well",
+    "zero",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HyphenAction {
     RemoveHyphen,
@@ -103,13 +158,11 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
         first_char: char,
         has_explicit_soft_hyphen: bool,
     ) -> HyphenAction {
-        if has_explicit_soft_hyphen {
-            return HyphenAction::RemoveHyphen;
-        }
         if !first_char.is_alphanumeric() || left_stem.is_empty() {
             return HyphenAction::SpaceAfter;
         }
         let lower_left = left_stem.to_ascii_lowercase();
+        let lower_right = right_word.to_ascii_lowercase();
         let is_url = lower_left.starts_with("http://")
             || lower_left.starts_with("https://")
             || lower_left.starts_with("www.");
@@ -121,19 +174,37 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
         {
             return HyphenAction::KeepHyphen;
         }
+        if is_likely_compound_pair(&lower_left, &lower_right) {
+            return HyphenAction::KeepHyphen;
+        }
+        if has_explicit_soft_hyphen {
+            return HyphenAction::RemoveHyphen;
+        }
         if !first_char.is_ascii_lowercase() || !left_stem.chars().all(|c| c.is_ascii_alphabetic()) {
             return HyphenAction::SpaceAfter;
         }
         if left_stem.len() == 1 {
             return HyphenAction::KeepHyphen;
         }
-        let lower_right = right_word.to_ascii_lowercase();
         if is_strong_line_break_fragment(&lower_left, &lower_right) {
             HyphenAction::RemoveHyphen
         } else {
             HyphenAction::KeepHyphen
         }
     }
+}
+
+fn is_likely_compound_pair(left: &str, right: &str) -> bool {
+    if left.len() < 3 || right.len() < 3 {
+        return false;
+    }
+    if COMPOUND_HYPHEN_RIGHT_WORDS.contains(&right) && !BOUND_LATIN_PREFIXES.contains(&left) {
+        return true;
+    }
+    COMPOUND_HYPHEN_LEFT_WORDS.contains(&left)
+        && !BOUND_WORD_SUFFIXES.contains(&right)
+        && right.len() >= 4
+        && !lacks_ascii_vowel(right)
 }
 
 fn is_strong_line_break_fragment(left: &str, right: &str) -> bool {

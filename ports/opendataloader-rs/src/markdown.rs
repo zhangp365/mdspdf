@@ -3,8 +3,9 @@ use crate::{
     layout::{
         table::bordered::repeated_margin_header_rows,
         text_utils::{
-            HyphenAction, HyphenationPolicy, is_cjk_punctuation, is_monospace_code_lines,
-            last_word_token, leading_word_token, should_join_without_space,
+            HyphenAction, HyphenationPolicy, is_cjk_ideograph, is_cjk_punctuation,
+            is_monospace_code_lines, last_word_token, leading_word_token,
+            should_join_without_space,
         },
     },
     model::{
@@ -1573,7 +1574,77 @@ fn coalesce_pieces(pieces: Vec<InlinePiece>) -> Vec<InlinePiece> {
             merged.push(piece);
         }
     }
+    suppress_cjk_bold_flicker(&mut merged);
     merged
+}
+
+fn suppress_cjk_bold_flicker(pieces: &mut Vec<InlinePiece>) {
+    let mut total_cjk = 0usize;
+    let mut bold_cjk = 0usize;
+    let mut total_non_ws = 0usize;
+    let mut transitions = 0usize;
+    let mut bold_runs = 0usize;
+    let mut short_bold_runs = 0usize;
+    let mut prev_bold: Option<bool> = None;
+
+    for piece in pieces.iter() {
+        let mut piece_cjk = 0usize;
+        let mut piece_non_ws = 0usize;
+        for ch in piece.text.chars() {
+            if is_pdf_whitespace(ch) {
+                continue;
+            }
+            piece_non_ws += 1;
+            if is_cjk_ideograph(ch) {
+                piece_cjk += 1;
+            }
+        }
+        if piece_non_ws == 0 {
+            continue;
+        }
+        total_non_ws += piece_non_ws;
+        total_cjk += piece_cjk;
+        if piece.bold {
+            bold_cjk += piece_cjk;
+            if prev_bold != Some(true) {
+                bold_runs += 1;
+                if piece_non_ws <= 6 {
+                    short_bold_runs += 1;
+                }
+            }
+        }
+        if let Some(prev) = prev_bold
+            && prev != piece.bold
+        {
+            transitions += 1;
+        }
+        prev_bold = Some(piece.bold);
+    }
+
+    let is_flicker = total_cjk >= 12
+        && total_cjk * 10 >= total_non_ws * 4
+        && transitions >= 6
+        && bold_runs >= 3
+        && short_bold_runs * 10 >= bold_runs * 6
+        && bold_cjk * 10 >= total_cjk
+        && bold_cjk * 10 <= total_cjk * 9;
+    if !is_flicker {
+        return;
+    }
+    for piece in pieces.iter_mut() {
+        piece.bold = false;
+    }
+    let mut coalesced: Vec<InlinePiece> = Vec::with_capacity(pieces.len());
+    for piece in pieces.drain(..) {
+        if let Some(prev) = coalesced.last_mut()
+            && prev.same_format(&piece)
+        {
+            prev.text.push_str(&piece.text);
+        } else {
+            coalesced.push(piece);
+        }
+    }
+    *pieces = coalesced;
 }
 
 fn emit_inline_pieces(pieces: &[InlinePiece], in_gfm_table: bool) -> String {

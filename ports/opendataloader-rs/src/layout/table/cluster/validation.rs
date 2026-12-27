@@ -45,6 +45,9 @@ pub(super) fn passes_table_guardrails(
     if looks_like_multi_col_prose(bands, cols, page_width, has_horizontal_rules) {
         return false;
     }
+    if looks_like_toc_leader_block(bands) {
+        return false;
+    }
     if all_bands_numeric(bands) && (bands.len() <= 2 || !has_column_alignment(bands, cols)) {
         return false;
     }
@@ -68,6 +71,34 @@ pub(super) fn passes_table_guardrails(
         return false;
     }
     true
+}
+
+pub(super) fn looks_like_toc_leader_block(bands: &[RowBand]) -> bool {
+    if bands.len() < 3 {
+        return false;
+    }
+    let leader_rows = bands
+        .iter()
+        .filter(|band| band_has_dot_leader(band))
+        .count();
+    leader_rows >= 3 && leader_rows * 10 >= bands.len() * 4
+}
+
+fn band_has_dot_leader(band: &RowBand) -> bool {
+    let mut consecutive = 0usize;
+    for run in &band.runs {
+        for ch in run.text.chars() {
+            if matches!(ch, '.' | '·' | '•' | '…' | '．' | '⋯') {
+                consecutive += if matches!(ch, '…' | '⋯') { 3 } else { 1 };
+                if consecutive >= 5 {
+                    return true;
+                }
+            } else if !is_pdf_whitespace(ch) {
+                consecutive = 0;
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn all_bands_numeric(bands: &[RowBand]) -> bool {

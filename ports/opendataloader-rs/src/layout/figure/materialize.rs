@@ -109,10 +109,31 @@ fn classify_column_line_roles(
     cls: &mut FigureSpanClassification,
 ) {
     let column_lines = group_spans_into_column_lines(filtered.page_box, &filtered.spans);
-    let protected = text_guard::collect_protected_regions(&column_lines);
+    let page_area = filtered.page_box.area().max(1.0);
+    let figure_image_boxes: Vec<BBox> = filtered
+        .images
+        .iter()
+        .filter(|img| {
+            img.bbox.area() < page_area * 0.70
+                && img.bbox.width().0 >= 40.0
+                && img.bbox.height().0 >= 30.0
+        })
+        .map(|img| img.bbox)
+        .collect();
+    let (body_font, protected) =
+        text_guard::collect_protected_regions_with_images(&column_lines, &figure_image_boxes);
     for line in column_lines {
-        let is_hard_protected = protected.overlaps_hard_protected(line.bbox, 0.25);
-        let role = determine_line_figure_role(&line, is_hard_protected, regions);
+        let is_small_in_image = line.font_size < body_font * 0.80
+            && figure_image_boxes.iter().any(|img| {
+                img.contains_center_of(line.bbox) && line.bbox.intersection_percent(*img) > 0.7
+            });
+        let is_hard_protected =
+            !is_small_in_image && protected.overlaps_hard_protected(line.bbox, 0.25);
+        let role = if is_small_in_image {
+            FigureTextRole::Label
+        } else {
+            determine_line_figure_role(&line, is_hard_protected, regions)
+        };
         assign_line_spans_role(
             &line,
             role,

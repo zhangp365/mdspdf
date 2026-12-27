@@ -39,7 +39,7 @@ pub fn detect_header_rows(table: &mut Table, double_rule_ys: &[f32], rects: &[Fi
     }
     if header_end > 0 {
         header_end = expand_header_for_spans(table, header_end, max_scan);
-        header_end = close_spanning_header_boundary(table, header_end);
+        header_end = close_spanning_header_boundary(table, header_end, max_scan);
     }
     if header_end >= row_count {
         header_end = 0;
@@ -48,14 +48,11 @@ pub fn detect_header_rows(table: &mut Table, double_rule_ys: &[f32], rects: &[Fi
 }
 
 fn header_rows_from_spanning_structure(table: &Table, max_scan: usize) -> Option<usize> {
-    let row0_has_group_colspan = table
-        .cells
-        .iter()
-        .any(|cell| cell.row == 0 && cell.col_span > 1 && cell.col_span < table.col_count);
+    let row0_has_group_colspan = row0_has_non_empty_group_colspan(table);
     let row0_has_rowspan = table
         .cells
         .iter()
-        .any(|cell| cell.row == 0 && cell.row_span > 1 && cell.row_span < table.row_count());
+        .any(|cell| cell.row == 0 && cell.row_span > 1 && cell.row_span <= max_scan);
     if !row0_has_group_colspan && !row0_has_rowspan {
         return None;
     }
@@ -64,6 +61,15 @@ fn header_rows_from_spanning_structure(table: &Table, max_scan: usize) -> Option
     }
     let end = expand_header_for_spans(table, 1, max_scan);
     (end > 0 && end < table.row_count()).then_some(end)
+}
+
+fn row0_has_non_empty_group_colspan(table: &Table) -> bool {
+    table.cells.iter().any(|cell| {
+        cell.row == 0
+            && cell.col_span > 1
+            && cell.col_span < table.col_count
+            && !cell.text().trim().is_empty()
+    })
 }
 
 fn header_rows_from_type_contrast(table: &Table) -> Option<usize> {
@@ -99,34 +105,39 @@ fn header_rows_from_double_rules(
 }
 
 fn expand_header_for_spans(table: &Table, mut header_end: usize, max_scan: usize) -> usize {
-    header_end = close_spanning_header_boundary(table, header_end);
-    let row0_has_group_colspan = table
+    header_end = close_spanning_header_boundary(table, header_end, max_scan);
+    let row0_has_group_colspan = row0_has_non_empty_group_colspan(table);
+    let row0_is_banner_span = table.cells.iter().any(|cell| {
+        cell.row == 0 && cell.col_span == table.col_count && !cell.text().trim().is_empty()
+    });
+    let row1_over_spans = table
         .cells
         .iter()
-        .any(|cell| cell.row == 0 && cell.col_span > 1 && cell.col_span < table.col_count);
-    let row0_is_banner_span = table
-        .cells
-        .iter()
-        .any(|cell| cell.row == 0 && cell.col_span == table.col_count);
+        .any(|cell| cell.row == 1 && cell.row + cell.row_span > max_scan);
     if (row0_has_group_colspan || row0_is_banner_span)
         && header_end < 2
         && max_scan >= 2
+        && !row1_over_spans
+        && !row_has_numeric_cell(table, 1)
         && row_looks_like_subheader(table, 1)
         && (row_is_predominantly_bold(table, 1)
             || (2..table.row_count()).any(|r| row_has_numeric_cell(table, r)))
     {
-        header_end = 2;
-        header_end = close_spanning_header_boundary(table, header_end);
+        header_end = close_spanning_header_boundary(table, 2, max_scan);
     }
     header_end
 }
 
-fn close_spanning_header_boundary(table: &Table, mut header_end: usize) -> usize {
+fn close_spanning_header_boundary(table: &Table, mut header_end: usize, max_scan: usize) -> usize {
+    let limit = max_scan.max(header_end).min(table.row_count());
     loop {
         let mut next_end = header_end;
         for cell in &table.cells {
             if cell.row < header_end && cell.row + cell.row_span > next_end {
-                next_end = cell.row + cell.row_span;
+                let candidate = cell.row + cell.row_span;
+                if cell.row == 0 || candidate <= limit {
+                    next_end = candidate;
+                }
             }
         }
         if next_end == header_end || next_end >= table.row_count() {
@@ -163,7 +174,7 @@ pub(crate) fn is_numeric_value(text: &str) -> bool {
             has_digit = true;
         } else if !matches!(
             ch,
-            '.' | ',' | '-' | '+' | '%' | '¥' | '$' | '€' | ' ' | '(' | ')'
+            '.' | ',' | '-' | '–' | '−' | '—' | '+' | '%' | '¥' | '$' | '€' | ' ' | '(' | ')'
         ) {
             return false;
         }

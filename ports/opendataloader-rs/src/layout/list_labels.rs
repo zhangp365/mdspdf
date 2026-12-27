@@ -184,13 +184,24 @@ const INTERVAL_ALGOS: &[AlgoKind] = &[
 ];
 
 pub fn is_double_literal(text: &str) -> bool {
-    let Some((left, right)) = text.split_once('.') else {
+    let trimmed = text.trim().trim_end_matches(|c: char| {
+        matches!(c, '%' | '‰' | ',' | ';' | ':' | ')' | ']' | 'x' | '×')
+    });
+    let Some((left, right)) = trimmed.split_once('.') else {
         return false;
     };
     !left.is_empty()
         && !right.is_empty()
         && left.bytes().all(|b| b.is_ascii_digit())
         && right.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_decimal_quantity_token(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.ends_with(['%', '‰']) {
+        return is_double_literal(trimmed);
+    }
+    false
 }
 
 pub fn is_suitable_unordered_char(first: char, second: char) -> bool {
@@ -743,6 +754,14 @@ impl ArabicRun {
             return true;
         }
         if !is_header_footer {
+            if info
+                .list_item
+                .split_whitespace()
+                .next()
+                .is_some_and(is_decimal_quantity_token)
+            {
+                return true;
+            }
             let tail = char_slice_from(&info.list_item, self.start);
             let token_len = regex_start_len(AlgoKind::Arabic, tail);
             let suffix = char_slice_from(tail, token_len);
@@ -1067,9 +1086,21 @@ fn check_prefix_and_suffix(
             let punct = suffix.starts_with(['、', '．', '.', '）', ')']);
             open_paren || chapter || punct
         }
-        AlgoKind::Arabic => is_header_footer || !is_year_like_narrative(prefix, number, suffix),
+        AlgoKind::Arabic => {
+            is_header_footer
+                || (!is_year_like_narrative(prefix, number, suffix)
+                    && !is_decimal_quantity_suffix(suffix))
+        }
         _ => true,
     }
+}
+
+fn is_decimal_quantity_suffix(suffix: &str) -> bool {
+    let Some(rest) = suffix.strip_prefix('.') else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with(['%', '‰'])
 }
 
 fn is_prose_list_prefix(prefix: &str, suffix: &str) -> bool {

@@ -4,6 +4,7 @@ use crate::{
         color::is_near_white,
         features::{BaseLine, CaptionAnchor, PageFeatures, collect_caption_anchors, is_body_prose},
         filter::FilteredPage,
+        table::chart_guard,
     },
     model::{BBox, StyledSpan},
 };
@@ -74,10 +75,18 @@ pub(super) fn propose_caption_figures(features: &PageFeatures<'_>) -> Vec<BBox> 
     }
     let lines = &features.base_lines;
     let protected = &features.protected_text;
+    let page_w = features.page_box.width().0;
     let grid_tables: Vec<BBox> = features
         .detected_grids
         .iter()
-        .filter(|g| !g.table.is_one_cell_table())
+        .filter(|g| {
+            !g.table.is_one_cell_table()
+                && (g.table.bbox.width().0 >= page_w * 0.55
+                    || chart_guard::has_nearby_table_caption(
+                        g.table.bbox,
+                        &features.filtered.spans,
+                    ))
+        })
         .map(|g| g.table.bbox)
         .collect();
     let graphics = collect_graphics(features.filtered, &grid_tables);

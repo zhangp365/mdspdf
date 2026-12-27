@@ -227,16 +227,25 @@ fn extend_segment_bottom_row(
     {
         return;
     }
-    if let Some(below) = find_trailing_row_below_rule(
-        spans,
-        left - 4.0,
-        right + 4.0,
-        bot_rule_y,
-        bands,
-        segment.len() >= 3,
-    ) {
+    let mut cursor_y = bot_rule_y;
+    let mut extended_any = false;
+    for iter_idx in 0..8 {
+        let Some(below) = find_trailing_row_below_rule(
+            spans,
+            left - 4.0,
+            right + 4.0,
+            cursor_y,
+            bands,
+            segment.len() >= 3 && iter_idx == 0,
+        ) else {
+            break;
+        };
+        cursor_y = below.bottom_y - 0.5;
         *bot_y = below.bottom_y - 2.0;
         bands.push(below);
+        extended_any = true;
+    }
+    if extended_any {
         effective_segment.push(synthetic_hrule(*bot_y, left, right));
     }
 }

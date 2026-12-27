@@ -192,12 +192,13 @@ fn find_repeated_margin_nodes(
                 LayoutNode::Table(table) if table.row_count() <= 3 => {
                     (true, margin_table_text(table))
                 }
-                LayoutNode::TextLine(line) => (false, line.text()),
+                LayoutNode::TextLine(line) => (false, normalize_repeated_margin_text(&line.text())),
                 _ => continue,
             };
-            if text.trim().is_empty() || (!is_table && has_reference_number_or_date(&text)) {
+            if text.trim().is_empty() {
                 continue;
             }
+            let page_w = page_box.width().0;
             let relative = BBox::new(
                 bbox.left.0 - page_box.left.0,
                 bbox.bottom.0 - page_box.bottom.0,
@@ -210,11 +211,10 @@ fn find_repeated_margin_nodes(
                 index,
                 bbox: relative,
             };
-            if let Some(group) = by_position.iter_mut().find(|group| {
-                group[0]
-                    .bbox
-                    .is_close_to(relative, REPEATED_MARGIN_TOLERANCE_PT)
-            }) {
+            if let Some(group) = by_position
+                .iter_mut()
+                .find(|group| is_same_or_mirrored_margin_box(group[0].bbox, relative, page_w))
+            {
                 if group.last().is_some_and(|previous| previous.slot != slot) {
                     group.push(occurrence);
                 }
@@ -225,7 +225,6 @@ fn find_repeated_margin_nodes(
     }
     for ((header, is_table, _), by_position) in groups {
         for group in by_position.into_iter().filter(|group| group.len() >= 3) {
-            // Keep the first complete copy of shared table metadata.
             for occurrence in group.into_iter().skip(usize::from(is_table)) {
                 let page = &mut result[occurrence.slot];
                 if header {
@@ -237,6 +236,60 @@ fn find_repeated_margin_nodes(
         }
     }
     result
+}
+
+fn normalize_repeated_margin_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() <= 1 {
+        return trimmed.to_owned();
+    }
+    let non_digit_chars: usize = trimmed
+        .chars()
+        .filter(|c| !c.is_ascii_digit() && !c.is_whitespace())
+        .count();
+    if non_digit_chars < 8 {
+        return trimmed.to_owned();
+    }
+    let mut normalized = String::with_capacity(trimmed.len());
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx > 0 {
+            normalized.push(' ');
+        }
+        let is_page_num = is_short_page_int(tok)
+            && (idx == 0
+                || idx + 1 == tokens.len()
+                || tokens.get(idx.wrapping_sub(1)).is_some_and(|prev| {
+                    prev.eq_ignore_ascii_case("page")
+                        || *prev == "|"
+                        || *prev == "–"
+                        || *prev == "-"
+                }));
+        if is_page_num {
+            normalized.push('#');
+        } else {
+            normalized.push_str(tok);
+        }
+    }
+    normalized
+}
+
+fn is_same_or_mirrored_margin_box(a: BBox, b: BBox, page_w: f32) -> bool {
+    if a.is_close_to(b, REPEATED_MARGIN_TOLERANCE_PT) {
+        return true;
+    }
+    if (a.bottom.0 - b.bottom.0).abs() > REPEATED_MARGIN_TOLERANCE_PT
+        || (a.top.0 - b.top.0).abs() > REPEATED_MARGIN_TOLERANCE_PT
+    {
+        return false;
+    }
+    let mirrored_left = page_w - b.right.0;
+    let mirrored_right = page_w - b.left.0;
+    (a.left.0 - mirrored_left).abs() <= REPEATED_MARGIN_TOLERANCE_PT * 4.0
+        && (a.right.0 - mirrored_right).abs() <= REPEATED_MARGIN_TOLERANCE_PT * 4.0
 }
 
 fn margin_table_text(table: &crate::model::Table) -> String {

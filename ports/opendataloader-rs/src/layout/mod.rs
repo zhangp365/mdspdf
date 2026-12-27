@@ -92,17 +92,28 @@ struct PageFilterSummary {
 pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocument {
     let workers = resolve_worker_count(config.threads, doc.pages.len());
     let slot_map = PageSlotMap::from_raw_pages(&doc.pages);
-    let (mut page_nodes, filter_summaries): (Vec<Vec<LayoutNode>>, Vec<PageFilterSummary>) =
+    let mut filtered_pages: Vec<filter::FilteredPage> =
         map_pages_parallel(&doc.pages, workers, |page| {
-            let filtered = filter::filter_page(page, config);
-            let summary = PageFilterSummary {
-                hidden_text: filtered.hidden_text,
-                has_dense_math: filtered.has_dense_math,
-            };
-            (build_page_layout(filtered, config, &page.stats), summary)
+            filter::filter_page(page, config)
+        });
+    if config.filter_watermarks {
+        watermark::filter_repeated_body_watermark_spans(&mut filtered_pages);
+    }
+    let filter_summaries: Vec<PageFilterSummary> = filtered_pages
+        .iter()
+        .map(|filtered| PageFilterSummary {
+            hidden_text: filtered.hidden_text,
+            has_dense_math: filtered.has_dense_math,
         })
+        .collect();
+    let page_inputs: Vec<(filter::FilteredPage, crate::model::PageStats)> = filtered_pages
         .into_iter()
-        .unzip();
+        .zip(doc.pages.iter().map(|page| page.stats))
+        .collect();
+    let mut page_nodes: Vec<Vec<LayoutNode>> =
+        map_owned_parallel(page_inputs, workers, |(filtered, stats)| {
+            build_page_layout(filtered, config, &stats)
+        });
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
         .iter()

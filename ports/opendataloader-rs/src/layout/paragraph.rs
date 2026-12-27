@@ -98,9 +98,99 @@ pub fn process_paragraphs(nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
     process_with_page_lines(nodes, None)
 }
 
-pub fn process_page_paragraphs(nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
+pub fn process_page_paragraphs(mut nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {
+    merge_drop_caps(&mut nodes);
     let page_lines = PageLines::from_nodes(&nodes);
     process_with_page_lines(nodes, Some(&page_lines))
+}
+
+fn merge_drop_caps(nodes: &mut Vec<LayoutNode>) {
+    if nodes.len() < 2 {
+        return;
+    }
+    let mut removed = vec![false; nodes.len()];
+    let mut updates: Vec<(usize, String, f32)> = Vec::new();
+    for idx in 0..nodes.len() {
+        let LayoutNode::TextLine(drop_line) = &nodes[idx] else {
+            continue;
+        };
+        let raw = drop_line.text();
+        let trimmed = raw.trim();
+        let mut chars = trimmed.chars();
+        let (Some(first_ch), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if !first_ch.is_alphabetic() || !first_ch.is_uppercase() {
+            continue;
+        }
+        let target = find_drop_cap_target(nodes, idx, drop_line, &removed);
+        if let Some(target_idx) = target {
+            removed[idx] = true;
+            updates.push((target_idx, first_ch.to_string(), drop_line.bbox.left.0));
+        }
+    }
+    if updates.is_empty() {
+        return;
+    }
+    for (target_idx, prefix, drop_left) in updates {
+        if let Some(LayoutNode::TextLine(line)) = nodes.get_mut(target_idx) {
+            if let Some(first_span) = line.spans.first_mut() {
+                first_span.text.insert_str(0, &prefix);
+                first_span.symbol_ends.clear();
+                first_span.glyph_boxes.clear();
+                first_span.bbox.left.0 = first_span.bbox.left.0.min(drop_left);
+            }
+            line.bbox.left.0 = line.bbox.left.0.min(drop_left);
+        }
+    }
+    let mut i = 0;
+    nodes.retain(|_| {
+        let keep = !removed[i];
+        i += 1;
+        keep
+    });
+}
+
+fn find_drop_cap_target(
+    nodes: &[LayoutNode],
+    drop_idx: usize,
+    drop_line: &TextLine,
+    removed: &[bool],
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, node) in nodes.iter().enumerate() {
+        if idx == drop_idx || removed[idx] {
+            continue;
+        }
+        let LayoutNode::TextLine(candidate) = node else {
+            continue;
+        };
+        if candidate.font_size.0 <= 0.0 || drop_line.font_size.0 < candidate.font_size.0 * 1.9 {
+            continue;
+        }
+        let gap_x = candidate.bbox.left.0 - drop_line.bbox.right.0;
+        if gap_x < -candidate.font_size.0 * 0.6 || gap_x > candidate.font_size.0 * 2.5 {
+            continue;
+        }
+        let v_overlap = drop_line.bbox.top.0.min(candidate.bbox.top.0)
+            - drop_line.bbox.bottom.0.max(candidate.bbox.bottom.0);
+        if v_overlap < candidate.bbox.height().0 * 0.4 {
+            continue;
+        }
+        let text = candidate.text();
+        let trimmed = text.trim_start();
+        let Some(first_c) = trimmed.chars().next() else {
+            continue;
+        };
+        if !first_c.is_lowercase() && !trimmed.starts_with(['\'', '’']) {
+            continue;
+        }
+        let is_higher = best.is_none_or(|(_, top)| candidate.bbox.top.0 > top);
+        if is_higher {
+            best = Some((idx, candidate.bbox.top.0));
+        }
+    }
+    best.map(|(idx, _)| idx)
 }
 
 pub fn process_with_page_lines(

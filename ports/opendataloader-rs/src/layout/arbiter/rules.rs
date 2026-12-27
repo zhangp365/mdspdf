@@ -2,7 +2,11 @@ use super::proposal::{
     ArbitrationRule, ProposalKind, ProposalState, RejectReason, TableProposalSource,
 };
 use crate::{
-    layout::{color::is_near_white, features::PageFeatures, table::TABLE_OVERLAP_THRESHOLD},
+    layout::{
+        color::is_near_white,
+        features::PageFeatures,
+        table::{TABLE_OVERLAP_THRESHOLD, chart_guard},
+    },
     model::{BBox, FigureOrigin},
 };
 
@@ -73,13 +77,15 @@ impl ArbitrationRule for ProtectTitleAndProseRule {
 pub(crate) struct ChartGridHandoffRule;
 
 impl ArbitrationRule for ChartGridHandoffRule {
-    fn resolve(&self, _features: &PageFeatures<'_>, proposals: &mut [ProposalState]) {
-        let active_figures: Vec<(usize, BBox)> = proposals
+    fn resolve(&self, features: &PageFeatures<'_>, proposals: &mut [ProposalState]) {
+        let active_figures: Vec<(usize, BBox, bool)> = proposals
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| {
-                (s.is_active() && matches!(s.proposal.kind, ProposalKind::Figure(_)))
-                    .then_some((i, s.proposal.bbox))
+            .filter_map(|(i, s)| match &s.proposal.kind {
+                ProposalKind::Figure(fig) if s.is_active() => {
+                    Some((i, s.proposal.bbox, fig.caption_anchored))
+                }
+                _ => None,
             })
             .collect();
         if active_figures.is_empty() {
@@ -93,14 +99,20 @@ impl ArbitrationRule for ChartGridHandoffRule {
             let ProposalKind::Table(table) = &state.proposal.kind else {
                 continue;
             };
-            if !table.is_one_cell && !table.is_chart_suspect {
-                continue;
-            }
             let tb = state.proposal.bbox;
-            let matched = active_figures.iter().find(|&&(_, fb)| {
-                tb.intersection_percent(fb) > 0.35 || fb.intersection_percent(tb) > 0.35
-            });
-            if let Some(&(fig_idx, _)) = matched {
+            let matched = if table.is_one_cell || table.is_chart_suspect {
+                active_figures.iter().find(|&&(_, fb, _)| {
+                    tb.intersection_percent(fb) > 0.35 || fb.intersection_percent(tb) > 0.35
+                })
+            } else {
+                active_figures.iter().find(|&&(_, fb, caption_anchored)| {
+                    caption_anchored
+                        && tb.intersection_percent(fb) >= 0.78
+                        && tb.area() <= fb.area() * 0.65
+                        && !chart_guard::has_nearby_table_caption(tb, &features.filtered.spans)
+                })
+            };
+            if let Some(&(fig_idx, _, _)) = matched {
                 state.reject(RejectReason::ChartGridHandoff);
                 boosted_figures.push(fig_idx);
             }
