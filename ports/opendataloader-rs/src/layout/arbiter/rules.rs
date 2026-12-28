@@ -254,10 +254,15 @@ impl ArbitrationRule for ChartGridHandoffRule {
                     tb.intersection_percent(fb) > 0.35 || fb.intersection_percent(tb) > 0.35
                 })
             } else {
+                let is_structured_data_grid = table
+                    .entry
+                    .as_ref()
+                    .is_some_and(|e| e.table.row_count() >= 4 && e.table.col_count() >= 3);
                 active_figures
                     .iter()
                     .find(|&&(_, fb, caption_anchored, atomic)| {
-                        (caption_anchored || table.source == TableProposalSource::Rotated)
+                        !is_structured_data_grid
+                            && (caption_anchored || table.source == TableProposalSource::Rotated)
                             && tb.intersection_percent(fb) >= 0.78
                             && (atomic || tb.area() <= fb.area() * 0.65)
                             && !chart_guard::has_nearby_table_caption(tb, &features.filtered.spans)

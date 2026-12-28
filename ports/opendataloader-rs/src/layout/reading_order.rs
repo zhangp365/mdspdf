@@ -706,11 +706,13 @@ fn recursive_segment(
     if groups.len() <= 1 {
         return sort_indices_by_y_then_x(indices, items);
     }
-    if !use_horizontal
-        && groups.len() == 2
-        && is_left_margin_number_toc(&groups[0], &groups[1], items)
-    {
-        return sort_left_margin_toc_rows(&groups[0], &groups[1], items);
+    if !use_horizontal && groups.len() == 2 {
+        if is_margin_number_toc(&groups[0], &groups[1], items) {
+            return sort_margin_toc_rows(&groups[0], &groups[1], items, true);
+        }
+        if is_margin_number_toc(&groups[1], &groups[0], items) {
+            return sort_margin_toc_rows(&groups[1], &groups[0], items, false);
+        }
     }
     let mut out = Vec::with_capacity(indices.len());
     for group in groups {
@@ -719,8 +721,8 @@ fn recursive_segment(
     out
 }
 
-fn is_left_margin_number_toc(left: &[usize], right: &[usize], items: &[SortItem]) -> bool {
-    let mut left_nums: Vec<(f32, u32, BBox)> = left
+fn is_margin_number_toc(numbers: &[usize], titles: &[usize], items: &[SortItem]) -> bool {
+    let mut num_items: Vec<(f32, u32, BBox)> = numbers
         .iter()
         .copied()
         .filter(|&i| !items[i].is_line_art)
@@ -730,44 +732,49 @@ fn is_left_margin_number_toc(left: &[usize], right: &[usize], items: &[SortItem]
                 .map(|n| (items[i].center_y(), n, items[i].bbox))
         })
         .collect();
-    let left_text_count = left.iter().filter(|&&i| !items[i].is_line_art).count();
-    let right_text: Vec<BBox> = right
+    let num_text_count = numbers.iter().filter(|&&i| !items[i].is_line_art).count();
+    let title_boxes: Vec<BBox> = titles
         .iter()
         .copied()
         .filter(|&i| !items[i].is_line_art)
         .map(|i| items[i].bbox)
         .collect();
-    if left_text_count < 3 || left_nums.len() != left_text_count || right_text.len() < 3 {
+    if num_text_count < 3 || num_items.len() != num_text_count || title_boxes.len() < 3 {
         return false;
     }
-    left_nums.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if !left_nums.windows(2).all(|w| w[1].1 >= w[0].1) {
+    num_items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if !num_items.windows(2).all(|w| w[1].1 >= w[0].1) {
         return false;
     }
-    let left_max_w = left_nums
+    let num_max_w = num_items
         .iter()
         .map(|(_, _, b)| b.width().0)
         .fold(0.0_f32, f32::max);
-    let right_max_w = right_text
+    let title_max_w = title_boxes
         .iter()
         .map(|b| b.width().0)
         .fold(0.0_f32, f32::max);
-    if right_max_w <= 0.0 || left_max_w > right_max_w * 0.25 {
+    if title_max_w <= 0.0 || num_max_w > title_max_w * 0.25 {
         return false;
     }
-    let aligned_count = left_nums
+    let aligned_count = num_items
         .iter()
-        .filter(|(_, _, lb)| {
-            right_text
+        .filter(|(_, _, nb)| {
+            title_boxes
                 .iter()
-                .any(|rb| lb.bottom.0 < rb.top.0 && rb.bottom.0 < lb.top.0)
+                .any(|tb| nb.bottom.0 < tb.top.0 && tb.bottom.0 < nb.top.0)
         })
         .count();
-    aligned_count >= left_nums.len().min(3)
+    aligned_count >= num_items.len().min(3)
 }
 
-fn sort_left_margin_toc_rows(left: &[usize], right: &[usize], items: &[SortItem]) -> Vec<usize> {
-    let mut anchors: Vec<usize> = left
+fn sort_margin_toc_rows(
+    numbers: &[usize],
+    titles: &[usize],
+    items: &[SortItem],
+    numbers_first: bool,
+) -> Vec<usize> {
+    let mut anchors: Vec<usize> = numbers
         .iter()
         .copied()
         .filter(|&i| !items[i].is_line_art)
@@ -778,7 +785,7 @@ fn sort_left_margin_toc_rows(left: &[usize], right: &[usize], items: &[SortItem]
     let mut above_first: Vec<usize> = Vec::new();
     let mut line_arts: Vec<usize> = Vec::new();
 
-    for &idx in left.iter().chain(right.iter()) {
+    for &idx in numbers.iter().chain(titles.iter()) {
         if items[idx].is_line_art {
             line_arts.push(idx);
             continue;
@@ -786,27 +793,46 @@ fn sort_left_margin_toc_rows(left: &[usize], right: &[usize], items: &[SortItem]
         if anchors.contains(&idx) {
             continue;
         }
-        let item_top = items[idx].bbox.top.0;
+        let item_box = items[idx].bbox;
         let first_top = items[anchors[0]].bbox.top.0;
-        if item_top > first_top + 12.0 {
+        if item_box.bottom.0 > first_top + 12.0 {
             above_first.push(idx);
             continue;
         }
-        let mut chosen = 0usize;
-        for (pos, &anchor) in anchors.iter().enumerate() {
-            if items[anchor].bbox.top.0 + 6.0 >= item_top {
-                chosen = pos;
+        let chosen = if numbers_first {
+            let mut c = 0usize;
+            for (pos, &anchor) in anchors.iter().enumerate() {
+                if items[anchor].bbox.top.0 + 6.0 >= item_box.top.0 {
+                    c = pos;
+                }
             }
-        }
+            c
+        } else {
+            let item_cy = items[idx].center_y();
+            anchors
+                .iter()
+                .enumerate()
+                .min_by(|&(_, &a), &(_, &b)| {
+                    (items[a].center_y() - item_cy)
+                        .abs()
+                        .total_cmp(&(items[b].center_y() - item_cy).abs())
+                })
+                .map_or(0, |(pos, _)| pos)
+        };
         buckets[chosen].push(idx);
     }
 
-    let mut out = Vec::with_capacity(left.len() + right.len());
+    let mut out = Vec::with_capacity(numbers.len() + titles.len());
     out.extend(sort_indices_by_y_then_x(above_first, items));
     for (anchor, mut row_items) in anchors.into_iter().zip(buckets) {
-        out.push(anchor);
         row_items = sort_indices_by_y_then_x(row_items, items);
-        out.extend(row_items);
+        if numbers_first {
+            out.push(anchor);
+            out.extend(row_items);
+        } else {
+            out.extend(row_items);
+            out.push(anchor);
+        }
     }
     out.extend(line_arts);
     out
@@ -1476,16 +1502,18 @@ fn segment_columns_first(
         }
     }
     let groups = split_indices_by_vertical_cut(&columns, items, gutter.position);
-    let sorted_columns =
-        if groups.len() == 2 && is_left_margin_number_toc(&groups[0], &groups[1], items) {
-            sort_left_margin_toc_rows(&groups[0], &groups[1], items)
-        } else {
-            let mut out = Vec::with_capacity(columns.len());
-            for group in groups {
-                out.extend(recursive_segment(group, items, prefer_horizontal));
-            }
-            out
-        };
+    let sorted_columns = if groups.len() == 2 && is_margin_number_toc(&groups[0], &groups[1], items)
+    {
+        sort_margin_toc_rows(&groups[0], &groups[1], items, true)
+    } else if groups.len() == 2 && is_margin_number_toc(&groups[1], &groups[0], items) {
+        sort_margin_toc_rows(&groups[1], &groups[0], items, false)
+    } else {
+        let mut out = Vec::with_capacity(columns.len());
+        for group in groups {
+            out.extend(recursive_segment(group, items, prefer_horizontal));
+        }
+        out
+    };
     merge_cross_layout_indices(sorted_columns, in_gutter, items)
 }
 
