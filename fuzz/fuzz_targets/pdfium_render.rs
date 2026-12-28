@@ -1,6 +1,6 @@
 #![no_main]
 
-use engine_pdfium::{PdfiumEngine, RenderDestination};
+use engine_pdfium::{PdfiumEngine, RenderDestination, RenderOptions};
 use libfuzzer_sys::fuzz_target;
 use mdspdf_core::{ImageFormat, PageNumber, RenderDpi};
 use std::{cell::RefCell, fs, path::PathBuf};
@@ -41,8 +41,12 @@ fuzz_target!(|data: &[u8]| {
             Some(data),
             &[page],
             RenderDestination::File(&scratch.output),
-            dpi,
-            ImageFormat::Png,
+            RenderOptions {
+                dpi,
+                format: ImageFormat::Png,
+                crop: None,
+                rotation: None,
+            },
         );
         let _ = fs::remove_file(&scratch.output);
     });

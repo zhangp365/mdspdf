@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use opendataloader_rs::{
     MarkdownConfig, analyze_and_render,
     model::{
-        BBox, FillGeometry, FilledRect, FontFlags, FontSize, ImageBox, LayoutConfig,
+        BBox, FillGeometry, FilledRect, FontFlags, FontSize, ImageBox, ImageOrigin, LayoutConfig,
         LineOrientation, LinkAnnot, PageIndex, PageStats, PaintOrder, Pt, RawDocument, RawPage,
         Rgba, RotationDeg, TextRenderMode, TextSpan, VectorLine,
     },
@@ -152,6 +152,7 @@ fn build_images(raw: Vec<FuzzBox>) -> Vec<ImageBox> {
             paint_order: PaintOrder::new(i as u32),
             object_slot: None,
             fingerprint: None,
+            origin: ImageOrigin::Embedded,
         })
         .collect()
 }
@@ -186,6 +187,7 @@ fn build_page(page: FuzzPage, index: u32) -> RawPage {
         rects: build_rects(page.rects),
         line_arts: Vec::new(),
         images: build_images(page.images),
+        raster_candidates: Vec::new(),
         links: build_links(page.links),
         stats: PageStats::default(),
     }
