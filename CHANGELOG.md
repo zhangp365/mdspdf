@@ -2,6 +2,15 @@
 
 **English** | [简体中文](CHANGELOG_ZH.md) · [Back to README](README.md)
 
+## [0.9.7](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.7) · 2026-12-28
+
+- **More reliable figure and text layout.** Unify page feature computation and region arbitration, and complete figure merging and caption binding before reading-order sorting to reduce lost headings, swallowed prose, and multi-column ordering errors.
+- **More complete table and text extraction.** Improve table column mapping, headers, wrapping, and structured grids; recover misclassified headings and prose; preserve wrapped footnotes containing URLs; and reduce false detections from monospace prose, tables of contents, margin line numbers, and stamps.
+- **Search and image rendering fixes.** Match phrases across wrapped lines, improve OCR heading noise filtering, use post-rotation crop coordinates, render image annotations, and improve transparent dark diagram output.
+- **Release and test tooling improvements.** Automatically stage npm release packages, extract version-specific changelog entries for release notes, and update fuzz targets, layout probes, and console acceptance checks for current interfaces.
+
+[Full commit diff since 0.9.6](https://github.com/zhangp365/mdspdf/compare/v0.9.6...v0.9.7)
+
 ## [0.9.6](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.6) · 2026-12-25
 
 - **Full-text search, outlines, and AI Agent workflows.** Add native `search` (`grep`/`find`) with regex/literal matching, `-i`/`--ignore-case`, context lines, section attribution, and directory traversal; expand `info` with `--outline`, `--deep`, token estimates, and page profiles; add `--max-tokens`/`--max-chars` page-boundary truncation, `--visual-hints`, `stdin` (`-`) input, and hidden/low-contrast text prompt-injection filtering with `hidden_text_filtered` warnings.

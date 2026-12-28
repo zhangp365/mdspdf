@@ -42,20 +42,21 @@ class _ConsoleScreenBufferInfo(ctypes.Structure):
 
 def verify_pipe_mode(binary: Path, sample_pdf: Path, cp: int, tmp_dir: Path) -> dict:
     checks = [
-        ("help", ["--help"], "面向 Agent 的 PDF CLI"),
-        ("version", ["--version"], "按需使用系统版本"),
-        ("info", ["info", str(sample_pdf)], "需 OCR 页面"),
-        ("info_json", ["info", str(sample_pdf), "--json"], '"status":"ok"'),
+        ("help", ["--help"], "Agent-oriented PDF CLI", 0),
+        ("version", ["--version"], "uses system binary on demand", 0),
+        ("info", ["info", str(sample_pdf)], "Pages needing OCR", 0),
+        ("info_json", ["info", str(sample_pdf), "--json"], '"status":"ok"', 0),
+        ("unicode_error", ["info", "--unknown_中文"], "--unknown_中文", 2),
     ]
     results = []
-    for name, cli_args, needle in checks:
+    for name, cli_args, needle, expected_exit in checks:
         bat = tmp_dir / f"pipe-{cp}-{name}.cmd"
         quoted = " ".join(f'"{a}"' for a in cli_args)
         encoding = "gbk" if cp == 936 else "utf-8"
         bat.write_text(f'@echo off\r\nchcp {cp} >nul\r\n"{binary}" {quoted}\r\n', encoding=encoding)
         proc = subprocess.run(["cmd", "/c", str(bat)], capture_output=True, timeout=30)
-        text = proc.stdout.decode("utf-8")
-        ok = proc.returncode == 0 and "\ufffd" not in text and needle in text
+        text = (proc.stdout + proc.stderr).decode("utf-8")
+        ok = proc.returncode == expected_exit and "\ufffd" not in text and needle in text
         if not ok:
             raise RuntimeError(f"CP{cp} 管道模式失败 {name}: rc={proc.returncode} text={text[:200]!r} err={proc.stderr!r}")
         results.append({"case": name, "passed": True})
@@ -89,11 +90,11 @@ def run_console_worker(binary: Path, sample_pdf: Path, cp: int, out_json: Path):
     err_handle = kernel32.GetStdHandle(STD_ERROR_HANDLE)
     res_info = subprocess.run([str(binary), "info", str(sample_pdf)], timeout=30)
     res_help = subprocess.run([str(binary), "--version"], timeout=30)
-    res_err = subprocess.run([str(binary), "unknown_subcmd_xyz"], timeout=30)
+    res_err = subprocess.run([str(binary), "info", "--unknown_中文"], timeout=30)
     screen = read_console_buffer(kernel32, out_handle)
     err_screen = read_console_buffer(kernel32, err_handle)
     combined = screen + "\n" + err_screen
-    needles = ["需 OCR 页面", "标题：", "按需使用系统版本", "未知子命令"]
+    needles = ["Pages needing OCR", "Title:", "uses system binary on demand", "--unknown_中文"]
     missing = [n for n in needles if n not in combined]
     payload = {
         "requested_codepage": cp,

@@ -1225,7 +1225,35 @@ fn detect_single_page_edge(
         extend_journal_citation_footer_block(page, sorted, bounds, page_h, stats, &mut selected);
     }
     append_same_line_companions(page, &edge_candidates, &mut selected, strict_limit, stats);
+    if !is_header {
+        selected.retain(|&idx| !continues_numbered_footnote(&page[idx], page));
+    }
     selected
+}
+
+fn continues_numbered_footnote(node: &LayoutNode, page: &[LayoutNode]) -> bool {
+    let Some((fs, _, _)) = single_page_node_info(node) else {
+        return false;
+    };
+    let bbox = node.bbox();
+    page.iter().any(|previous| {
+        let previous_box = previous.bbox();
+        let gap = previous_box.bottom.0 - bbox.top.0;
+        if previous_box.top.0 <= bbox.top.0
+            || !(-fs * 0.25..=fs * 0.8).contains(&gap)
+            || !(previous_box.left.0 - fs * 0.25..=previous_box.left.0 + fs * 3.0)
+                .contains(&bbox.left.0)
+        {
+            return false;
+        }
+        let Some((previous_fs, text, _)) = single_page_node_info(previous) else {
+            return false;
+        };
+        let text = text.trim();
+        (previous_fs - fs).abs() <= fs * 0.1
+            && is_numbered_footnote_line(text, text.chars().count())
+            && !text.ends_with(['.', '!', '?', '。', '！', '？'])
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

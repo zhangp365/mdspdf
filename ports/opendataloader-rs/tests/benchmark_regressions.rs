@@ -219,6 +219,70 @@ fn single_page_header_footer_strips_running_meta_and_preserves_footnotes() {
 }
 
 #[test]
+fn single_page_footer_preserves_wrapped_numbered_reference_with_url() {
+    let page_box = BBox::new(0.0, 0.0, 600.0, 800.0);
+    let mut nodes: Vec<_> = (0..6)
+        .map(|row| {
+            let bottom = 680.0 - row as f32 * 24.0;
+            make_line_node_sized(
+                "Document body explains the assumptions used to project revenues over the next decade.",
+                54.0,
+                bottom,
+                550.0,
+                bottom + 12.0,
+                11.0,
+            )
+        })
+        .collect();
+    nodes.extend([
+        make_line_node_sized(
+            "4. Budget Office, How the agency projects tariff",
+            54.0,
+            62.0,
+            270.0,
+            73.0,
+            9.0,
+        ),
+        make_line_node_sized(
+            "revenues (October 2024), www.example.org/publication/60692.",
+            69.0,
+            51.0,
+            285.0,
+            62.0,
+            9.0,
+        ),
+        make_line_node_sized(
+            "Please cite this article as: Doe et al., http://dx.doi.org/10.1000/test.2026",
+            54.0,
+            18.0,
+            480.0,
+            26.0,
+            8.0,
+        ),
+    ]);
+    let mut pages = vec![nodes];
+    header_footer::process_headers_and_footers(&mut pages, &[Some(page_box)]);
+    let body = pages[0]
+        .iter()
+        .filter(|node| !matches!(node, LayoutNode::HeaderFooter(_)))
+        .map(LayoutNode::text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let footer = pages[0]
+        .iter()
+        .filter(|node| matches!(node, LayoutNode::HeaderFooter(_)))
+        .map(LayoutNode::text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(body.contains("www.example.org/publication/60692"), "{body}");
+    assert!(
+        !footer.contains("www.example.org/publication/60692"),
+        "{footer}"
+    );
+    assert!(footer.contains("dx.doi.org"), "{footer}");
+}
+
+#[test]
 fn borderless_high_precision_detects_quantitative_table_and_rejects_toc() {
     let page = PageIndex::from_zero_based(0);
     let page_box = BBox::new(0.0, 0.0, 600.0, 800.0);

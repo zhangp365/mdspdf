@@ -56,10 +56,17 @@ fn node(n: &LayoutNode) -> Value {
             ("image", None)
         }
         LayoutNode::LineArt(art) => {
-            v["is_figure"] = json!(art.is_figure);
-            v["alt_text"] = json!(art.alt_text);
-            v["asset_file"] = json!(art.asset_file);
+            v["is_figure"] = json!(false);
+            v["rule_count"] = json!(art.rules.len());
             ("line_art", None)
+        }
+        LayoutNode::Figure(figure) => {
+            v["is_figure"] = json!(true);
+            v["origin"] = json!(format!("{:?}", figure.origin));
+            v["render_plan"] = json!(format!("{:?}", figure.render_plan));
+            v["alt_text"] = json!(figure.alt_text);
+            v["asset_file"] = json!(figure.asset_file);
+            ("figure", None)
         }
     };
     v["kind"] = json!(kind);
@@ -92,7 +99,7 @@ fn main() {
     let mut config = LayoutConfig::default();
     config.threads = 1;
     if args.get(6).is_some_and(|s| s == "figures") {
-        config.detect_vector_figures = true;
+        config.figure_detection = FigureDetectionMode::DetectAndIsolate;
         config.filter_repeated_logos = true;
     }
     if args.get(4).is_some_and(|s| s == "cluster") {
