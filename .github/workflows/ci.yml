@@ -8,6 +8,16 @@ on:
     paths: [Cargo.toml]
   workflow_dispatch:
     inputs:
+      publish_npm_only:
+        description: 'Only stage npm packages from an existing Release (skip builds and GitHub Release)'
+        type: boolean
+        required: false
+        default: false
+      npm_release_tag:
+        description: 'Release tag for npm-only mode (leave empty for latest published Release)'
+        type: string
+        required: false
+        default: ''
       publish_release:
         description: 'Create or update GitHub Release after all 4 platforms pass'
         type: boolean
@@ -34,6 +44,7 @@ env:
   REPORT_ARTIFACT_PREFIX: ${{ github.event_name == 'pull_request' && 'pr-reports' || 'ci-reports' }}
 jobs:
   version:
+    if: github.event_name != 'workflow_dispatch' || !inputs.publish_npm_only
     runs-on: ubuntu-24.04
     outputs:
       should_release: ${{ steps.version.outputs.should_release }}
@@ -204,7 +215,9 @@ jobs:
   bundle:
     name: Verify release bundle
     needs: [version, windows, linux, linux_arm64, macos]
-    if: ${{ always() && (github.event_name != 'push' || needs.version.outputs.should_release == 'true') }}
+    if: >-
+      ${{ always() && !(github.event_name == 'workflow_dispatch' && inputs.publish_npm_only) &&
+          (github.event_name != 'push' || needs.version.outputs.should_release == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Require successful platform checks
@@ -243,7 +256,7 @@ jobs:
     needs: [version, bundle]
     if: >-
       ${{ (github.event_name == 'push' && needs.version.outputs.should_release == 'true') ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.publish_npm_only) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -283,8 +296,10 @@ jobs:
     name: Stage npm packages
     needs: [version, release]
     if: >-
-      ${{ (github.event_name == 'push' && needs.version.outputs.should_release == 'true') ||
-          (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.draft) }}
+      ${{ !cancelled() &&
+          ((github.event_name == 'workflow_dispatch' && inputs.publish_npm_only) ||
+           (needs.release.result == 'success' &&
+            (github.event_name != 'workflow_dispatch' || !inputs.draft))) }}
     runs-on: ubuntu-24.04
     environment: npm-release
     permissions:
@@ -305,5 +320,5 @@ jobs:
       - name: Download Release archives, pack, and stage to npm
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_TAG: ${{ inputs.publish_npm_only && inputs.npm_release_tag || needs.version.outputs.tag }}
         run: python3 xtask/publish_npm.py --mode stage --tag "$RELEASE_TAG"

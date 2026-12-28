@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from npm_pack import MAIN_PACKAGE_NAME, NPM_PLATFORMS, pack_npm_packages, verify_npm_packages
 from platforms import ensure_utf8_stdio
@@ -15,6 +16,10 @@ from release_version import version_from_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 NPM_REGISTRY = "https://registry.npmjs.org/"
+
+
+class NpmAuthenticationError(RuntimeError):
+    """npm 未能通过 Trusted Publisher 或 token 认证。"""
 
 
 @dataclass(frozen=True)
@@ -107,6 +112,35 @@ def is_version_published(package_name: str, version: str, registry: str = NPM_RE
     return proc.returncode == 0 and proc.stdout.strip() == version
 
 
+def run_npm_publish(cmd: list[str], pkg_dir: Path, pkg_name: str) -> None:
+    proc = subprocess.run(
+        cmd,
+        cwd=pkg_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.stdout:
+        print(proc.stdout, end="", flush=True)
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr, flush=True)
+    if proc.returncode != 0 and "ENEEDAUTH" in (proc.stdout + proc.stderr):
+        raise NpmAuthenticationError(
+            f"{pkg_name} 的 npm 认证失败（ENEEDAUTH）。\n"
+            "请检查此包的 Trusted Publisher 状态；若 npm 显示 Status: Expired，"
+            "必须删除过期连接并重新创建，重跑 CI 无法续期。"
+            "新连接须在创建后 2 天内完成首次成功发布。\n"
+            "全部 5 个 npm 包都需要分别配置 Trusted Publisher："
+            "GitHub 仓库 zhangp365/mdspdf，Workflow filename 为 ci.yml，"
+            "Environment 为 npm-release，并允许 npm stage publish。"
+            "若仍绑定旧文件 publish-npm.yml，请删除旧连接并按当前配置重新创建。\n"
+            "重建后可在 CI 的 Run workflow 中勾选 publish_npm_only，直接重试 NPM 暂存。\n"
+            "配置步骤见 docs/npm发布.md；不要在 GitHub Actions 中运行交互式 npm login。"
+        )
+    proc.check_returncode()
+
+
 def publish_packages(
     created: dict[str, Path],
     version: str,
@@ -132,7 +166,7 @@ def publish_packages(
         if dry_run:
             cmd.append("--dry-run")
         print(f"{mode.upper()} {pkg_name}@{version} (tag={dist_tag}, dry_run={dry_run})", flush=True)
-        subprocess.run(cmd, cwd=pkg_dir, check=True)
+        run_npm_publish(cmd, pkg_dir, pkg_name)
         status = "dry-run" if dry_run else ("staged" if mode == "stage" else "published")
         results.append((pkg_name, status))
     return results
@@ -209,4 +243,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except NpmAuthenticationError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
