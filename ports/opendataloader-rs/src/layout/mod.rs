@@ -1,6 +1,7 @@
 pub(crate) mod arbiter;
 pub mod caption;
 pub(crate) mod color;
+pub(crate) mod conservation;
 pub mod diagnostics;
 pub(crate) mod features;
 pub mod figure;
@@ -105,6 +106,7 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
         watermark::filter_repeated_body_watermark_spans(&mut filtered_pages);
     }
     let document_notices = notices::extract(&mut filtered_pages, config);
+    let conservation_baselines = conservation::capture_document_baselines(&filtered_pages);
     let filter_summaries: Vec<PageFilterSummary> = filtered_pages
         .iter()
         .map(|filtered| PageFilterSummary {
@@ -185,6 +187,12 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
+    let _conservation_stats = conservation::enforce_text_conservation(
+        &mut page_nodes,
+        &conservation_baselines,
+        config.include_header_footer,
+        &mut next_id,
+    );
     table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     if config.merge_continuation_tables {
         table::bordered::merge_neighbor_tables(&mut page_nodes);

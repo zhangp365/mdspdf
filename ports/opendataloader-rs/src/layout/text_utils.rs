@@ -273,6 +273,14 @@ pub fn is_cjk_punctuation(ch: char) -> bool {
         )
 }
 
+pub fn is_typographic_quote(ch: char) -> bool {
+    matches!(ch, '“' | '”' | '‘' | '’')
+}
+
+pub fn is_cjk_only_punctuation(ch: char) -> bool {
+    is_cjk_punctuation(ch) && !is_typographic_quote(ch)
+}
+
 pub fn is_cjk_like(ch: char) -> bool {
     is_cjk_ideograph(ch) || is_cjk_punctuation(ch)
 }
@@ -334,16 +342,23 @@ pub fn should_insert_space_between_spans(
     {
         return false;
     }
-    let left_cjk = is_cjk_like(left);
-    let right_cjk = is_cjk_like(right);
-    if left_cjk && right_cjk {
+    let left_quote = is_typographic_quote(left);
+    let right_quote = is_typographic_quote(right);
+    let left_cjk = is_cjk_ideograph(left) || is_cjk_only_punctuation(left);
+    let right_cjk = is_cjk_ideograph(right) || is_cjk_only_punctuation(right);
+    if (left_quote || right_quote) && !left_cjk && !right_cjk {
+        return had_explicit_space || gap > font_size * space_ratio;
+    }
+    let left_cjk_any = left_cjk || (left_quote && right_cjk);
+    let right_cjk_any = right_cjk || (right_quote && left_cjk);
+    if left_cjk_any && right_cjk_any {
         if had_explicit_space && gap >= font_size * 0.15 {
             return true;
         }
         return gap > font_size * 0.85;
     }
-    if left_cjk != right_cjk {
-        if is_cjk_punctuation(left) || is_cjk_punctuation(right) {
+    if left_cjk_any != right_cjk_any {
+        if is_cjk_only_punctuation(left) || is_cjk_only_punctuation(right) {
             return gap > font_size * 0.85;
         }
         return had_explicit_space || gap > font_size * 0.22;
@@ -657,10 +672,17 @@ pub(crate) fn last_word_token(text: &str) -> &str {
 }
 
 pub(crate) fn should_join_without_space(last_char: char, first_char: char) -> bool {
-    if is_cjk_like(last_char) && is_cjk_like(first_char) {
+    let last_cjk = is_cjk_ideograph(last_char) || is_cjk_only_punctuation(last_char);
+    let first_cjk = is_cjk_ideograph(first_char) || is_cjk_only_punctuation(first_char);
+    if last_cjk && first_cjk {
         return true;
     }
-    if is_cjk_punctuation(last_char) || is_cjk_punctuation(first_char) {
+    if is_cjk_only_punctuation(last_char) || is_cjk_only_punctuation(first_char) {
+        return true;
+    }
+    if (is_typographic_quote(last_char) && first_cjk)
+        || (is_typographic_quote(first_char) && last_cjk)
+    {
         return true;
     }
     if is_digit_like(last_char) && is_cjk_unit_char(first_char) {

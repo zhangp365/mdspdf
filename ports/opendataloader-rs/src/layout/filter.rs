@@ -90,9 +90,6 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
             &mut hidden_text,
         );
     }
-    merge_close_spans(&mut spans);
-    trim_and_compress_spans(&mut spans);
-    spans = split_spans_by_wide_whitespace(spans);
     filter_hidden_text_audited(
         &mut spans,
         &raw.rects,
@@ -101,6 +98,9 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         config.filter_hidden_text,
         &mut hidden_text,
     );
+    merge_close_spans(&mut spans);
+    trim_and_compress_spans(&mut spans);
+    spans = split_spans_by_wide_whitespace(spans);
     if config.filter_watermarks {
         filter_watermark_spans(page_box, &mut spans);
     }

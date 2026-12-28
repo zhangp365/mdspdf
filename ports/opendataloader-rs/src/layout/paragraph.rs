@@ -587,6 +587,8 @@ fn different_lines_probability(
     if is_toc_entry_line(prev.last_line())
         || (is_toc_entry_line(next.first_line())
             && !looks_like_toc_wrap_prefix(prev.last_line(), next.first_line()))
+        || (is_short_standalone_page_number(prev.last_line())
+            && is_short_standalone_page_number(next.first_line()))
     {
         return 0.0;
     }
@@ -714,6 +716,12 @@ fn first_word_width(line: &TextLine) -> f32 {
     0.0
 }
 
+fn is_short_standalone_page_number(line: &TextLine) -> bool {
+    let text = line.text();
+    let t = text.trim();
+    (1..=3).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub(crate) fn is_toc_entry_line(line: &TextLine) -> bool {
     let raw = line.text();
     let trimmed = raw.trim();
@@ -727,14 +735,14 @@ fn strip_toc_page_number(trimmed: &str) -> Option<&str> {
     let end_ws = trimmed.trim_end_matches(|c: char| is_pdf_whitespace(c));
     let mut split_at = end_ws.len();
     for (idx, ch) in end_ws.char_indices().rev() {
-        if ch.is_ascii_alphanumeric() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
             split_at = idx;
         } else {
             break;
         }
     }
     let tail = &end_ws[split_at..];
-    if tail.is_empty() || tail.len() > 5 {
+    if tail.is_empty() || tail.len() > 7 {
         return None;
     }
     let is_digits = tail.chars().all(|c| c.is_ascii_digit());
@@ -742,7 +750,13 @@ fn strip_toc_page_number(trimmed: &str) -> Option<&str> {
         && tail
             .chars()
             .all(|c| matches!(c, 'i' | 'v' | 'x' | 'I' | 'V' | 'X'));
-    if !is_digits && !is_roman {
+    let is_section_page = tail.split_once('-').is_some_and(|(sec, num)| {
+        (1..=2).contains(&sec.len())
+            && sec.chars().all(|c| c.is_ascii_alphabetic())
+            && (1..=4).contains(&num.len())
+            && num.chars().all(|c| c.is_ascii_digit())
+    });
+    if !is_digits && !is_roman && !is_section_page {
         return None;
     }
     Some(&end_ws[..split_at])
