@@ -765,3 +765,161 @@ fn cmr_body_question_next_to_equation_is_not_absorbed_as_math_figure() {
     let text = layout::collect_page_text(&doc.nodes);
     assert!(text.contains("Find the value of the ratio"), "{text}");
 }
+
+#[test]
+fn monospace_english_prose_is_not_rendered_as_fenced_code_block() {
+    let prose_lines = [
+        "All children admitted to the hospital during this period were re-",
+        "viewed and immunisation data verified for all of them. There were",
+        "many children who had received all required first year doses of",
+        "triple antigen according to the recommended national schedule.",
+    ];
+    let mut raw_spans = Vec::new();
+    for (i, txt) in prose_lines.iter().enumerate() {
+        let y = 700.0 - i as f32 * 13.0;
+        let mut s = make_raw_span(txt, 60.0, y, 360.0, y + 10.0, 10.0, y + 2.0);
+        s.font_name = "Courier".into();
+        raw_spans.push(s);
+    }
+    let page = make_raw_page(0, 600.0, 800.0, raw_spans);
+    let doc = layout::analyze_page(&page, &LayoutConfig::default());
+    let md = render_nodes(&doc.nodes, &MarkdownConfig::default());
+    assert!(!md.contains("```"), "{md}");
+    assert!(md.contains("reviewed and immunisation data"), "{md}");
+}
+
+#[test]
+fn multicol_wrapped_continuation_merges_when_anchor_column_empty() {
+    let mut page = make_raw_page(
+        0,
+        600.0,
+        800.0,
+        vec![
+            make_raw_span("Milestone", 90.0, 632.0, 160.0, 641.0, 9.0, 633.0),
+            make_raw_span("Milestone Date", 250.0, 632.0, 330.0, 641.0, 9.0, 633.0),
+            make_raw_span("Deliverable", 400.0, 632.0, 470.0, 641.0, 9.0, 633.0),
+            make_raw_span("Initiate Pre-design", 90.0, 612.0, 175.0, 621.0, 9.0, 613.0),
+            make_raw_span("September 10, 2001", 250.0, 612.0, 335.0, 621.0, 9.0, 613.0),
+            make_raw_span("Notice to Proceed", 400.0, 612.0, 480.0, 621.0, 9.0, 613.0),
+            make_raw_span(
+                "Complete Design Development",
+                90.0,
+                590.0,
+                215.0,
+                599.0,
+                9.0,
+                591.0,
+            ),
+            make_raw_span("November 6, 2002", 250.0, 590.0, 325.0, 599.0, 9.0, 591.0),
+            make_raw_span(
+                "Design Development documents",
+                400.0,
+                590.0,
+                525.0,
+                599.0,
+                9.0,
+                591.0,
+            ),
+            make_raw_span(
+                "(approx. 60% design level)",
+                90.0,
+                579.0,
+                200.0,
+                588.0,
+                9.0,
+                580.0,
+            ),
+            make_raw_span(
+                "submitted to EPA/EPD",
+                400.0,
+                579.0,
+                495.0,
+                588.0,
+                9.0,
+                580.0,
+            ),
+            make_raw_span(
+                "Complete Final Design",
+                90.0,
+                556.0,
+                190.0,
+                565.0,
+                9.0,
+                557.0,
+            ),
+            make_raw_span("May 2, 2003", 250.0, 556.0, 305.0, 565.0, 9.0, 557.0),
+            make_raw_span(
+                "Final Design document",
+                400.0,
+                556.0,
+                500.0,
+                565.0,
+                9.0,
+                557.0,
+            ),
+        ],
+    );
+    page.lines.extend([
+        make_horizontal_line(84.0, 540.0, 645.0, 0.8),
+        make_horizontal_line(84.0, 540.0, 628.0, 0.8),
+        make_horizontal_line(84.0, 540.0, 550.0, 0.8),
+    ]);
+    let doc = layout::analyze_page(&page, &LayoutConfig::default());
+    let md = render_nodes(&doc.nodes, &MarkdownConfig::default());
+    assert!(
+        md.contains("Complete Design Development (approx. 60% design level)"),
+        "{md}"
+    );
+    assert!(
+        md.contains("Design Development documents submitted to EPA/EPD"),
+        "{md}"
+    );
+}
+
+#[test]
+fn left_numeric_column_beside_left_aligned_code_column_splits() {
+    let rows = [
+        ("Course Alpha", "12", "SECS-P/01"),
+        ("Course Beta", "9", "IUS/07"),
+        ("Course Gamma", "6", "SECS-S/03"),
+        ("Course Delta", "9", "INF/01"),
+    ];
+    let mut spans = vec![
+        make_raw_span("Learning activity", 40.0, 660.0, 130.0, 670.0, 9.5, 662.0),
+        make_raw_span("Ects", 466.0, 660.0, 484.0, 670.0, 9.5, 662.0),
+        make_raw_span("Sector", 492.0, 660.0, 520.0, 670.0, 9.5, 662.0),
+    ];
+    for (i, (name, ects, sector)) in rows.iter().enumerate() {
+        let y = 645.0 - i as f32 * 12.0;
+        let num_l = if ects.len() == 2 { 479.4 } else { 483.0 };
+        spans.push(make_raw_span(name, 40.0, y, 140.0, y + 9.0, 9.0, y + 1.5));
+        spans.push(make_raw_span(ects, num_l, y, 486.4, y + 9.0, 9.0, y + 1.5));
+        spans.push(make_raw_span(
+            sector,
+            492.4,
+            y,
+            528.0,
+            y + 9.0,
+            9.0,
+            y + 1.5,
+        ));
+    }
+    let mut page = make_raw_page(0, 600.0, 800.0, spans);
+    page.lines.extend([
+        make_horizontal_line(30.0, 560.0, 674.0, 0.8),
+        make_horizontal_line(30.0, 560.0, 657.0, 0.8),
+        make_horizontal_line(30.0, 560.0, 600.0, 0.8),
+    ]);
+    let doc = layout::analyze_page(&page, &LayoutConfig::default());
+    let table = doc
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            LayoutNode::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table detected");
+    assert_eq!(table.col_count(), 3);
+    let md = render_nodes(&doc.nodes, &MarkdownConfig::default());
+    assert!(md.contains("|9|INF/01|"), "{md}");
+}

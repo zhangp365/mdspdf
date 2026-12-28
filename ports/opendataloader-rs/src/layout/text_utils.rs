@@ -470,7 +470,7 @@ pub fn join_lines_text_with_policy(lines: &[TextLine], policy: &dyn HyphenationP
 }
 
 pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
-    let mut non_empty = 0usize;
+    let mut non_empty = Vec::new();
     let mut total_chars = 0usize;
     let mut cjk_chars = 0usize;
     for line in lines {
@@ -480,7 +480,7 @@ pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
         if !line.is_monospace() {
             return false;
         }
-        non_empty += 1;
+        non_empty.push(line);
         for span in &line.spans {
             for ch in span.text.chars() {
                 if !is_pdf_whitespace(ch) {
@@ -492,7 +492,95 @@ pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
             }
         }
     }
-    non_empty >= 2 && total_chars > 0 && cjk_chars * 2 < total_chars
+    non_empty.len() >= 2
+        && total_chars > 0
+        && cjk_chars * 2 < total_chars
+        && !looks_like_monospace_prose(&non_empty)
+}
+
+fn looks_like_monospace_prose(lines: &[&TextLine]) -> bool {
+    if lines.len() < 3 {
+        return false;
+    }
+    let min_left = lines
+        .iter()
+        .map(|l| l.bbox.left.0)
+        .fold(f32::INFINITY, f32::min);
+    let mut total_words = 0usize;
+    let mut prose_words = 0usize;
+    let mut code_signal_lines = 0usize;
+    let mut indented_lines = 0usize;
+    let mut continuation_lines = 0usize;
+    let mut has_sentence_punct = false;
+    for line in lines {
+        let text = line.text();
+        let trimmed = text.trim();
+        let fs = line.font_size.0.max(8.0);
+        if line.bbox.left.0 - min_left >= fs * 1.4 {
+            indented_lines += 1;
+        }
+        if line_has_code_syntax(trimmed) {
+            code_signal_lines += 1;
+        }
+        if trimmed.chars().next().is_some_and(char::is_lowercase)
+            || trimmed.ends_with('-')
+            || line.ends_with_pdf_hyphen()
+        {
+            continuation_lines += 1;
+        }
+        if trimmed.contains(", ") || trimmed.contains(". ") || trimmed.ends_with('.') {
+            has_sentence_punct = true;
+        }
+        for word in trimmed.split_whitespace() {
+            total_words += 1;
+            let core = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+            let alpha_count = core.chars().filter(|c| c.is_alphabetic()).count();
+            let has_lower = core.chars().any(char::is_lowercase);
+            if alpha_count >= 2
+                && has_lower
+                && core
+                    .chars()
+                    .all(|c| c.is_alphabetic() || c == '-' || c == '\'')
+            {
+                prose_words += 1;
+            }
+        }
+    }
+    total_words >= 18
+        && total_words * 2 >= lines.len() * 9
+        && prose_words * 10 >= total_words * 7
+        && code_signal_lines * 10 <= lines.len()
+        && indented_lines * 4 < lines.len()
+        && (continuation_lines >= 2 || has_sentence_punct)
+}
+
+fn line_has_code_syntax(trimmed: &str) -> bool {
+    if trimmed.contains(['{', '}', ';', '`', '\\'])
+        || trimmed.contains("->")
+        || trimmed.contains("=>")
+        || trimmed.contains("::")
+        || trimmed.contains("==")
+        || trimmed.contains("!=")
+        || trimmed.contains("//")
+        || trimmed.contains("/*")
+        || trimmed.contains("#include")
+        || trimmed.contains("http://")
+        || trimmed.contains("https://")
+    {
+        return true;
+    }
+    let prefixes = [
+        "def ", "fn ", "let ", "const ", "var ", "class ", "struct ", "enum ", "impl ", "pub ",
+        "import ", "from ", "return ", "if (", "for (", "while (", "switch ", "elif ", "#!",
+        ">>> ", "$ ", "SELECT ", "INSERT ", "UPDATE ", "CREATE ",
+    ];
+    if prefixes.iter().any(|p| trimmed.starts_with(p)) {
+        return true;
+    }
+    trimmed.split_whitespace().any(|w| {
+        let clean = w.trim_matches(|c: char| matches!(c, ',' | '.' | '(' | ')' | ':' | '"'));
+        clean.contains('_') && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 fn join_code_lines(lines: &[TextLine]) -> String {

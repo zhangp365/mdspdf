@@ -285,6 +285,7 @@ pub(super) fn finalize_single_table(
         table.is_text_block = true;
     } else {
         detect_header_rows(&mut table, double_rule_ys, ctx.rects);
+        super::normalize::prune_phantom_empty_rows(&mut table);
     }
     super::currency::compact_currency_columns(&mut table);
     table

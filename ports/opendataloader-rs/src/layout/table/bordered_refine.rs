@@ -946,7 +946,15 @@ fn validate_subcol_partition(
             }
         }
     }
-    let min_multi = if lines.len() >= 4 {
+    let single_banner_rows = distinct_rows
+        .iter()
+        .filter(|&&r| {
+            let row_lines: Vec<&SubColLine> = lines.iter().filter(|l| l.row_idx == r).collect();
+            row_lines.len() == 1 && row_lines[0].tokens.len() == 1
+        })
+        .count();
+    let effective_rows = distinct_rows.len().saturating_sub(single_banner_rows);
+    let min_multi = if effective_rows >= 4 {
         3.min(lines.len())
     } else {
         2
@@ -954,7 +962,7 @@ fn validate_subcol_partition(
     if multi_sub_lines < min_multi || multi_sub_lines * 10 < lines.len() * 4 {
         return false;
     }
-    if distinct_rows.len() >= 4 {
+    if effective_rows >= 4 {
         return multi_rows.len() >= 3 && multi_rows.len() * 10 >= distinct_rows.len() * 4;
     }
     true

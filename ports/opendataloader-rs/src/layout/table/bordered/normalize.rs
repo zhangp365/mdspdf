@@ -556,3 +556,218 @@ fn sort_input_items(items: &mut [TableInputItem]) {
             .then_with(|| a.bbox().left.0.total_cmp(&b.bbox().left.0))
     });
 }
+
+pub(super) fn prune_phantom_empty_rows(table: &mut Table) {
+    collapse_phantom_leading_header_row(table);
+    let row_count = table.row_count();
+    if row_count <= 2 || table.y_coords.len() != row_count + 1 {
+        return;
+    }
+    let header_non_empty_rows = (0..row_count)
+        .filter(|&r| table.rows[r].is_header_row && !row_starts_only_empty_cells(table, r))
+        .count();
+    let mut drop_rows = vec![false; row_count];
+    let mut dropped = 0usize;
+    for (r, slot) in drop_rows.iter_mut().enumerate() {
+        if !row_starts_only_empty_cells(table, r) {
+            continue;
+        }
+        let has_spanning_above = table
+            .cells
+            .iter()
+            .any(|c| c.row < r && c.row + c.row_span > r);
+        let is_phantom_header = table.rows[r].is_header_row && header_non_empty_rows >= 1;
+        if is_phantom_header || has_spanning_above {
+            *slot = true;
+            dropped += 1;
+        }
+    }
+    if dropped == 0 || row_count - dropped < 2 {
+        return;
+    }
+    if let Some(rebuilt) = rebuild_table_dropping_rows(table, &drop_rows)
+        && rebuilt.verify_topology()
+    {
+        *table = rebuilt;
+    }
+}
+
+fn collapse_phantom_leading_header_row(table: &mut Table) {
+    if table.row_count() <= 2
+        || table.y_coords.len() != table.row_count() + 1
+        || !table.rows[0].is_header_row
+        || !table.rows[1].is_header_row
+    {
+        return;
+    }
+    let mut has_spanning = false;
+    let mut has_empty_single = false;
+    for cell in table.cells.iter().filter(|c| c.row == 0) {
+        if cell.row_span > 1 {
+            has_spanning = true;
+        } else if cell_is_empty(cell) {
+            has_empty_single = true;
+        } else {
+            return;
+        }
+    }
+    if !has_spanning || !has_empty_single {
+        return;
+    }
+    let mut shifted = table.clone();
+    for cell in &mut shifted.cells {
+        if cell.row == 0 && cell.row_span > 1 {
+            cell.row = 1;
+            cell.row_span -= 1;
+        }
+    }
+    let mut drop_rows = vec![false; shifted.row_count()];
+    drop_rows[0] = true;
+    if let Some(rebuilt) = rebuild_table_dropping_rows(&shifted, &drop_rows)
+        && rebuilt.verify_topology()
+    {
+        *table = rebuilt;
+    }
+}
+
+fn row_starts_only_empty_cells(table: &Table, row_idx: usize) -> bool {
+    table
+        .cells
+        .iter()
+        .filter(|c| c.row == row_idx)
+        .all(cell_is_empty)
+}
+
+fn cell_is_empty(cell: &TableCell) -> bool {
+    cell.contents.iter().all(|node| match node {
+        LayoutNode::Image(_) | LayoutNode::Figure(_) | LayoutNode::Table(_) => false,
+        _ => node.text().trim().is_empty(),
+    })
+}
+
+fn rebuild_table_dropping_rows(table: &Table, drop_rows: &[bool]) -> Option<Table> {
+    let mut new_row_of: Vec<Option<usize>> = vec![None; table.row_count()];
+    let mut new_row_count = 0usize;
+    for (r, &dropped) in drop_rows.iter().enumerate() {
+        if !dropped {
+            new_row_of[r] = Some(new_row_count);
+            new_row_count += 1;
+        }
+    }
+    let first_kept = drop_rows.iter().position(|&d| !d)?;
+    let mut new_y_coords = Vec::with_capacity(new_row_count + 1);
+    let mut new_y_widths = Vec::with_capacity(new_row_count + 1);
+    new_y_coords.push(table.y_coords[first_kept]);
+    new_y_widths.push(table.y_widths.get(first_kept).copied().unwrap_or(0.0));
+    for (r, &dropped) in drop_rows.iter().enumerate() {
+        if !dropped {
+            new_y_coords.push(table.y_coords[r + 1]);
+            new_y_widths.push(table.y_widths.get(r + 1).copied().unwrap_or(0.0));
+        }
+    }
+    let remapped =
+        remap_cells_dropping_rows(table, drop_rows, &new_row_of, &new_y_coords, new_row_count)?;
+    let new_rows =
+        build_remapped_rows(table, drop_rows, &new_row_of, &new_y_coords, &remapped.grid)?;
+    Some(Table {
+        id: table.id,
+        page: table.page,
+        end_page: table.end_page,
+        bbox: BBox::new(
+            table.bbox.left.0,
+            new_y_coords[new_row_count],
+            table.bbox.right.0,
+            new_y_coords[0],
+        ),
+        col_count: table.col_count(),
+        x_coords: table.x_coords.clone(),
+        y_coords: new_y_coords,
+        x_widths: table.x_widths.clone(),
+        y_widths: new_y_widths,
+        page_segments: table.page_segments.clone(),
+        rows: new_rows,
+        cells: remapped.cells,
+        is_borderless: table.is_borderless,
+        is_text_block: table.is_text_block,
+        level: table.level,
+        previous_table_id: table.previous_table_id,
+        next_table_id: table.next_table_id,
+    })
+}
+
+struct RemappedGrid {
+    cells: Vec<TableCell>,
+    grid: Vec<Vec<Option<CellId>>>,
+}
+
+fn remap_cells_dropping_rows(
+    table: &Table,
+    drop_rows: &[bool],
+    new_row_of: &[Option<usize>],
+    new_y_coords: &[f32],
+    new_row_count: usize,
+) -> Option<RemappedGrid> {
+    let col_count = table.col_count();
+    let mut new_cells: Vec<TableCell> = Vec::with_capacity(table.cells.len());
+    let mut grid: Vec<Vec<Option<CellId>>> = vec![vec![None; col_count]; new_row_count];
+    for cell in &table.cells {
+        if drop_rows[cell.row] {
+            continue;
+        }
+        let nr = new_row_of[cell.row]?;
+        let nspan = (cell.row..cell.row + cell.row_span)
+            .filter(|&rr| !drop_rows[rr])
+            .count()
+            .max(1);
+        let mut updated = cell.clone();
+        updated.row = nr;
+        updated.row_span = nspan;
+        updated.bbox = BBox::new(
+            cell.bbox.left.0,
+            new_y_coords[nr + nspan],
+            cell.bbox.right.0,
+            new_y_coords[nr],
+        );
+        let cid = CellId::new(new_cells.len());
+        new_cells.push(updated);
+        for grid_row in grid.iter_mut().skip(nr).take(nspan) {
+            for slot in grid_row.iter_mut().skip(cell.col).take(cell.col_span) {
+                *slot = Some(cid);
+            }
+        }
+    }
+    Some(RemappedGrid {
+        cells: new_cells,
+        grid,
+    })
+}
+
+fn build_remapped_rows(
+    table: &Table,
+    drop_rows: &[bool],
+    new_row_of: &[Option<usize>],
+    new_y_coords: &[f32],
+    grid: &[Vec<Option<CellId>>],
+) -> Option<Vec<TableRow>> {
+    let mut new_rows = Vec::with_capacity(grid.len());
+    for (old_r, &dropped) in drop_rows.iter().enumerate() {
+        if dropped {
+            continue;
+        }
+        let nr = new_row_of[old_r]?;
+        let cell_ids: Option<Vec<CellId>> = grid[nr].iter().copied().collect();
+        new_rows.push(TableRow {
+            id: table.rows[old_r].id,
+            row_index: nr,
+            bbox: BBox::new(
+                table.bbox.left.0,
+                new_y_coords[nr + 1],
+                table.bbox.right.0,
+                new_y_coords[nr],
+            ),
+            cell_ids: cell_ids?,
+            is_header_row: table.rows[old_r].is_header_row,
+        });
+    }
+    Some(new_rows)
+}

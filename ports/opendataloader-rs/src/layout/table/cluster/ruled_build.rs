@@ -467,6 +467,19 @@ pub(super) fn collect_segment_metadata(
     (double_rule_ys, used_line_indices)
 }
 
+fn span_vertical_anchor_y(span: &StyledSpan) -> f32 {
+    let fs = span.font_size.0;
+    if fs > 0.0
+        && span.bbox.height().0 > fs * 1.8
+        && span.baseline.0 >= span.bbox.bottom.0
+        && span.baseline.0 <= span.bbox.top.0
+    {
+        (span.baseline.0 + fs * 0.3).min(span.bbox.top.0)
+    } else {
+        span.bbox.center().1.0
+    }
+}
+
 pub(super) fn collect_spans_in_y_range(
     spans: &[StyledSpan],
     left: f32,
@@ -477,8 +490,9 @@ pub(super) fn collect_spans_in_y_range(
     spans
         .iter()
         .filter(|s| {
-            let (cx, cy) = s.bbox.center();
-            cy.0 >= bot_y - 1.0 && cy.0 <= top_y + 1.0 && cx.0 >= left && cx.0 <= right
+            let cx = s.bbox.center().0.0;
+            let cy = span_vertical_anchor_y(s);
+            cy >= bot_y - 1.0 && cy <= top_y + 1.0 && cx >= left && cx <= right
         })
         .cloned()
         .collect()
@@ -494,11 +508,12 @@ pub(super) fn find_header_band_above_rule(
     let above: Vec<StyledSpan> = spans
         .iter()
         .filter(|s| {
-            let (cx, cy) = s.bbox.center();
-            cy.0 > rule_y + 0.5
-                && cy.0 <= rule_y + (s.font_size.0 * 3.0).max(32.0)
-                && cx.0 >= left
-                && cx.0 <= right
+            let cx = s.bbox.center().0.0;
+            let cy = span_vertical_anchor_y(s);
+            cy > rule_y + 0.5
+                && cy <= rule_y + (s.font_size.0 * 3.0).max(32.0)
+                && cx >= left
+                && cx <= right
         })
         .cloned()
         .collect();
@@ -866,22 +881,23 @@ fn append_header_rule_slot(
     let has_sub = sub_rules
         .iter()
         .any(|sr| sr.y < upper_y - 1.0 && sr.y > lower_y + 1.0);
-    if has_sub && slot_bands.len() >= 2 {
+    if slot_bands.len() >= 2 {
         let mut owned_header: Vec<RowBand> = slot_bands.iter().map(|b| (*b).clone()).collect();
-        let orig_len = owned_header.len();
-        let header_rows = multirow::collapse_centered_multirow_headers(
-            &mut owned_header,
-            orig_len,
-            cols,
-            sub_rules,
-        );
-        append_owned_slot_records(owned_header, upper_y, lower_y, grouped, y_coords);
-        header_rows
-    } else {
-        grouped.push(merge_row_band_slice(slot_bands));
-        y_coords.push(lower_y);
-        1
+        if has_sub || multirow::header_has_multilevel_parent_span(&owned_header, cols) {
+            let orig_len = owned_header.len();
+            let header_rows = multirow::collapse_centered_multirow_headers(
+                &mut owned_header,
+                orig_len,
+                cols,
+                sub_rules,
+            );
+            append_owned_slot_records(owned_header, upper_y, lower_y, grouped, y_coords);
+            return header_rows;
+        }
     }
+    grouped.push(merge_row_band_slice(slot_bands));
+    y_coords.push(lower_y);
+    1
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1074,21 +1090,25 @@ pub(super) fn merge_wrapped_body_bands(
                 .iter()
                 .all(|r| r.bbox.left.0 > cols[0].right + 4.0);
         if idx > header_rows
-            && (band.runs.len() == 1 || (sparse_two_col_cont && only_right_col))
             && let Some(prev) = out.last_mut()
             && prev.runs.len() >= 2
         {
             let ref_base = prev_last_baseline.unwrap_or(prev.baseline);
             let gap = (ref_base - band.baseline).max(0.0);
-            if should_merge_single_run_continuation(
-                prev,
-                &band,
-                cols,
-                gap,
-                median_gap,
-                only_right_col,
-                sparse_two_col_cont,
-            ) {
+            let single_merge = (band.runs.len() == 1 || (sparse_two_col_cont && only_right_col))
+                && should_merge_single_run_continuation(
+                    prev,
+                    &band,
+                    cols,
+                    gap,
+                    median_gap,
+                    only_right_col,
+                    sparse_two_col_cont,
+                );
+            let multi_merge = !single_merge
+                && band.runs.len() >= 2
+                && should_merge_multicol_wrapped_continuation(prev, &band, cols, gap, median_gap);
+            if single_merge || multi_merge {
                 prev_last_baseline = Some(band.baseline);
                 prev.bottom_y = prev.bottom_y.min(band.bottom_y);
                 prev.runs.extend(band.runs);
@@ -1100,6 +1120,144 @@ pub(super) fn merge_wrapped_body_bands(
         out.push(band);
     }
     out
+}
+
+fn should_merge_multicol_wrapped_continuation(
+    prev: &RowBand,
+    band: &RowBand,
+    cols: &[ColInterval],
+    gap: f32,
+    median_gap: f32,
+) -> bool {
+    if cols.len() < 3 {
+        return false;
+    }
+    let prev_occ = occupied_col_indices(prev, cols);
+    let curr_occ = occupied_col_indices(band, cols);
+    if curr_occ.len() < 2
+        || curr_occ.len() >= prev_occ.len()
+        || !curr_occ.iter().all(|c| prev_occ.contains(c))
+    {
+        return false;
+    }
+    let tight_gap = (median_gap > 0.0 && gap < median_gap * 0.85) || gap <= band.font_size * 1.45;
+    if !tight_gap || gap > band.font_size * 1.9 {
+        return false;
+    }
+    let has_new_record_anchor = band.runs.iter().any(|r| {
+        let t = r.text.trim();
+        looks_numeric_cell(t) || looks_like_date_anchor(t)
+    });
+    if has_new_record_anchor {
+        return false;
+    }
+    let missing_cols: Vec<usize> = prev_occ
+        .iter()
+        .copied()
+        .filter(|c| !curr_occ.contains(c))
+        .collect();
+    let prev_missing_is_anchor = missing_cols.iter().any(|&c| {
+        prev.runs.iter().any(|r| {
+            let cx = r.bbox.center().0.0;
+            cx >= cols[c].left - 2.0
+                && cx <= cols[c].right + 2.0
+                && (looks_numeric_or_quantity_cell(r.text.trim())
+                    || looks_like_date_anchor(r.text.trim()))
+        })
+    });
+    if !prev_missing_is_anchor {
+        return false;
+    }
+    curr_occ
+        .iter()
+        .any(|&c| col_pair_looks_like_wrapped_continuation(prev, band, cols[c]))
+}
+
+fn looks_like_date_anchor(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let has_month = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "jan ",
+        "feb ",
+        "mar ",
+        "apr ",
+        "jun ",
+        "jul ",
+        "aug ",
+        "sep ",
+        "oct ",
+        "nov ",
+        "dec ",
+    ]
+    .iter()
+    .any(|m| lower.contains(m));
+    has_month && text.chars().any(|c| c.is_ascii_digit())
+}
+
+fn col_pair_looks_like_wrapped_continuation(
+    prev: &RowBand,
+    curr: &RowBand,
+    col: ColInterval,
+) -> bool {
+    let Some(prev_run) = prev
+        .runs
+        .iter()
+        .filter(|r| r.bbox.right.0 >= col.left - 1.0 && r.bbox.left.0 <= col.right + 1.0)
+        .max_by(|a, b| a.bbox.right.0.total_cmp(&b.bbox.right.0))
+    else {
+        return false;
+    };
+    let Some(curr_run) = curr
+        .runs
+        .iter()
+        .find(|r| r.bbox.right.0 >= col.left - 1.0 && r.bbox.left.0 <= col.right + 1.0)
+    else {
+        return false;
+    };
+    let pt = prev_run.text.trim();
+    let ct = curr_run.text.trim();
+    if pt.is_empty() || ct.is_empty() || pt.ends_with(['.', '?', '!', '。']) {
+        return false;
+    }
+    let curr_starts_cont = ct
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || matches!(c, '(' | '[' | ')'));
+    let prev_ends_hyphen = pt.ends_with('-');
+    let prev_ends_connector = pt
+        .split_whitespace()
+        .last()
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "of" | "to"
+                    | "for"
+                    | "with"
+                    | "in"
+                    | "on"
+                    | "at"
+                    | "by"
+                    | "and"
+                    | "or"
+                    | "the"
+                    | "a"
+                    | "an"
+            )
+        });
+    let unclosed_paren = pt.matches('(').count() > pt.matches(')').count();
+    curr_starts_cont || prev_ends_hyphen || prev_ends_connector || unclosed_paren
 }
 
 pub(super) fn should_merge_single_run_continuation(

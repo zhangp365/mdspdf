@@ -417,11 +417,6 @@ fn nearby_caption_lines(target: BBox, spans: &[StyledSpan]) -> Vec<String> {
             if s.is_empty() || s.is_whitespace_only() {
                 return false;
             }
-            let h_overlap =
-                s.bbox.right.0 > target.left.0 - 30.0 && s.bbox.left.0 < target.right.0 + 30.0;
-            if !h_overlap {
-                return false;
-            }
             let above = s.bbox.bottom.0 >= target.top.0 - 2.0
                 && s.bbox.bottom.0 <= target.top.0 + FIG_CAPTION_GAP;
             let below = s.bbox.top.0 <= target.bottom.0 + 2.0
@@ -448,13 +443,29 @@ fn nearby_caption_lines(target: BBox, spans: &[StyledSpan]) -> Vec<String> {
             lines.push((span.baseline.0, span.font_size.0, vec![span]));
         }
     }
-    lines
-        .into_iter()
-        .map(|(_, _, mut row)| {
-            row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-            join_line_spans(&row)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (_, _, mut row) in lines {
+        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let mut start = 0usize;
+        for i in 1..=row.len() {
+            let split = i == row.len()
+                || row[i].bbox.left.0 - row[i - 1].bbox.right.0
+                    > (row[i].font_size.0.max(row[i - 1].font_size.0) * 4.0).max(36.0);
+            if split {
+                let seg = &row[start..i];
+                let seg_l = seg[0].bbox.left.0;
+                let seg_r = seg
+                    .iter()
+                    .map(|s| s.bbox.right.0)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if seg_r > target.left.0 - 30.0 && seg_l < target.right.0 + 30.0 {
+                    out.push(join_line_spans(seg));
+                }
+                start = i;
+            }
+        }
+    }
+    out
 }
 
 fn join_line_spans(spans: &[&StyledSpan]) -> String {

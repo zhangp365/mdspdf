@@ -281,7 +281,10 @@ pub(super) fn is_compact_numeric_body_gutter(
 ) -> bool {
     let mut right_lefts = Vec::new();
     let mut right_rights = Vec::new();
+    let mut left_rights = Vec::new();
+    let mut left_num_right_lefts = Vec::new();
     let mut numeric_right = 0usize;
+    let mut numeric_left = 0usize;
     let mut both_sides = 0usize;
     for band in active {
         let l_tok = band
@@ -301,18 +304,35 @@ pub(super) fn is_compact_numeric_body_gutter(
             continue;
         }
         both_sides += 1;
+        let l_str = lt.text.trim();
         let r_str = rt.text.trim();
         if !r_str.starts_with(['(', '[']) && looks_numeric_or_quantity_cell(r_str) {
             numeric_right += 1;
             right_lefts.push(rt.bbox.left.0);
             right_rights.push(rt.bbox.right.0);
         }
+        if !l_str.starts_with(['(', '['])
+            && !r_str.starts_with(['(', '['])
+            && !l_str.ends_with('/')
+            && !r_str.starts_with('/')
+            && looks_numeric_cell(l_str)
+        {
+            numeric_left += 1;
+            left_rights.push(lt.bbox.right.0);
+            left_num_right_lefts.push(rt.bbox.left.0);
+        }
     }
-    both_sides >= 2
+    let right_anchored = both_sides >= 2
         && numeric_right >= 2
         && numeric_right * 4 >= both_sides * 3
         && (best_alignment_ratio(&right_lefts, 2.5) >= 0.70
-            || best_alignment_ratio(&right_rights, 2.5) >= 0.70)
+            || best_alignment_ratio(&right_rights, 2.5) >= 0.70);
+    let left_anchored = both_sides >= 3
+        && numeric_left >= 3
+        && numeric_left * 4 >= both_sides * 3
+        && best_alignment_ratio(&left_rights, 2.5) >= 0.75
+        && best_alignment_ratio(&left_num_right_lefts, 2.5) >= 0.75;
+    right_anchored || left_anchored
 }
 
 pub(super) fn gutter_looks_like_false_split(
@@ -440,7 +460,8 @@ pub(super) fn tokens_split_at_col_boundary(
     let l_str = left_tok.text.trim();
     let r_str = right_tok.text.trim();
     let numeric_boundary = !r_str.starts_with(['(', '['])
-        && looks_numeric_or_quantity_cell(r_str)
+        && (looks_numeric_or_quantity_cell(r_str)
+            || (!l_str.starts_with(['(', '[']) && looks_numeric_cell(l_str)))
         && !is_cluster_formula_or_list_split(l_str, r_str);
     let min_gap = if numeric_boundary {
         (fs * 0.36).max(3.4 * scale)
@@ -810,10 +831,23 @@ pub(super) fn coalesce_row_runs(row: &[&StyledSpan]) -> RowBand {
     let mut fs_sum = 0.0f32;
 
     for &span in row {
-        top_y = top_y.max(span.bbox.top.0);
-        bottom_y = bottom_y.min(span.bbox.bottom.0);
+        let fs = span.font_size.0;
+        let (eff_bottom, eff_top) = if fs > 0.0
+            && span.bbox.height().0 > fs * 1.8
+            && span.baseline.0 >= span.bbox.bottom.0
+            && span.baseline.0 <= span.bbox.top.0
+        {
+            (
+                span.bbox.bottom.0.max(span.baseline.0 - fs * 0.35),
+                span.bbox.top.0.min(span.baseline.0 + fs * 0.95),
+            )
+        } else {
+            (span.bbox.bottom.0, span.bbox.top.0)
+        };
+        top_y = top_y.max(eff_top);
+        bottom_y = bottom_y.min(eff_bottom);
         baseline_sum += span.baseline.0;
-        fs_sum += span.font_size.0;
+        fs_sum += fs;
         let token = token_run_from_span(span);
         raw_tokens.push(token.clone());
         let merge_gap = cell_merge_gap(span.font_size.0);

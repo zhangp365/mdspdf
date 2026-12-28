@@ -407,6 +407,11 @@ pub(super) fn header_has_multilevel_parent_span(header: &[RowBand], cols: &[ColI
     }
     if header.len() >= 3 {
         let bottom = header.last().unwrap();
+        if top.runs.iter().enumerate().any(|(idx, run)| {
+            infer_unruled_parent_col_span(run, idx, &top.runs, bottom, cols).is_some()
+        }) {
+            return true;
+        }
         return top_has_centered_parent_over_bottom(top, bottom, cols);
     }
     false

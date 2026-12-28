@@ -1308,6 +1308,11 @@ fn are_adjacent_code_paragraphs(prev: &Paragraph, next: &Paragraph) -> bool {
     if prev.page != next.page {
         return false;
     }
+    let horizontally_disjoint =
+        prev.bbox.right.0 < next.bbox.left.0 - 12.0 || next.bbox.right.0 < prev.bbox.left.0 - 12.0;
+    if horizontally_disjoint {
+        return false;
+    }
     let font = prev
         .font_size()
         .value()
