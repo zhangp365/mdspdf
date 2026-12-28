@@ -565,23 +565,7 @@ fn different_lines_probability(
     if prev.paragraph.is_hidden != next.paragraph.is_hidden {
         return 0.0;
     }
-    let next_line = next.first_line();
-    let uniform_bold = |line: &TextLine| {
-        line.spans
-            .iter()
-            .filter(|s| !s.is_whitespace_only())
-            .all(|s| s.is_bold)
-    };
-    if next.lines_len() == 1
-        && uniform_bold(next_line)
-        && !uniform_bold(prev.last_line())
-        && next_line.font_size.0 >= prev.last_line().font_size.0 * 0.95
-        && next_line.text().split_whitespace().count() <= 10
-        && !next_line
-            .text()
-            .trim_end()
-            .ends_with(['.', '。', ',', '，', ';', '；'])
-    {
+    if is_standalone_heading_break(prev, next) {
         return 0.0;
     }
     if is_toc_entry_line(prev.last_line())
@@ -612,6 +596,79 @@ fn different_lines_probability(
         }
         _ => 0.0,
     }
+}
+
+fn is_standalone_heading_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
+    let prev_line = prev.last_line();
+    let next_line = next.first_line();
+    let prev_bold = is_uniform_bold_line(prev_line);
+    let next_bold = is_uniform_bold_line(next_line);
+    if next.lines_len() == 1
+        && next_bold
+        && !prev_bold
+        && next_line.font_size.0 >= prev_line.font_size.0 * 0.95
+        && is_short_heading_candidate_line(next_line)
+    {
+        return true;
+    }
+    if prev.lines_len() != 1 || !is_short_heading_candidate_line(prev_line) {
+        return false;
+    }
+    let next_text = next_line.text();
+    let next_trimmed = next_text.trim_start();
+    if next_trimmed.chars().next().is_some_and(char::is_lowercase) {
+        return false;
+    }
+    if prev_bold && !next_bold && prev_line.font_size.0 >= next_line.font_size.0 * 0.95 {
+        return true;
+    }
+    let prev_caps = is_all_caps_heading_line(prev_line);
+    let next_caps = is_all_caps_heading_line(next_line);
+    let prev_max_fs = prev_line
+        .spans
+        .iter()
+        .map(|s| s.font_size.0)
+        .fold(prev_line.font_size.0, f32::max);
+    prev_caps
+        && !next_caps
+        && (prev_max_fs >= next_line.font_size.0 * 1.15
+            || (prev_line.bbox.left.0 - next_line.bbox.left.0).abs() >= next_line.font_size.0 * 1.5)
+}
+
+fn is_uniform_bold_line(line: &TextLine) -> bool {
+    let mut has_non_ws = false;
+    for span in &line.spans {
+        if !span.is_whitespace_only() {
+            has_non_ws = true;
+            if !span.is_bold {
+                return false;
+            }
+        }
+    }
+    has_non_ws
+}
+
+fn is_short_heading_candidate_line(line: &TextLine) -> bool {
+    let text = line.text();
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed.split_whitespace().count() <= 12
+        && !trimmed.ends_with(['.', '。', ',', '，', ';', '；', ':'])
+}
+
+fn is_all_caps_heading_line(line: &TextLine) -> bool {
+    let text = line.text();
+    let mut alpha = 0usize;
+    let mut upper = 0usize;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            alpha += 1;
+            if ch.is_uppercase() {
+                upper += 1;
+            }
+        }
+    }
+    alpha >= 4 && upper == alpha
 }
 
 fn are_close_style(prev: &IndexedBlock, next: &IndexedBlock) -> bool {

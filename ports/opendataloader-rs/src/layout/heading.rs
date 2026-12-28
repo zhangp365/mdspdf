@@ -453,15 +453,19 @@ fn is_narrative_prose_not_heading(para: &Paragraph, stats: &TextNodeStatistics) 
         return false;
     }
     let ends_sentence = trimmed.ends_with(['.', '。', ';', '；', '!', '！']);
-    if para.lines.len() <= 2 && !ends_sentence && is_heading_numbering_prefix(trimmed) {
-        return false;
-    }
+    let stripped_numbered = strip_heading_number_prefix(trimmed);
     let dominant = stats.dominant_font_size() as f32;
     let is_larger_title_font = dominant > 0.0 && para.font_size().0 >= dominant * 1.15;
-    let body_part = trimmed
-        .split_once(char::is_whitespace)
-        .filter(|(prefix, _)| is_heading_numbering_prefix(&format!("{prefix} A")))
-        .map_or(trimmed, |(_, rest)| rest);
+    let is_emphasized =
+        para.font_weight() >= 600.0 || (dominant > 0.0 && para.font_size().0 >= dominant * 1.05);
+    if para.lines.len() <= 2
+        && !ends_sentence
+        && (is_heading_numbering_prefix(trimmed)
+            || (stripped_numbered.is_some() && is_emphasized && trimmed.chars().count() < 110))
+    {
+        return false;
+    }
+    let body_part = stripped_numbered.unwrap_or(trimmed);
     let has_sentence_punct = ends_sentence || body_part.contains(". ") || body_part.contains('。');
     if para.lines.len() >= 3 {
         return !is_larger_title_font || has_sentence_punct;
@@ -470,6 +474,16 @@ fn is_narrative_prose_not_heading(para: &Paragraph, stats: &TextNodeStatistics) 
         return !is_larger_title_font || trimmed.chars().count() >= 110;
     }
     !is_larger_title_font && para.font_weight() < 600.0 && trimmed.chars().count() >= 90
+}
+
+fn strip_heading_number_prefix(trimmed: &str) -> Option<&str> {
+    if let Some((prefix, rest)) = trimmed.split_once(char::is_whitespace)
+        && (is_heading_numbering_prefix(&format!("{prefix} A"))
+            || parse_dotted_numeric_heading(trimmed).is_some())
+    {
+        return Some(rest.trim_start());
+    }
+    None
 }
 
 fn should_add_numbered_heading_bonus(para: &Paragraph) -> bool {

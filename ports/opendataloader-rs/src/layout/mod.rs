@@ -187,12 +187,19 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     } else {
         page_nodes
     };
-    let _conservation_stats = conservation::enforce_text_conservation(
+    let conservation_stats = conservation::enforce_text_conservation(
         &mut page_nodes,
         &conservation_baselines,
         config.include_header_footer,
         &mut next_id,
     );
+    if !conservation_stats.affected_slots.is_empty() {
+        for &slot in &conservation_stats.affected_slots {
+            heading::process_headings_with_stats(&mut page_nodes[slot], &doc_stats, false);
+        }
+        heading::detect_headings_levels(&mut page_nodes);
+        heading::detect_levels(&mut page_nodes);
+    }
     table::bordered::check_neighbor_tables_with_page_boxes(&mut page_nodes, &page_boxes);
     if config.merge_continuation_tables {
         table::bordered::merge_neighbor_tables(&mut page_nodes);

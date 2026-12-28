@@ -1,5 +1,6 @@
 use crate::model::{
-    BBox, Bounded, LayoutNode, NodeId, PageIndex, Paragraph, Rgba, StyledSpan, TextLine,
+    BBox, Bounded, Heading, HeadingLevel, LayoutNode, NodeId, PageIndex, Paragraph, Rgba,
+    StyledSpan, TextLine,
 };
 use std::collections::HashSet;
 
@@ -41,6 +42,7 @@ pub(crate) struct ConservationStats {
     pub restored_headings: usize,
     pub restored_prose_lines: usize,
     pub affected_pages: usize,
+    pub affected_slots: Vec<usize>,
 }
 
 pub(crate) fn capture_document_baselines(
@@ -63,13 +65,14 @@ pub(crate) fn enforce_text_conservation(
     next_id: &mut usize,
 ) -> ConservationStats {
     let mut stats = ConservationStats::default();
-    for (nodes, baseline) in page_nodes.iter_mut().zip(baselines.iter()) {
+    for (slot, (nodes, baseline)) in page_nodes.iter_mut().zip(baselines.iter()).enumerate() {
         if baseline.entries.is_empty() {
             continue;
         }
         let page_stats = enforce_page_conservation(nodes, baseline, include_header_footer, next_id);
         if page_stats.restored_headings > 0 || page_stats.restored_prose_lines > 0 {
             stats.affected_pages += 1;
+            stats.affected_slots.push(slot);
             stats.restored_headings += page_stats.restored_headings;
             stats.restored_prose_lines += page_stats.restored_prose_lines;
         }
@@ -113,12 +116,13 @@ fn enforce_page_conservation(
         }
         match entry.kind {
             BaselineKind::DisplayHeading => {
-                if !is_text_conserved(&entry.normalized, &body_norm, 0.75) {
+                let in_hf =
+                    !hf_norm.is_empty() && is_text_conserved(&entry.normalized, &hf_norm, 0.70);
+                if !in_hf && !is_text_conserved(&entry.normalized, &body_norm, 0.75) {
                     missing_headings.push(entry);
                 }
             }
             BaselineKind::BodyProse => {
-                // Small prompt/caption labels or chart source footers legitimately absorbed inside a Figure.
                 let inside_figure = nodes.iter().any(|n| {
                     matches!(n, LayoutNode::Figure(_)) && n.bbox().contains_center_of(entry.bbox)
                 });
@@ -126,9 +130,8 @@ fn enforce_page_conservation(
                     && (baseline
                         .doc_body_fs
                         .is_some_and(|body| entry.font_size < body * 0.85)
-                        || entry.is_figure_metadata);
-                // If intentionally moved to HeaderFooter (repeated running header/footer),
-                // do not treat it as silently dropped.
+                        || entry.is_figure_metadata
+                        || is_chart_axis_or_legend_text(&join_segment_text(&entry.spans)));
                 if !is_small_figure_label
                     && !is_text_conserved(&entry.normalized, &body_norm, 0.55)
                     && (hf_norm.is_empty() || !is_text_conserved(&entry.normalized, &hf_norm, 0.70))
@@ -189,7 +192,34 @@ fn build_restored_node(entry: &BaselineLine, next_id: &mut usize) -> Option<Layo
     let mut para = Paragraph::from_line(line);
     para.id = Some(NodeId(*next_id));
     *next_id += 1;
-    Some(LayoutNode::Paragraph(para))
+    if entry.kind == BaselineKind::DisplayHeading {
+        Some(LayoutNode::Heading(Heading::from_paragraph(
+            para,
+            HeadingLevel::new(1).unwrap(),
+        )))
+    } else {
+        Some(LayoutNode::Paragraph(para))
+    }
+}
+
+fn is_chart_axis_or_legend_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("左轴") || trimmed.contains("右轴") {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() >= 3
+        && tokens.iter().all(|tok| {
+            tok.chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '/' | '-' | '.' | '%' | ',' | '+' | '−'))
+        })
+    {
+        return true;
+    }
+    false
 }
 
 fn capture_page_baseline(
@@ -449,10 +479,9 @@ fn is_near_white_or_transparent(color: Rgba) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::FontSize;
     use crate::model::{
-        FigureNode, FigureOrigin, LooseBBox, PaintOrder, Pt, RotationDeg, TextFormat,
-        TextRenderMode,
+        FigureNode, FigureOrigin, FontSize, HeaderFooter, HeaderFooterKind, LooseBBox, PaintOrder,
+        Pt, RotationDeg, TextFormat, TextRenderMode,
     };
 
     fn make_span(text: &str, bbox: BBox, fs: f32) -> StyledSpan {
@@ -545,9 +574,45 @@ mod tests {
         let stats = enforce_page_conservation(&mut nodes, &baseline, false, &mut next_id);
         assert_eq!(stats.restored_headings, 1);
         assert_eq!(stats.restored_prose_lines, 2);
+        assert!(nodes.iter().any(|n| matches!(n, LayoutNode::Heading(_))));
         let combined: String = nodes.iter().map(LayoutNode::text).collect();
         assert!(combined.contains("Strategic priority 1"));
         assert!(combined.contains("nominal dimensions"));
         assert!(combined.contains("requirements listed"));
+    }
+
+    #[test]
+    fn skips_display_heading_already_in_header_footer() {
+        let page = PageIndex::from_zero_based(0);
+        let hdr = make_span(
+            "Monthly Strategy Report",
+            BBox::new(80.0, 790.0, 320.0, 812.0),
+            18.0,
+        );
+        let baseline = PageTextBaseline {
+            entries: vec![BaselineLine {
+                kind: BaselineKind::DisplayHeading,
+                page,
+                bbox: hdr.bbox,
+                font_size: hdr.font_size.0,
+                is_figure_metadata: false,
+                normalized: normalize_text(&hdr.text),
+                spans: vec![hdr.clone()],
+            }],
+            total_prose_chars: 0,
+            doc_body_fs: Some(10.0),
+        };
+        let hf_line = TextLine::from_spans(page, vec![hdr]).unwrap();
+        let mut nodes = vec![LayoutNode::HeaderFooter(HeaderFooter {
+            id: None,
+            page,
+            bbox: hf_line.bbox,
+            kind: HeaderFooterKind::Header,
+            contents: vec![LayoutNode::TextLine(hf_line)],
+        })];
+        let mut next_id = 10;
+        let stats = enforce_page_conservation(&mut nodes, &baseline, false, &mut next_id);
+        assert_eq!(stats.restored_headings, 0);
+        assert_eq!(nodes.len(), 1);
     }
 }

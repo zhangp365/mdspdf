@@ -978,7 +978,8 @@ const SINGLE_PAGE_STRONG_MIN_CHARS: usize = 60;
 const SINGLE_PAGE_MARGIN_RATIO: f32 = 0.11;
 const SINGLE_PAGE_STRICT_MARGIN_RATIO: f32 = 0.092;
 const SINGLE_PAGE_EXTREME_MARGIN_RATIO: f32 = 0.065;
-const SINGLE_PAGE_MAX_BAND_NODES: usize = 5;
+const SINGLE_PAGE_JOURNAL_FOOTER_RATIO: f32 = 0.13;
+const SINGLE_PAGE_MAX_BAND_NODES: usize = 8;
 
 struct SinglePageStats {
     total_chars: usize,
@@ -1113,10 +1114,11 @@ fn is_skippable_edge_image(
     margin_limit: f32,
     is_header: bool,
 ) -> bool {
-    let LayoutNode::Image(img) = node else {
-        return false;
+    let b = match node {
+        LayoutNode::Image(img) => img.image.bbox,
+        LayoutNode::Figure(fig) => fig.bbox,
+        _ => return false,
     };
-    let b = img.image.bbox;
     let full_page_bg =
         b.width().0 >= bounds.width().0 * 0.72 && b.height().0 >= bounds.height().0 * 0.72;
     if full_page_bg {
@@ -1160,7 +1162,10 @@ fn collect_single_page_edge_candidates(
         if dist_from_edge <= margin_limit && edge_candidates.len() < SINGLE_PAGE_MAX_BAND_NODES {
             if matches!(
                 node,
-                LayoutNode::Table(_) | LayoutNode::List(_) | LayoutNode::Image(_)
+                LayoutNode::Table(_)
+                    | LayoutNode::List(_)
+                    | LayoutNode::Image(_)
+                    | LayoutNode::Figure(_)
             ) {
                 body_boundary_y.get_or_insert(if is_header { b.top.0 } else { b.bottom.0 });
                 break;
@@ -1215,6 +1220,9 @@ fn detect_single_page_edge(
             body_boundary_y,
             stats.median_fs,
         );
+    }
+    if !is_header && stats.allow_heuristic() {
+        extend_journal_citation_footer_block(page, sorted, bounds, page_h, stats, &mut selected);
     }
     append_same_line_companions(page, &edge_candidates, &mut selected, strict_limit, stats);
     selected
@@ -1293,7 +1301,7 @@ fn classify_single_page_edge_node(node: &LayoutNode, ctx: &EdgeEvalContext<'_>) 
     let text = raw_text.trim();
     let char_count = text.chars().count();
     let is_micro_legal = !ctx.is_header
-        && fs <= median_fs * 0.65
+        && fs <= median_fs * 0.78
         && char_count <= 700
         && is_legal_disclaimer_footer(text);
     if text.is_empty() || (!is_micro_legal && char_count > 260) {
@@ -1301,10 +1309,14 @@ fn classify_single_page_edge_node(node: &LayoutNode, ctx: &EdgeEvalContext<'_>) 
     }
     let is_meta = allow_meta
         && is_running_metadata_text(text)
+        && !is_numbered_footnote_line(text, char_count)
         && fs <= (median_fs * 1.5).max(14.5)
-        && (!is_bare_url_line(text) || ctx.gap_to_body >= (median_fs * 1.1).max(10.0));
+        && (!is_bare_url_line(text)
+            || ctx.has_strong_anchor
+            || ctx.gap_to_body >= (median_fs * 1.1).max(10.0));
     let is_journal = allow_meta
         && is_journal_citation_edge_line(text, char_count)
+        && !is_numbered_footnote_line(text, char_count)
         && ctx.dist_from_edge <= ctx.strict_limit
         && fs <= (median_fs * 1.25).max(median_fs + 1.5);
     let is_footnote_or_prose = !is_meta
@@ -1367,6 +1379,24 @@ fn is_strong_single_page_edge_node(
             && is_standalone_page_number(text)
             && fs <= median_fs * 1.65
             && (ctx.dist_from_edge <= ctx.strict_limit || ctx.gap_to_body >= median_fs * 1.2));
+    let has_roman_prefix = text
+        .split_whitespace()
+        .next()
+        .is_some_and(|tok| tok.len() >= 2 && is_valid_roman_numeral(tok));
+    let is_cjk_extreme_numbered =
+        ctx.dist_from_edge <= ctx.extreme_limit && is_two_token_cjk_numbered_edge(text);
+    let numbered_gap_min = if has_roman_prefix && fs <= median_fs * 0.95 {
+        (median_fs * 0.85).max(7.0)
+    } else if is_cjk_extreme_numbered {
+        (median_fs * 0.90).max(8.0)
+    } else {
+        (median_fs * 1.35).max(12.0)
+    };
+    let numbered_fs_max = if is_cjk_extreme_numbered {
+        (median_fs * 1.25).max(median_fs + 2.0)
+    } else {
+        (median_fs * 1.15).max(median_fs + 1.2)
+    };
     let is_numbered_running = allow_heuristic
         && !is_footnote_or_prose
         && is_edge_page_numbered_running_line(
@@ -1375,8 +1405,8 @@ fn is_strong_single_page_edge_node(
             ctx.dist_from_edge <= ctx.extreme_limit,
         )
         && ctx.dist_from_edge <= ctx.strict_limit
-        && fs <= (median_fs * 1.15).max(median_fs + 1.2)
-        && ctx.gap_to_body >= (median_fs * 1.35).max(12.0);
+        && fs <= numbered_fs_max
+        && ctx.gap_to_body >= numbered_gap_min;
     let is_small_isolated = allow_heuristic
         && !is_footnote_or_prose
         && ctx.dist_from_edge <= ctx.strict_limit
@@ -1439,6 +1469,89 @@ fn is_companion_vertical_neighbor_bbox(prev_b: BBox, b: BBox, fs: f32, is_header
         (b.bottom.0 - prev_b.top.0).abs() <= fs * 1.5
     };
     same_baseline || close_vertically
+}
+
+fn extend_journal_citation_footer_block(
+    page: &[LayoutNode],
+    sorted: &[usize],
+    bounds: BBox,
+    page_h: f32,
+    stats: &SinglePageStats,
+    selected: &mut Vec<usize>,
+) {
+    let limit = page_h * SINGLE_PAGE_JOURNAL_FOOTER_RATIO;
+    let band = collect_bottom_journal_band(page, sorted, bounds, limit);
+    let Some(anchor_pos) = band.iter().position(|&idx| {
+        single_page_node_info(&page[idx]).is_some_and(|(fs, text, _)| {
+            let trimmed = text.trim();
+            let cc = trimmed.chars().count();
+            fs <= stats.median_fs * 0.88
+                && !is_numbered_footnote_line(trimmed, cc)
+                && is_journal_citation_edge_line(trimmed, cc)
+        })
+    }) else {
+        return;
+    };
+    for &idx in &band[..=anchor_pos] {
+        if !selected.contains(&idx)
+            && single_page_node_info(&page[idx]).is_some_and(|(fs, text, _)| {
+                let trimmed = text.trim();
+                fs <= stats.median_fs * 0.90
+                    && !is_numbered_footnote_line(trimmed, trimmed.chars().count())
+            })
+        {
+            selected.push(idx);
+        }
+    }
+    let mut prev_box = page[band[anchor_pos]].bbox();
+    for &idx in &band[anchor_pos + 1..] {
+        let Some((fs, text, _)) = single_page_node_info(&page[idx]) else {
+            break;
+        };
+        let trimmed = text.trim();
+        let cc = trimmed.chars().count();
+        if fs > stats.median_fs * 0.88
+            || cc > 140
+            || is_numbered_footnote_line(trimmed, cc)
+            || !is_companion_vertical_neighbor_bbox(prev_box, page[idx].bbox(), fs, false)
+        {
+            break;
+        }
+        if !selected.contains(&idx) {
+            selected.push(idx);
+        }
+        prev_box = page[idx].bbox();
+    }
+}
+
+fn collect_bottom_journal_band(
+    page: &[LayoutNode],
+    sorted: &[usize],
+    bounds: BBox,
+    limit: f32,
+) -> Vec<usize> {
+    let mut band = Vec::new();
+    for &idx in sorted.iter().rev() {
+        let node = &page[idx];
+        if is_skippable_edge_image(node, bounds, limit, false) {
+            continue;
+        }
+        let dist = (node.bbox().top.0 - bounds.bottom.0).max(0.0);
+        if dist > limit || band.len() >= SINGLE_PAGE_MAX_BAND_NODES {
+            break;
+        }
+        if matches!(
+            node,
+            LayoutNode::Table(_)
+                | LayoutNode::List(_)
+                | LayoutNode::Image(_)
+                | LayoutNode::Figure(_)
+        ) {
+            break;
+        }
+        band.push(idx);
+    }
+    band
 }
 
 fn detect_all_caps_institution_header(
@@ -1738,9 +1851,24 @@ fn is_explicit_page_number(text: &str) -> bool {
     false
 }
 
+fn is_two_token_cjk_numbered_edge(text: &str) -> bool {
+    let mut parts = text.split_whitespace();
+    let (Some(first), Some(second), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let first_cjk = first
+        .chars()
+        .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .count();
+    first_cjk >= 4 && is_short_page_int(second)
+}
+
 fn is_edge_page_numbered_running_line(text: &str, char_count: usize, is_extreme: bool) -> bool {
     if !(8..=130).contains(&char_count) || text.ends_with(['.', '?', '!', ',', ';', ':', '。']) {
         return false;
+    }
+    if is_extreme && is_two_token_cjk_numbered_edge(text) {
+        return true;
     }
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.len() < 3 {

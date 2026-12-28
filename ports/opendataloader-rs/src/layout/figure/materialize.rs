@@ -54,12 +54,13 @@ pub(super) fn consume_figures_and_build_nodes(
     filtered: &mut FilteredPage,
     used_lines: &mut [bool],
     table_nodes: &mut Vec<LayoutNode>,
-    regions: Vec<AcceptedFigureRegion>,
+    mut regions: Vec<AcceptedFigureRegion>,
     config: &LayoutConfig,
 ) -> Vec<LayoutNode> {
     if regions.is_empty() {
         return Vec::new();
     }
+    absorb_adjacent_chart_axis_labels(filtered, table_nodes, &mut regions);
     let figure_boxes: Vec<BBox> = regions.iter().map(|r| r.bbox).collect();
     let mut cls = collect_nearby_caption_roles(filtered, &figure_boxes);
     classify_column_line_roles(filtered, &regions, &figure_boxes, &mut cls);
@@ -67,6 +68,110 @@ pub(super) fn consume_figures_and_build_nodes(
     partition_spans_and_emit_captions(filtered, cls, config, &mut nodes);
     prune_consumed_figure_primitives(filtered, used_lines, table_nodes, &figure_boxes);
     nodes
+}
+
+fn absorb_adjacent_chart_axis_labels(
+    filtered: &FilteredPage,
+    table_nodes: &[LayoutNode],
+    regions: &mut [AcceptedFigureRegion],
+) {
+    let column_lines = group_spans_into_column_lines(filtered.page_box, &filtered.spans);
+    let (body_font, protected) =
+        text_guard::collect_protected_regions_with_images(&column_lines, &[]);
+    if body_font <= 0.0 {
+        return;
+    }
+    let table_boxes: Vec<BBox> = table_nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::Table(_)))
+        .map(Bounded::bbox)
+        .collect();
+    let page_area = filtered.page_box.area().max(1.0);
+    for _ in 0..2 {
+        let mut expanded_any = false;
+        for line in &column_lines {
+            let trimmed = line.text.trim();
+            if line.font_size > body_font * 0.82
+                || protected.overlaps_hard_protected(line.bbox, 0.20)
+                || caption::is_figure_caption_text(trimmed)
+                || caption::is_source_or_note_line(trimmed)
+                || !is_chart_axis_or_legend_line(trimmed)
+                || table_boxes
+                    .iter()
+                    .any(|tb| line.bbox.intersection_percent(*tb) > 0.1)
+            {
+                continue;
+            }
+            let Some(target_idx) = find_adjacent_chart_figure(line.bbox, regions, page_area) else {
+                continue;
+            };
+            let expanded = regions[target_idx].bbox.union(line.bbox);
+            let collides_table = table_boxes
+                .iter()
+                .any(|tb| expanded.intersection_percent(*tb) > 0.05);
+            let collides_protected = protected.overlaps_hard_protected(expanded, 0.15);
+            if !collides_table && !collides_protected {
+                regions[target_idx].bbox = expanded;
+                expanded_any = true;
+            }
+        }
+        if !expanded_any {
+            break;
+        }
+    }
+}
+
+fn find_adjacent_chart_figure(
+    line_box: BBox,
+    regions: &[AcceptedFigureRegion],
+    page_area: f32,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, region) in regions.iter().enumerate() {
+        let fb = region.bbox;
+        if fb.area() >= page_area * 0.70 || fb.contains_center_of(line_box) {
+            continue;
+        }
+        let h_overlap = fb.right.0.min(line_box.right.0) - fb.left.0.max(line_box.left.0);
+        let v_overlap = fb.top.0.min(line_box.top.0) - fb.bottom.0.max(line_box.bottom.0);
+        let h_gap = (line_box.left.0 - fb.right.0)
+            .max(fb.left.0 - line_box.right.0)
+            .max(0.0);
+        let v_gap = (line_box.bottom.0 - fb.top.0)
+            .max(fb.bottom.0 - line_box.top.0)
+            .max(0.0);
+        let near_vertical = h_overlap > -12.0 && h_gap <= 12.0 && v_gap <= 24.0;
+        let near_horizontal = v_overlap > -12.0 && v_gap <= 12.0 && h_gap <= 28.0;
+        if !near_vertical && !near_horizontal {
+            continue;
+        }
+        let dist = h_gap + v_gap;
+        if best.is_none_or(|(_, d)| dist < d) {
+            best = Some((idx, dist));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn is_chart_axis_or_legend_line(trimmed: &str) -> bool {
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return false;
+    }
+    if trimmed.contains("左轴")
+        || trimmed.contains("右轴")
+        || ((trimmed.contains("（%）") || trimmed.contains("(%)") || trimmed.contains("，%）"))
+            && !trimmed.ends_with(['。', '.', '；', ';']))
+    {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    !tokens.is_empty()
+        && tokens.iter().all(|tok| {
+            tok.chars().any(|c| c.is_ascii_digit())
+                && tok.chars().all(|c| {
+                    c.is_ascii_digit() || matches!(c, '/' | '-' | '.' | '%' | ',' | '+' | '−')
+                })
+        })
 }
 
 fn collect_nearby_caption_roles(

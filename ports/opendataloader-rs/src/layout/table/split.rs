@@ -179,6 +179,9 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
                 if upper_rows <= base_row + matched_depth || rows - r <= matched_depth {
                     continue;
                 }
+                if is_multi_panel_single_table(table, base_row, r) {
+                    continue;
+                }
                 if h0.len() <= 2 && caption_row.is_none() && !row_is_empty(table, r - 1) {
                     continue;
                 }
@@ -196,8 +199,14 @@ impl TableSplitDetector for RepeatedHeaderRowSplitter {
 }
 
 fn is_folded_bordered_lookup_table(table: &Table, split_col: usize) -> bool {
-    if table.is_borderless || split_col * 2 != table.col_count {
+    if split_col * 2 != table.col_count {
         return false;
+    }
+    if table.is_borderless {
+        let gap = column_content_gap(table, split_col - 1, split_col);
+        if split_col != 2 || gap >= 28.0 || gap >= table.bbox.width().0 * 0.08 {
+            return false;
+        }
     }
     let left_key = table
         .cell_at(0, 0)
@@ -221,6 +230,59 @@ fn is_folded_bordered_lookup_table(table: &Table, split_col: usize) -> bool {
             .unwrap_or_default();
         l == r
     })
+}
+
+fn is_multi_panel_single_table(table: &Table, base_row: usize, repeat_row: usize) -> bool {
+    if base_row == 0 || repeat_row == 0 || row_is_empty(table, repeat_row - 1) {
+        return false;
+    }
+    let Some(top_banner) = non_caption_panel_banner_text(table, base_row - 1) else {
+        return false;
+    };
+    let Some(sub_banner) = non_caption_panel_banner_text(table, repeat_row - 1) else {
+        return false;
+    };
+    if top_banner.is_empty() || sub_banner.is_empty() {
+        return false;
+    }
+    let prev_gap = if repeat_row >= 2 && table.y_coords.len() > repeat_row {
+        (table.y_coords[repeat_row - 2] - table.y_coords[repeat_row - 1]).abs()
+    } else {
+        0.0
+    };
+    prev_gap < 36.0
+}
+
+fn non_caption_panel_banner_text(table: &Table, row: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut origin_cells = 0usize;
+    let mut numeric_cells = 0usize;
+    for c in 0..table.col_count {
+        let Some(cell) = table.cell_at(row, c) else {
+            continue;
+        };
+        if cell.row != row || cell.col != c {
+            continue;
+        }
+        let text = cell.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        origin_cells += 1;
+        if looks_like_numeric_value(trimmed) {
+            numeric_cells += 1;
+        }
+        parts.push(trimmed.to_string());
+    }
+    if origin_cells != 1 || numeric_cells > 0 {
+        return None;
+    }
+    let joined = parts.join(" ");
+    if caption::is_caption_or_note_text(&joined) || joined.chars().count() > 64 {
+        return None;
+    }
+    Some(joined)
 }
 
 fn matches_repeated_header(
