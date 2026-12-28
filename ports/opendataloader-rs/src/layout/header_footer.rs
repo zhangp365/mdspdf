@@ -13,6 +13,8 @@ use std::collections::{BTreeSet, HashMap};
 const MAX_HEADER_FOOTER_GAP: f32 = 30.0;
 const REPEATED_MARGIN_RATIO: f32 = 0.14;
 const REPEATED_MARGIN_TOLERANCE_PT: f32 = 3.0;
+const DISPLAY_HEADING_MIN_FONT_PT: f32 = 16.0;
+const DISPLAY_HEADING_BODY_FONT_RATIO: f32 = 1.45;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct DividerLength(usize);
@@ -106,9 +108,10 @@ pub fn process_headers_and_footers_with_slots(
         .map(|page| sorted_candidate_indices(page))
         .collect();
 
-    let footer_counts = detect_counts(pages, &filtered_sorted, false);
-    let header_counts = detect_counts(pages, &filtered_sorted, true);
-    let repeated = find_repeated_margin_nodes(pages, page_boxes);
+    let doc_body_fs = document_median_font_size(pages);
+    let footer_counts = detect_counts(pages, &filtered_sorted, false, doc_body_fs);
+    let header_counts = detect_counts(pages, &filtered_sorted, true, doc_body_fs);
+    let repeated = find_repeated_margin_nodes(pages, page_boxes, doc_body_fs);
 
     for slot_idx in 0..pages.len() {
         if filtered_sorted[slot_idx].len() <= 1 {
@@ -192,9 +195,51 @@ fn is_section_qualifier(nodes: &[LayoutNode], index: usize) -> bool {
     })
 }
 
+fn document_median_font_size(pages: &[Vec<LayoutNode>]) -> Option<f32> {
+    let mut sizes: Vec<f32> = Vec::new();
+    for page in pages {
+        for node in page {
+            match node {
+                LayoutNode::TextLine(line)
+                    if !line.is_whitespace_only() && line.font_size.0 > 0.0 =>
+                {
+                    sizes.push(line.font_size.0);
+                }
+                LayoutNode::Paragraph(para)
+                    if !para.text().trim().is_empty() && para.font_size().0 > 0.0 =>
+                {
+                    sizes.push(para.font_size().0);
+                }
+                _ => {}
+            }
+        }
+    }
+    if sizes.is_empty() {
+        return None;
+    }
+    sizes.sort_by(f32::total_cmp);
+    Some(sizes[sizes.len() / 2])
+}
+
+fn is_display_heading_node(node: &LayoutNode, doc_body_fs: Option<f32>) -> bool {
+    let Some((fs, text, _, _)) = extract_hf_text_info(node) else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_explicit_page_number(trimmed) || is_standalone_page_number(trimmed)
+    {
+        return false;
+    }
+    let threshold = doc_body_fs.map_or(18.0, |body| {
+        (body * DISPLAY_HEADING_BODY_FONT_RATIO).max(DISPLAY_HEADING_MIN_FONT_PT)
+    });
+    fs >= threshold
+}
+
 fn find_repeated_margin_nodes(
     pages: &[Vec<LayoutNode>],
     page_boxes: &[Option<BBox>],
+    doc_body_fs: Option<f32>,
 ) -> Vec<RepeatedMarginNodes> {
     let mut result: Vec<_> = (0..pages.len())
         .map(|_| RepeatedMarginNodes::default())
@@ -219,7 +264,9 @@ fn find_repeated_margin_nodes(
                 LayoutNode::Table(table) if table.row_count() <= 3 => {
                     (true, margin_table_text(table))
                 }
-                LayoutNode::TextLine(line) => (false, normalize_repeated_margin_text(&line.text())),
+                LayoutNode::TextLine(line) if !is_display_heading_node(node, doc_body_fs) => {
+                    (false, normalize_repeated_margin_text(&line.text()))
+                }
                 _ => continue,
             };
             if text.trim().is_empty() {
@@ -380,7 +427,12 @@ fn compare_layout_position(a: &LayoutNode, b: &LayoutNode) -> std::cmp::Ordering
         .then_with(|| ba.right.0.total_cmp(&bb.right.0))
 }
 
-fn detect_counts(pages: &[Vec<LayoutNode>], sorted: &[Vec<usize>], is_header: bool) -> Vec<usize> {
+fn detect_counts(
+    pages: &[Vec<LayoutNode>],
+    sorted: &[Vec<usize>],
+    is_header: bool,
+    doc_body_fs: Option<f32>,
+) -> Vec<usize> {
     let mut counts = vec![0usize; pages.len()];
     let mut current_index = 0usize;
     loop {
@@ -398,8 +450,15 @@ fn detect_counts(pages: &[Vec<LayoutNode>], sorted: &[Vec<usize>], is_header: bo
             };
             let cand = pos.and_then(|idx| {
                 let node = &pages[p][list[idx]];
-                if current_index > 0
-                    && !is_adjacent_to_previous(&pages[p], list, current_index, is_header, node)
+                if is_display_heading_node(node, doc_body_fs)
+                    || (current_index > 0
+                        && !is_adjacent_to_previous(
+                            &pages[p],
+                            list,
+                            current_index,
+                            is_header,
+                            node,
+                        ))
                 {
                     None
                 } else {

@@ -34,7 +34,8 @@ pub(super) fn framed_diagrams(
         }
     }
     if result.is_empty()
-        && let Some(region) = label_dominated_figure(page, captions, table_boxes, protected_boxes)
+        && let Some(region) =
+            label_dominated_figure(page, lines, captions, table_boxes, protected_boxes)
     {
         result.push(region);
     }
@@ -106,6 +107,7 @@ fn merge_sibling_panel_frames(
 
 fn label_dominated_figure(
     page: &FilteredPage,
+    lines: &[BaseLine],
     captions: &[CaptionAnchor],
     table_boxes: &[BBox],
     protected_boxes: &[BBox],
@@ -134,6 +136,15 @@ fn label_dominated_figure(
             .iter()
             .any(|&tb| b.intersection_percent(tb) > 0.25 || tb.contains_center_of(b))
     };
+    let has_corridor_prose = lines.iter().any(|line| {
+        corridor.contains_center_of(line.bbox)
+            && !line.text.trim().is_empty()
+            && !inside_table(line.bbox)
+            && (super::is_body_prose(&line.text) || line.text.trim().chars().count() >= 45)
+    });
+    if has_corridor_prose {
+        return None;
+    }
     let labels: Vec<_> = page
         .spans
         .iter()

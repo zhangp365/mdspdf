@@ -747,3 +747,305 @@ fn cropped_figure_absorbs_internal_overlay_labels_and_keeps_outer_prose() {
     assert!(!joined.contains("Start"));
     assert!(!joined.contains("End"));
 }
+
+#[test]
+fn large_display_chapter_headings_in_top_margin_are_never_stripped_as_headers() {
+    let mut pages = Vec::new();
+    for idx in 0..4u32 {
+        let mut texts = vec![
+            make_span(
+                &format!("Strategic priority {}", idx + 1),
+                BBox::new(42.0, 728.0, 390.0, 784.0),
+                46.0,
+                0.0,
+                Rgba::BLACK,
+            ),
+            make_span(
+                "Annual Report 2025",
+                BBox::new(42.0, 810.0, 180.0, 820.0),
+                9.0,
+                0.0,
+                Rgba::BLACK,
+            ),
+        ];
+        for row in 0..6 {
+            let y = 620.0 - row as f32 * 16.0;
+            texts.push(make_span(
+                &format!(
+                    "Body paragraph line {row} on chapter page {} with normal prose.",
+                    idx + 1
+                ),
+                BBox::new(42.0, y, 520.0, y + 11.0),
+                10.5,
+                0.0,
+                Rgba::BLACK,
+            ));
+        }
+        pages.push(empty_page(idx, texts, Vec::new(), Vec::new()));
+    }
+    let doc = RawDocument {
+        page_count: 4,
+        pages,
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    for (idx, page) in analyzed.pages.iter().enumerate() {
+        let body: String = page.nodes.iter().map(LayoutNode::text).collect();
+        assert!(
+            body.contains(&format!("Strategic priority {}", idx + 1)),
+            "chapter heading dropped on page {}: {body:?}",
+            idx + 1
+        );
+        assert!(
+            !body.contains("Annual Report 2025"),
+            "small running header should still be stripped on page {}",
+            idx + 1
+        );
+    }
+}
+
+#[test]
+fn consecutive_cover_title_banners_are_not_stripped_as_running_headers() {
+    let mut pages = Vec::new();
+    for idx in 0..3u32 {
+        let mut texts = vec![
+            make_span(
+                "NIST Special Publication 800",
+                BBox::new(72.0, 750.0, 360.0, 772.0),
+                20.0,
+                0.0,
+                Rgba::BLACK,
+            ),
+            make_span(
+                "High-Performance Computing Security Overlay document body sentence.",
+                BBox::new(72.0, 520.0, 480.0, 532.0),
+                11.0,
+                0.0,
+                Rgba::BLACK,
+            ),
+            make_span(
+                "Additional body content line for median font calculation.",
+                BBox::new(72.0, 500.0, 460.0, 512.0),
+                11.0,
+                0.0,
+                Rgba::BLACK,
+            ),
+        ];
+        if idx == 2 {
+            texts.remove(0);
+        }
+        pages.push(empty_page(idx, texts, Vec::new(), Vec::new()));
+    }
+    let doc = RawDocument {
+        page_count: 3,
+        pages,
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    for idx in 0..2 {
+        let body: String = analyzed.pages[idx]
+            .nodes
+            .iter()
+            .map(LayoutNode::text)
+            .collect();
+        assert!(
+            body.contains("NIST Special Publication 800"),
+            "cover title banner dropped on page {}",
+            idx + 1
+        );
+    }
+}
+
+#[test]
+fn label_dominated_figure_does_not_swallow_page_prose_split_into_short_spans() {
+    let mut texts = Vec::new();
+    // Simulate a standards page with short spans (< 45 chars each) that assemble into full prose lines.
+    let lines_data = [
+        (
+            720.0,
+            18.0,
+            vec!["Coated abrasives — ", "Plain sheets with holes"],
+        ),
+        (670.0, 13.0, vec!["1 ", "Scope"]),
+        (
+            640.0,
+            10.5,
+            vec![
+                "This document specifies ",
+                "the nominal dimensions, ",
+                "tolerances and designation.",
+            ],
+        ),
+        (
+            622.0,
+            10.5,
+            vec![
+                "Plain sheets with holes ",
+                "are intended for use ",
+                "on sanders with dust extraction.",
+            ],
+        ),
+        (580.0, 13.0, vec!["2 ", "Normative references"]),
+        (
+            550.0,
+            10.5,
+            vec![
+                "The following documents ",
+                "are referred to in the text ",
+                "in such a way that content applies.",
+            ],
+        ),
+        (510.0, 13.0, vec!["3 ", "Terms and definitions"]),
+        (
+            480.0,
+            10.5,
+            vec![
+                "No terms and definitions ",
+                "are listed in this ",
+                "document for this clause.",
+            ],
+        ),
+        (440.0, 13.0, vec!["4 ", "Requirements"]),
+        (
+            410.0,
+            10.5,
+            vec![
+                "See Figures 1 to 8 ",
+                "and Table 1 for ",
+                "all required dimensions.",
+            ],
+        ),
+        // Extra short fragments to cross the 30-span threshold
+        (
+            370.0,
+            10.5,
+            vec![
+                "Extra ",
+                "short ",
+                "prose ",
+                "spans ",
+                "describing ",
+                "the ",
+                "abrasive ",
+                "sheet.",
+            ],
+        ),
+        (
+            350.0,
+            10.5,
+            vec![
+                "More ",
+                "short ",
+                "prose ",
+                "spans ",
+                "covering ",
+                "hole ",
+                "spacing ",
+                "rules.",
+            ],
+        ),
+        (110.0, 10.0, vec!["Figure 1 — Type A sheet"]),
+    ];
+    for (y, fs, parts) in lines_data {
+        let mut x = 42.0_f32;
+        for part in parts {
+            let w = (part.len() as f32) * fs * 0.5;
+            texts.push(make_span(
+                part,
+                BBox::new(x, y, x + w, y + fs),
+                fs,
+                0.0,
+                Rgba::BLACK,
+            ));
+            x += w + 1.0;
+        }
+    }
+    // Add >= 16 vector lines for the small diagram at the bottom (y=140..290)
+    let xs: Vec<f32> = (0..10).map(|i| 210.0 + i as f32 * 20.0).collect();
+    let ys: Vec<f32> = (0..10).map(|i| 140.0 + i as f32 * 15.0).collect();
+    let lines = table_grid_lines(&xs, &ys);
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, texts, lines, Vec::new())],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let body: String = analyzed.pages[0]
+        .nodes
+        .iter()
+        .map(LayoutNode::text)
+        .collect();
+    assert!(body.contains("Scope"), "Scope heading swallowed: {body:?}");
+    assert!(
+        body.contains("nominal dimensions"),
+        "Scope prose swallowed: {body:?}"
+    );
+    assert!(
+        body.contains("Normative references"),
+        "Normative references swallowed: {body:?}"
+    );
+    assert!(
+        body.contains("Requirements"),
+        "Requirements swallowed: {body:?}"
+    );
+}
+
+#[test]
+fn stacked_raster_text_strips_merge_into_figure_and_filter_adjacent_margin_line_numbers() {
+    let mut images = Vec::new();
+    let mut texts = Vec::new();
+    for idx in 0..8u32 {
+        let y = 640.0 - idx as f32 * 18.5;
+        images.push(ImageBox {
+            bbox: BBox::new(83.0, y, 539.5, y + 9.0),
+            pixel_width: 1900,
+            pixel_height: 36,
+            area_ratio: (456.5 * 9.0) / (595.0 * 842.0),
+            has_transparency: false,
+            paint_order: PaintOrder::new(idx + 1),
+            object_slot: Some(ImageSlot::new(idx)),
+            fingerprint: None,
+            origin: opendataloader_rs::model::ImageOrigin::Embedded,
+        });
+        texts.push(make_span(
+            &format!("{}", 59 + idx),
+            BBox::new(42.0, y, 56.0, y + 10.0),
+            10.0,
+            0.0,
+            Rgba::BLACK,
+        ));
+    }
+    // Add one heading above the stacked strips
+    texts.push(make_span(
+        "Table of Contents",
+        BBox::new(83.0, 680.0, 220.0, 694.0),
+        12.0,
+        0.0,
+        Rgba::BLACK,
+    ));
+    let doc = RawDocument {
+        page_count: 1,
+        pages: vec![empty_page(0, texts, Vec::new(), images)],
+        has_encoding_issues: false,
+    };
+    let analyzed = layout::analyze_document(&doc, &LayoutConfig::default());
+    let figure_count = analyzed.pages[0]
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, LayoutNode::Figure(_)))
+        .count();
+    let body: String = analyzed.pages[0]
+        .nodes
+        .iter()
+        .map(LayoutNode::text)
+        .collect();
+    assert_eq!(
+        figure_count, 1,
+        "stacked raster text strips should merge into one Figure"
+    );
+    assert!(body.contains("Table of Contents"));
+    assert!(
+        !body.contains("60") && !body.contains("61") && !body.contains("62"),
+        "margin line numbers aligned with raster strips should be filtered: {body:?}"
+    );
+}

@@ -136,7 +136,7 @@ fn classify_column_line_roles(
                     | crate::model::FigureOrigin::MathFormula
             ) && line.bbox.intersection_percent(region.bbox) >= 0.95
         });
-        let role = if is_small_in_image || atomic_diagram {
+        let role = if is_small_in_image || (atomic_diagram && !is_hard_protected) {
             FigureTextRole::Label
         } else {
             determine_line_figure_role(&line, is_hard_protected, regions)
@@ -303,7 +303,9 @@ fn prune_consumed_figure_primitives(
                 > 0.70
         }),
         other => {
-            if matches!(other, LayoutNode::Caption(_)) || is_body_prose(&other.text()) {
+            if matches!(other, LayoutNode::Caption(_) | LayoutNode::Heading(_))
+                || is_body_prose(&other.text())
+            {
                 return true;
             }
             let b = other.bbox();

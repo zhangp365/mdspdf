@@ -104,7 +104,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
     if config.filter_watermarks {
         filter_watermark_spans(page_box, &mut spans);
     }
-    filter_margin_line_numbers(page_box, &raw.lines, &raw.rects, &mut spans);
+    filter_margin_line_numbers(page_box, &raw.lines, &raw.rects, &images, &mut spans);
     let has_dense_math = detect_dense_math_spans(&spans);
     let replacement_char_ratio = measure_replacement_char_ratio(&spans);
     replace_undefined_characters(&mut spans, &config.replacement_char);
@@ -1357,10 +1357,19 @@ struct MarginLineNumCandidate {
     bottom: f32,
 }
 
+struct MarginPageContext<'a> {
+    page_box: BBox,
+    spans: &'a [StyledSpan],
+    images: &'a [ImageBox],
+    lines: &'a [VectorLine],
+    rects: &'a [FilledRect],
+}
+
 fn filter_margin_line_numbers(
     page_box: BBox,
     lines: &[VectorLine],
     rects: &[FilledRect],
+    images: &[ImageBox],
     spans: &mut Vec<StyledSpan>,
 ) {
     let page_w = page_box.width().0;
@@ -1372,15 +1381,15 @@ fn filter_margin_line_numbers(
     let mut left_cands = collect_margin_number_candidates(spans, page_box.left.0, left_limit);
     let mut right_cands = collect_margin_number_candidates(spans, right_limit, page_box.right.0);
     let mut drop_flags = vec![false; spans.len()];
-    mark_margin_line_number_column(&mut left_cands, spans, lines, rects, true, &mut drop_flags);
-    mark_margin_line_number_column(
-        &mut right_cands,
+    let ctx = MarginPageContext {
+        page_box,
         spans,
+        images,
         lines,
         rects,
-        false,
-        &mut drop_flags,
-    );
+    };
+    mark_margin_line_number_column(&mut left_cands, &ctx, true, &mut drop_flags);
+    mark_margin_line_number_column(&mut right_cands, &ctx, false, &mut drop_flags);
     if drop_flags.iter().any(|&d| d) {
         let mut idx = 0;
         spans.retain(|_| {
@@ -1468,9 +1477,7 @@ fn merge_adjacent_margin_digit_spans(raw: &[(usize, &StyledSpan)]) -> Vec<Margin
 
 fn mark_margin_line_number_column(
     cands: &mut [MarginLineNumCandidate],
-    spans: &[StyledSpan],
-    lines: &[VectorLine],
-    rects: &[FilledRect],
+    ctx: &MarginPageContext<'_>,
     is_left: bool,
     drop_flags: &mut [bool],
 ) {
@@ -1487,8 +1494,8 @@ fn mark_margin_line_number_column(
         };
         if run.len() < min_count
             || !has_sequential_line_number_steps(cands, &run)
-            || margin_run_belongs_to_table(cands, &run, spans, lines, rects, is_left)
-            || !margin_column_aligns_with_body(cands, &run, spans, is_left)
+            || margin_run_belongs_to_table(cands, &run, ctx.spans, ctx.lines, ctx.rects, is_left)
+            || !margin_column_aligns_with_body(cands, &run, ctx, is_left)
         {
             continue;
         }
@@ -1655,9 +1662,10 @@ fn has_sequential_line_number_steps(cands: &[MarginLineNumCandidate], group: &[u
 fn margin_column_aligns_with_body(
     cands: &[MarginLineNumCandidate],
     group: &[usize],
-    spans: &[StyledSpan],
+    ctx: &MarginPageContext<'_>,
     is_left: bool,
 ) -> bool {
+    let page_area = ctx.page_box.area().max(1.0);
     let group_edge = if is_left {
         group
             .iter()
@@ -1675,14 +1683,23 @@ fn margin_column_aligns_with_body(
         .iter()
         .filter(|&&i| {
             let cand = &cands[i];
-            spans.iter().any(|s| {
+            let has_span = ctx.spans.iter().any(|s| {
                 !s.is_hidden
                     && !s.text.trim().is_empty()
                     && ((is_left && s.bbox.left.0 > group_edge)
                         || (!is_left && s.bbox.right.0 < group_edge))
                     && s.bbox.top.0 >= cand.bottom - 2.0
                     && s.bbox.bottom.0 <= cand.top + 2.0
-            })
+            });
+            has_span
+                || ctx.images.iter().any(|img| {
+                    img.bbox.width().0 >= 80.0
+                        && img.bbox.area() < page_area * 0.85
+                        && ((is_left && img.bbox.left.0 > group_edge)
+                            || (!is_left && img.bbox.right.0 < group_edge))
+                        && img.bbox.top.0 >= cand.bottom - 4.0
+                        && img.bbox.bottom.0 <= cand.top + 4.0
+                })
         })
         .count();
     body_aligned * 2 >= group.len()
