@@ -1,7 +1,7 @@
 use anyhow::Result;
 mod encoding;
 mod render;
-use encoding::{Completion, EncodeTask, EncodingQueue};
+use encoding::{AssetOutputFormat, Completion, EncodeTask, EncodingQueue};
 use mdspdf_core::{
     BaselineReport, DocumentProbeReport, ErrorCode, ExportedImageSummary, ExtractedDocument,
     ExtractedPage, Failure, HeadingLocation, HiddenTextSummary, ImageExportOptions, ImageItem,
@@ -343,9 +343,14 @@ impl ImageAssetSink for FileAssetSink {
             self.quota_exceeded = true;
             return Err(ExtractError::Asset("image count quota exceeded".to_owned()));
         }
-        let ext = match payload.format {
-            ExportedPixelFormat::Jpeg => "jpg",
-            ExportedPixelFormat::Rgb8 | ExportedPixelFormat::Rgba8 => "png",
+        let (ext, output_format) = match payload.format {
+            ExportedPixelFormat::Jpeg => ("jpg", None),
+            ExportedPixelFormat::Rgb8 if payload.is_ocr_page => {
+                ("jpg", Some(AssetOutputFormat::Jpg))
+            }
+            ExportedPixelFormat::Rgb8 | ExportedPixelFormat::Rgba8 => {
+                ("png", Some(AssetOutputFormat::Png))
+            }
         };
         let file_name = self.next_file_name(payload.page, ext);
         let path = self.output_dir.join(&file_name);
@@ -371,6 +376,7 @@ impl ImageAssetSink for FileAssetSink {
                 self.encode_png(EncodeTask {
                     path,
                     image: payload,
+                    output_format: output_format.expect("output format"),
                 })?;
             }
         }
@@ -625,6 +631,7 @@ mod asset_tests {
             data,
             fingerprint: ImageFingerprint::new(key),
             is_vector_figure: true,
+            is_ocr_page: false,
         }
     }
 

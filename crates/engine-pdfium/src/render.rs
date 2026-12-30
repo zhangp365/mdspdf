@@ -1,4 +1,8 @@
-use super::{PdfiumEngine, encoding::write_png, to_page_indices};
+use super::{
+    PdfiumEngine,
+    encoding::{RenderEncodeTask, RenderEncodingQueue, write_rendered_image},
+    to_page_indices,
+};
 use mdspdf_core::{
     CropBox, ErrorCode, Failure, ImageFormat, MAX_OUTPUT_BYTES, MAX_OUTPUT_FILES, PageNumber,
     RenderDpi, RenderedPage, Rotation,
@@ -7,11 +11,7 @@ use opendataloader_rs::{
     model::{ExtractError, RenderCrop},
     pdfium::{RasterSource, render_pages_with_crop},
 };
-use std::{
-    fs::{self, File},
-    io::{BufWriter, Write},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 pub enum RenderDestination<'a> {
     File(&'a Path),
@@ -53,8 +53,15 @@ impl PdfiumEngine {
                 "too many output images",
             ));
         }
-        let mut rendered = Vec::with_capacity(pages.len());
+        let mut slots: Vec<Option<RenderedPage>> =
+            std::iter::repeat_with(|| None).take(pages.len()).collect();
         let mut total_bytes = 0u64;
+        let mut next_slot = 0usize;
+        let mut queue = if pages.len() > 1 {
+            Some(RenderEncodingQueue::new().map_err(output_error)?)
+        } else {
+            None
+        };
         let source = decrypted.map_or(RasterSource::File(input), RasterSource::Memory);
         let (render_crop, post_rotate_points_crop) = match (crop, rotation) {
             (Some(c @ CropBox::Normalized { .. }), Some(rot)) => (
@@ -65,16 +72,36 @@ impl PdfiumEngine {
             (Some(c), None) => (Some(to_render_crop(c)), None),
             (None, _) => (None, None),
         };
-        render_pages_with_crop(
+        let account = |slot_index: usize,
+                       page_result: Result<RenderedPage, ExtractError>,
+                       slots: &mut [Option<RenderedPage>],
+                       total_bytes: &mut u64|
+         -> Result<(), anyhow::Error> {
+            let entry = page_result.map_err(output_error)?;
+            *total_bytes = total_bytes.saturating_add(entry.bytes);
+            if *total_bytes > MAX_OUTPUT_BYTES {
+                return Err(Failure::from_code(
+                    ErrorCode::ResourceLimit,
+                    "rendered images exceed output byte quota",
+                )
+                .into());
+            }
+            slots[slot_index] = Some(entry);
+            Ok(())
+        };
+        let render_result = render_pages_with_crop(
             source,
             &to_page_indices(pages),
             dpi.into(),
             render_crop,
             |raster| {
-                let page = raster.page.one_based();
+                let slot_index = next_slot;
+                next_slot += 1;
+                let page_num = raster.page.one_based();
+                let page = PageNumber::try_from(page_num).expect("1-based page number");
                 let (path, file) = match destination {
                     RenderDestination::Directory(dir) => {
-                        let name = format!("page-{page:04}.{}", format.extension());
+                        let name = format!("page-{page_num:04}.{}", format.extension());
                         (dir.join(&name), Some(name))
                     }
                     RenderDestination::File(path) => (path.to_owned(), None),
@@ -105,38 +132,104 @@ impl PdfiumEngine {
                     height = nh;
                     owned_rgb = Some(cropped);
                 }
-                let rgb = owned_rgb.as_deref().unwrap_or(&raster.rgb);
-                write_image(&path, width, height, rgb, format).map_err(output_error)?;
-                let bytes = fs::metadata(path).map_err(output_error)?.len();
-                total_bytes = total_bytes.saturating_add(bytes);
-                if total_bytes > MAX_OUTPUT_BYTES {
-                    return Err(Failure::from_code(
-                        ErrorCode::ResourceLimit,
-                        "rendered images exceed output byte quota",
-                    )
-                    .into());
+                if let Some(q) = queue.as_mut() {
+                    while let Some(done) = q.poll() {
+                        account(done.slot_index, done.result, &mut slots, &mut total_bytes)?;
+                    }
+                    let rgb = owned_rgb.unwrap_or(raster.rgb);
+                    let task = RenderEncodeTask {
+                        slot_index,
+                        page,
+                        path,
+                        file,
+                        width,
+                        height,
+                        rgb,
+                        format,
+                    };
+                    if RenderEncodingQueue::oversized(&task) {
+                        while q.pending() {
+                            let done = q.wait().map_err(output_error)?;
+                            account(done.slot_index, done.result, &mut slots, &mut total_bytes)?;
+                        }
+                        write_rendered_image(
+                            &task.path,
+                            task.width,
+                            task.height,
+                            &task.rgb,
+                            task.format,
+                        )
+                        .map_err(output_error)?;
+                        let bytes = fs::metadata(&task.path).map_err(output_error)?.len();
+                        account(
+                            task.slot_index,
+                            Ok(RenderedPage {
+                                page: task.page,
+                                file: task.file,
+                                width: task.width,
+                                height: task.height,
+                                bytes,
+                            }),
+                            &mut slots,
+                            &mut total_bytes,
+                        )?;
+                    } else {
+                        while !q.fits(&task) {
+                            let done = q.wait().map_err(output_error)?;
+                            account(done.slot_index, done.result, &mut slots, &mut total_bytes)?;
+                        }
+                        q.submit(task).map_err(output_error)?;
+                    }
+                } else {
+                    let rgb = owned_rgb.as_deref().unwrap_or(&raster.rgb);
+                    write_rendered_image(&path, width, height, rgb, format)
+                        .map_err(output_error)?;
+                    let bytes = fs::metadata(&path).map_err(output_error)?.len();
+                    account(
+                        slot_index,
+                        Ok(RenderedPage {
+                            page,
+                            file,
+                            width,
+                            height,
+                            bytes,
+                        }),
+                        &mut slots,
+                        &mut total_bytes,
+                    )?;
                 }
-                rendered.push(RenderedPage {
-                    page: PageNumber::try_from(page).expect("1-based page number"),
-                    file,
-                    width,
-                    height,
-                    bytes,
-                });
                 Ok::<_, anyhow::Error>(())
             },
-        )
-        .map_err(|error| {
-            error.downcast::<Failure>().unwrap_or_else(|error| {
+        );
+        let mut first_err: Option<anyhow::Error> = render_result.err();
+        if let Some(mut q) = queue.take() {
+            while q.pending() {
+                match q.wait() {
+                    Ok(done) => {
+                        if let Err(err) =
+                            account(done.slot_index, done.result, &mut slots, &mut total_bytes)
+                        {
+                            first_err.get_or_insert(err);
+                        }
+                    }
+                    Err(err) => {
+                        first_err.get_or_insert(output_error(err).into());
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_err {
+            return Err(error.downcast::<Failure>().unwrap_or_else(|error| {
                 let code = match error.downcast_ref::<ExtractError>() {
                     Some(ExtractError::RenderSize { .. }) => ErrorCode::ResourceLimit,
                     Some(ExtractError::LoadFailed { .. }) => ErrorCode::InvalidInput,
                     _ => ErrorCode::EngineFailed,
                 };
                 Failure::from_code(code, format!("{error:#}"))
-            })
-        })?;
-        Ok(rendered)
+            }));
+        }
+        Ok(slots.into_iter().flatten().collect())
     }
 }
 
@@ -290,36 +383,6 @@ fn rotate_rgb(rgb: &[u8], width: u32, height: u32, rotation: Rotation) -> (u32, 
         }
         _ => (width, height, rgb.to_vec()),
     }
-}
-
-fn write_image(
-    path: &Path,
-    width: u32,
-    height: u32,
-    rgb: &[u8],
-    format: ImageFormat,
-) -> anyhow::Result<()> {
-    if format == ImageFormat::Png {
-        return Ok(write_png(path, width, height, png::ColorType::Rgb, rgb)?);
-    }
-    let mut writer = BufWriter::new(File::create(path)?);
-    match format {
-        ImageFormat::Png => unreachable!("PNG uses the shared asset encoder"),
-        ImageFormat::Jpg => jpeg_encoder::Encoder::new(&mut writer, 90).encode(
-            rgb,
-            u16::try_from(width)?,
-            u16::try_from(height)?,
-            jpeg_encoder::ColorType::Rgb,
-        )?,
-        ImageFormat::Webp => image_webp::WebPEncoder::new(&mut writer).encode(
-            rgb,
-            width,
-            height,
-            image_webp::ColorType::Rgb8,
-        )?,
-    }
-    writer.flush()?;
-    Ok(())
 }
 
 #[cfg(test)]

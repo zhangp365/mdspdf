@@ -102,6 +102,7 @@ fn write_image(image: &RawImage, raw: &Path, output: &Path) -> Result<String> {
         png::ColorType::Rgb
     });
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(png_error)?;
     writer.write_image_data(&pixels).map_err(png_error)?;
     writer.finish().map_err(png_error)?;

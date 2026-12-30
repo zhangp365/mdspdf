@@ -262,7 +262,13 @@ fn export_full_page_image(
     }
     let is_vector_figure =
         raw.stats.is_visual_only || raw.stats.text_status == PageTextStatus::VectorOutlinedText;
-    let file = write_exported_image(sink, raw.index, image, is_vector_figure)?;
+    let file = write_exported_image(
+        sink,
+        raw.index,
+        image,
+        is_vector_figure,
+        raw.stats.needs_ocr,
+    )?;
     let origin = if raw.stats.needs_ocr {
         FigureOrigin::OcrFallback
     } else {
@@ -361,7 +367,13 @@ fn export_image_node(
         return Ok(());
     }
     let image = flatten_dark_ink_rgba_over_white(image);
-    node.asset_file = Some(write_exported_image(sink, ctx.page_index, image, false)?);
+    node.asset_file = Some(write_exported_image(
+        sink,
+        ctx.page_index,
+        image,
+        false,
+        false,
+    )?);
     Ok(())
 }
 
@@ -398,6 +410,7 @@ fn try_export_raw_jpeg(
             format: ExportedPixelFormat::Jpeg,
             data: jpeg,
         },
+        false,
         false,
     )
     .map(Some)
@@ -495,6 +508,7 @@ fn export_figure_node(
                 ctx.page_index,
                 image,
                 node.is_vector_figure(),
+                false,
             )?);
             Ok(())
         }
@@ -528,7 +542,13 @@ fn export_cropped_figure(
             sink.record_skipped(ctx.page_index, "blank_image");
             return Ok(());
         }
-        node.asset_file = Some(write_exported_image(sink, ctx.page_index, image, false)?);
+        node.asset_file = Some(write_exported_image(
+            sink,
+            ctx.page_index,
+            image,
+            false,
+            false,
+        )?);
         return Ok(());
     }
     let crop = padded_crop_box(node.bbox, ctx.geometry.effective_box(), ctx.text_bounds);
@@ -551,6 +571,7 @@ fn export_cropped_figure(
         ctx.page_index,
         image,
         node.is_vector_figure(),
+        false,
     )?);
     Ok(())
 }
@@ -593,6 +614,7 @@ fn write_exported_image(
     page: PageIndex,
     image: RasterPixels,
     is_vector_figure: bool,
+    is_ocr_page: bool,
 ) -> Result<String, ExtractError> {
     let RasterPixels {
         width,
@@ -609,6 +631,7 @@ fn write_exported_image(
         data,
         fingerprint,
         is_vector_figure,
+        is_ocr_page,
     })?;
     Ok(written.file_name)
 }

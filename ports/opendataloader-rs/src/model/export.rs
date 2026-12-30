@@ -50,6 +50,7 @@ pub struct ExportImagePayload<'a> {
     pub data: &'a [u8],
     pub fingerprint: ImageFingerprint,
     pub is_vector_figure: bool,
+    pub is_ocr_page: bool,
 }
 
 /// Pixels detached from PDFium; safe to move to an encoder thread.
@@ -61,6 +62,7 @@ pub struct OwnedExportImagePayload {
     pub data: Vec<u8>,
     pub fingerprint: ImageFingerprint,
     pub is_vector_figure: bool,
+    pub is_ocr_page: bool,
 }
 
 impl OwnedExportImagePayload {
@@ -73,6 +75,7 @@ impl OwnedExportImagePayload {
             data: &self.data,
             fingerprint: self.fingerprint,
             is_vector_figure: self.is_vector_figure,
+            is_ocr_page: self.is_ocr_page,
         }
     }
 }
@@ -87,6 +90,7 @@ impl ExportImagePayload<'_> {
             data: self.data.to_vec(),
             fingerprint: self.fingerprint,
             is_vector_figure: self.is_vector_figure,
+            is_ocr_page: self.is_ocr_page,
         }
     }
 }
