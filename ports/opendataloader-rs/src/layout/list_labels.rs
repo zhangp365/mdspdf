@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// Derived in part from veraPDF-wcag-algs (https://github.com/veraPDF/veraPDF-wcag-algs),
+// licensed under MPL-2.0 (see LICENSE-MPL-2.0).
+
 use super::text_utils::{
     are_close_eps, char_slice, char_slice_from, common_end_char_len, common_start_char_len,
     first_whitespace_char_index, is_upper_case_string,

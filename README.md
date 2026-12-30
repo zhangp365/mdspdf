@@ -12,7 +12,6 @@ Read · Search · Convert · Render · Edit — native Rust + PDFium + qpdf · N
 [![CI](https://img.shields.io/github/actions/workflow/status/zhangp365/mdspdf/ci.yml?style=flat-square&logo=githubactions&label=CI)](https://github.com/zhangp365/mdspdf/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)](https://github.com/zhangp365/mdspdf/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-ea580c?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-16a34a?style=flat-square)](LICENSE)
 
 **English** | [简体中文](README_ZH.md)
 
@@ -184,7 +183,7 @@ Built with [PDFium](https://pdfium.googlesource.com/pdfium/) (via [kognitos/pdfi
 
 ## License
 
-Licensed under **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE). Corresponding source archives are published alongside each binary release.
+Licensed under **Apache License 2.0 (`Apache-2.0`)**, with file-level **Mozilla Public License 2.0 (`MPL-2.0`)** for `veraPDF-wcag-algs` derivatives in `ports/opendataloader-rs` (combined release SPDX: `Apache-2.0 AND MPL-2.0`). See [LICENSE](LICENSE) and [LICENSE-MPL-2.0](LICENSE-MPL-2.0).
 
 ## Star History
 

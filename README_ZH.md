@@ -12,7 +12,6 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/zhangp365/mdspdf/ci.yml?style=flat-square&logo=githubactions&label=CI)](https://github.com/zhangp365/mdspdf/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-4b5563?style=flat-square)](https://github.com/zhangp365/mdspdf/releases)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-ea580c?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-16a34a?style=flat-square)](LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -184,7 +183,7 @@ cargo test --locked --workspace --features mdspdf-cli/test-hooks
 
 ## 开源协议
 
-采用 **GNU General Public License v3.0 or later（`GPL-3.0-or-later`）** 开源许可，详见 [LICENSE](LICENSE)。每次发行均随二进制提供对应源码包。
+主项目采用 **Apache License 2.0（`Apache-2.0`）** 开源许可，`ports/opendataloader-rs` 中源自 `veraPDF-wcag-algs` 的若干文件采用文件级弱 Copyleft 许可 **Mozilla Public License 2.0（`MPL-2.0`）**（发行件综合 SPDX：`Apache-2.0 AND MPL-2.0`），详见 [LICENSE](LICENSE) 与 [LICENSE-MPL-2.0](LICENSE-MPL-2.0)。
 
 ## Star History
 

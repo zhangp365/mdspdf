@@ -1,4 +1,4 @@
-"""M3 GPLv3 对应源码包（主源码包 + PDFium 对应源码包）与断网重建验证。"""
+"""M3 发行源码包（主源码包 + PDFium 对应源码包）与断网重建验证。"""
 from __future__ import annotations
 
 import argparse

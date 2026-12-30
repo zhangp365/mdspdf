@@ -28,7 +28,7 @@ class NpmPackTests(unittest.TestCase):
             verify_npm_packages(npm_out, version)
 
             main_pkg = json.loads((npm_out / "cli/package.json").read_text(encoding="utf-8"))
-            self.assertEqual(main_pkg["license"], "GPL-3.0-or-later")
+            self.assertEqual(main_pkg["license"], "Apache-2.0 AND MPL-2.0")
             self.assertIn("pdf-to-markdown", main_pkg["keywords"])
             self.assertIn("@mdspdf/cli-linux-arm64-gnu", main_pkg["optionalDependencies"])
             readme = (npm_out / "cli/README.md").read_text(encoding="utf-8")

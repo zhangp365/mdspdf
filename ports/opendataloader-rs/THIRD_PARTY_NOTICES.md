@@ -7,7 +7,7 @@
 | 组件 | 锁定版本 / 提交 | 许可证 | 说明 |
 | --- | --- | --- | --- |
 | opendataloader-pdf | `2.5.24`（`3f3e6144cebb563732a5aee4432e98563390ef8d`） | Apache-2.0 | 版面分析处理器、阅读顺序、Markdown 渲染与专项回归测试移植来源；上游 `LICENSE` 与 `NOTICE` 保存在项目发行材料 `assets/licenses/upstream/` |
-| veraPDF-wcag-algs | `1.31.49`（`70903a420135c9cb86c0cd56dfa20825c7835fbc`） | GPL-3.0-or-later OR MPL-2.0 | 表格边框构网、无框聚类、列表编号检测与文本合并工具移植来源；本项目按 `GPL-3.0-or-later` 选用并同时保留 `MPL-2.0` 原文 |
+| veraPDF-wcag-algs | `1.31.49`（`70903a420135c9cb86c0cd56dfa20825c7835fbc`） | MPL-2.0（上游双许可 `GPL-3.0-or-later OR MPL-2.0`） | 表格边框构网、无框聚类、列表编号检测与文本合并工具移植来源；本项目选用 `MPL-2.0` 文件级弱 Copyleft 分支，所有衍生 Rust 源码文件顶部均标注 `SPDX-License-Identifier: MPL-2.0`，并保留 `LICENSE-MPL-2.0` 原文 |
 
 精确仓库地址、版本标签及“上游 Java 模块 → 本地 Rust 模块”映射表见同目录 [UPSTREAM.toml](UPSTREAM.toml)。
 

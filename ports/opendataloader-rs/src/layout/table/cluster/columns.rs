@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// Derived in part from veraPDF-wcag-algs (https://github.com/veraPDF/veraPDF-wcag-algs),
+// licensed under MPL-2.0 (see LICENSE-MPL-2.0).
+
 use super::*;
 
 pub(super) fn resegment_block_by_aligned_gutters(block: &[RowBand]) -> Option<Vec<RowBand>> {

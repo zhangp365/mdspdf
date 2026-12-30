@@ -184,18 +184,10 @@ def native_and_upstream_components(lock, upstream):
             "id": "verapdf-wcag-algs",
             "name": "veraPDF-wcag-algs (algorithm port upstream)",
             "version": vera["version"],
-            "license": "GPL-3.0-or-later OR MPL-2.0",
+            "license": "MPL-2.0",
             "source": vera["repository"],
             "commit": vera["commit"],
             "notices": ["upstream/veraPDF-wcag-algs-LICENSE.MPL.txt"],
-        },
-        {
-            "id": "pandoc-docx-templates",
-            "name": "Pandoc default reference.docx (template base)",
-            "version": lock["pandoc"]["minimum_version"],
-            "license": "GPL-2.0-or-later",
-            "source": lock["docx_templates"]["url"],
-            "notices": ["THIRD_PARTY_NOTICES.md"],
         },
     ]
 
@@ -212,7 +204,7 @@ def build_manifest(lock, upstream):
     )
     return {
         "schema_version": 1,
-        "project_license": "GPL-3.0-or-later",
+        "project_license": "Apache-2.0 AND MPL-2.0",
         "ready_for_m3_licenses_command": True,
         "summary_notice": "THIRD_PARTY_NOTICES.md",
         "port_notice": "ports/opendataloader-rs/THIRD_PARTY_NOTICES.md",

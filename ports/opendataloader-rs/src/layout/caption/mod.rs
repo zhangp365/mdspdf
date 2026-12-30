@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// Derived in part from veraPDF-wcag-algs (https://github.com/veraPDF/veraPDF-wcag-algs),
+// licensed under MPL-2.0 (see LICENSE-MPL-2.0).
+
 pub(crate) mod matcher;
 
 use super::text_utils::{EPSILON, FLOATING_POINT_EPS, are_close_eps, uniform_probability};

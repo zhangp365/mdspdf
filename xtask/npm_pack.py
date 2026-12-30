@@ -151,7 +151,7 @@ def _common_metadata(version: str) -> dict:
     return {
         "version": version,
         "author": "zhangp365",
-        "license": "GPL-3.0-or-later",
+        "license": "Apache-2.0 AND MPL-2.0",
         "homepage": REPO_URL,
         "repository": {"type": "git", "url": f"git+{REPO_URL}.git"},
         "bugs": {"url": f"{REPO_URL}/issues"},
@@ -210,8 +210,8 @@ def _build_main_readme(version: str) -> str:
         "- macOS arm64 Apple Silicon (`@mdspdf/cli-darwin-arm64`)\n\n"
         "## Documentation & License\n\n"
         f"- Full documentation & command reference: {REPO_URL}\n"
-        "- Licensed under **GPL-3.0-or-later**. Invoking the standalone `mdspdf` CLI in a separate subprocess "
-        "does not require the calling harness to adopt GPLv3. Complete corresponding source archives "
+        "- Licensed under **Apache-2.0** (with file-level **MPL-2.0** for `veraPDF-wcag-algs` derivatives in "
+        "`ports/opendataloader-rs`; combined SPDX: `Apache-2.0 AND MPL-2.0`). Release source archives "
         f"(`mdspdf-{version}-source.tar.gz` and PDFium source) are published alongside GitHub Release `v{version}` at "
         f"{REPO_URL}/releases/tag/v{version}.\n"
     )
@@ -226,12 +226,13 @@ def _build_platform_readme(spec: NpmPlatformSpec, version: str) -> str:
         "```bash\n"
         "npm install -g @mdspdf/cli\n"
         "```\n\n"
-        f"Documentation and corresponding GPLv3 source archives for `v{version}`: {REPO_URL}/releases/tag/v{version}\n"
+        f"Documentation and release source archives for `v{version}`: {REPO_URL}/releases/tag/v{version}\n"
     )
 
 
 def _copy_notices(repo_root: Path, pkg_dir: Path) -> None:
     shutil.copy2(repo_root / "LICENSE", pkg_dir / "LICENSE")
+    shutil.copy2(repo_root / "LICENSE-MPL-2.0", pkg_dir / "LICENSE-MPL-2.0")
     shutil.copy2(repo_root / "assets/licenses/THIRD_PARTY_NOTICES.md", pkg_dir / "THIRD_PARTY_NOTICES.md")
 
 

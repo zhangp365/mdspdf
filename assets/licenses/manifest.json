@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "project_license": "GPL-3.0-or-later",
+  "project_license": "Apache-2.0 AND MPL-2.0",
   "ready_for_m3_licenses_command": true,
   "summary_notice": "THIRD_PARTY_NOTICES.md",
   "port_notice": "ports/opendataloader-rs/THIRD_PARTY_NOTICES.md",
@@ -190,29 +190,19 @@
       "id": "verapdf-wcag-algs",
       "name": "veraPDF-wcag-algs (algorithm port upstream)",
       "version": "1.31.49",
-      "license": "GPL-3.0-or-later OR MPL-2.0",
+      "license": "MPL-2.0",
       "source": "https://github.com/veraPDF/veraPDF-wcag-algs",
       "commit": "70903a420135c9cb86c0cd56dfa20825c7835fbc",
       "notices": [
         "upstream/veraPDF-wcag-algs-LICENSE.MPL.txt"
-      ]
-    },
-    {
-      "id": "pandoc-docx-templates",
-      "name": "Pandoc default reference.docx (template base)",
-      "version": "3.10",
-      "license": "GPL-2.0-or-later",
-      "source": "https://github.com/jgm/pandoc/tree/3.10/data/docx",
-      "notices": [
-        "THIRD_PARTY_NOTICES.md"
       ]
     }
   ],
   "files": [
     {
       "path": "THIRD_PARTY_NOTICES.md",
-      "bytes": 5502,
-      "sha256": "c6a138c68553d5a85d2e7f476ff9889e15783b6b384f9c8781d5e6e62422a945"
+      "bytes": 5673,
+      "sha256": "7891d37a53c5043bdcd5dcfb94d4e7f147b3c8dfdf58ed2b6c07a623dc47fdb3"
     },
     {
       "path": "native/jpeg-LICENSE.md",

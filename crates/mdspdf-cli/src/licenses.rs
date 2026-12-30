@@ -26,7 +26,7 @@ struct LicenseManifest {
 }
 
 fn default_project_license() -> String {
-    "GPL-3.0-or-later".to_owned()
+    "Apache-2.0 AND MPL-2.0".to_owned()
 }
 
 fn default_port_notice() -> String {

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// Derived in part from veraPDF-wcag-algs (https://github.com/veraPDF/veraPDF-wcag-algs),
+// licensed under MPL-2.0 (see LICENSE-MPL-2.0).
+
 use super::*;
 
 const MIN_SINGLE_HRULE_WIDTH: f32 = 100.0;

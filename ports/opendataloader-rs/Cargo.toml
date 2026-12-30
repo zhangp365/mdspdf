@@ -2,7 +2,7 @@
 name = "opendataloader-rs"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0 AND MPL-2.0"
 description = "PDFium 原语抽取与纯 Rust 版面分析引擎"
 
 [features]

@@ -2,7 +2,7 @@
 name = "mdspdf-cli"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND MPL-2.0"
 
 [[bin]]
 name = "mdspdf"

@@ -1,6 +1,6 @@
 # mdspdf 第三方版权、许可与 NOTICE 汇总
 
-`mdspdf` 自有源码与单二进制发行件采用 **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**，许可全文见仓库根目录 [LICENSE](../../LICENSE)。
+`mdspdf` 主项目采用 **Apache License 2.0 (`Apache-2.0`)**，其中 `ports/opendataloader-rs` 内源自 `veraPDF-wcag-algs` 的若干文件采用文件级弱 Copyleft 许可 **Mozilla Public License 2.0 (`MPL-2.0`)**，完整发行件许可表达式为 **`Apache-2.0 AND MPL-2.0`**。许可全文见仓库根目录 [LICENSE](../../LICENSE)（Apache-2.0）与 [LICENSE-MPL-2.0](../../LICENSE-MPL-2.0)（MPL-2.0）。
 
 本目录（`assets/licenses/`）汇总单文件发行件直接包含或基于其移植的全部第三方组件声明、原始许可文本与修改记录，并由同目录 [manifest.json](manifest.json) 锁定文件列表、版本与 SHA-256，已由 `mdspdf licenses` 直接内嵌打包与输出。
 
@@ -47,13 +47,13 @@
 | 组件 | 锁定版本 / 提交 | 许可证 | 声明文件 |
 | --- | --- | --- | --- |
 | opendataloader-pdf | `2.5.24`（`3f3e6144`） | Apache-2.0 | `upstream/opendataloader-pdf-LICENSE.txt`, `upstream/opendataloader-pdf-NOTICE.txt` |
-| veraPDF-wcag-algs | `1.31.49`（`70903a42`） | GPL-3.0-or-later OR MPL-2.0 | 根目录 `LICENSE`（GPL-3.0-or-later）及 `upstream/veraPDF-wcag-algs-LICENSE.MPL.txt` |
+| veraPDF-wcag-algs | `1.31.49`（`70903a42`） | MPL-2.0（双许可 `GPL-3.0-or-later OR MPL-2.0`，本项目选用 `MPL-2.0`） | 根目录 `LICENSE-MPL-2.0` 及 `upstream/veraPDF-wcag-algs-LICENSE.MPL.txt` |
 
 ## 4. 内置 DOCX 参考模板与运行时外部工具
 
-- **内置 DOCX 模板**（`assets/templates/reference-default.docx`、`reference-zh.docx`）：由 `xtask/make_templates.py` 基于 Pandoc `3.10` 默认参考文档调整页面为 A4 及中文字体名称（宋体 / 黑体）生成，**不包含任何嵌入字体**；源文档许可为 GPL-2.0-or-later（见 `engines.lock` 中 `docx_templates`）。
+- **内置 DOCX 模板**（`assets/templates/reference-default.docx`、`reference-zh.docx`）：由 `xtask/make_templates.py` 从零生成的洁净室（clean-room）A4 / 中文（宋体 / 黑体）OOXML 参考模板，**不包含任何嵌入字体**，也不源自 Pandoc 默认模板，随本项目采用 `Apache-2.0`。
 - **系统 Pandoc（按需外部进程）**：`mdspdf` 不打包也不静态链接 Pandoc；仅在需要 DOCX/HTML/Markdown 互转时调用用户系统 `PATH` 中的 Pandoc `3.10+`。
-- **Rust 依赖（`Cargo.lock`）**：本项目工作区 Rust 依赖均采用与 `GPL-3.0-or-later` 兼容的 MIT / Apache-2.0 / BSD / Zlib / Unicode-3.0 许可，精确版本锁定在根目录 `Cargo.lock`；M3 发行时将同步输出完整源码归档与构建脚本。
+- **Rust 依赖（`Cargo.lock`）**：本项目工作区 Rust 依赖均采用 MIT / Apache-2.0 / BSD / Zlib / Unicode-3.0 等宽松开源许可，精确版本锁定在根目录 `Cargo.lock`。
 
 ## 5. 校验命令
 

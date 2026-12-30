@@ -275,7 +275,7 @@ def write_release_notes(
         "| --- | --- | ---: | --- |",
         *rows,
         "",
-        "## GPLv3 Corresponding Source & Verification",
+        "## Source Archives & Verification",
         "",
         f"- Main corresponding source archive (includes `cargo vendor` and qpdf/zlib/libjpeg-turbo sources): `mdspdf-{version}-source.tar.gz`",
         f"- PDFium corresponding source archive: `pdfium-{pdfium_version}-source.tar.xz`",

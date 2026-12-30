@@ -1833,8 +1833,9 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
     assert_contains_all(
         &text,
         &[
-            "GPL-3.0-or-later",
-            "GNU GENERAL PUBLIC LICENSE",
+            "Apache-2.0 AND MPL-2.0",
+            "Apache License",
+            "Mozilla Public License Version 2.0",
             "PDFium",
             "qpdf",
             "opendataloader-pdf",
@@ -1850,7 +1851,7 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
 
     let alias_json = report(&["license".as_ref()], 0);
     assert_eq!(alias_json["operation"], "licenses");
-    assert_eq!(alias_json["project"]["license"], "GPL-3.0-or-later");
+    assert_eq!(alias_json["project"]["license"], "Apache-2.0 AND MPL-2.0");
     assert_eq!(alias_json["components"], manifest["components"]);
     assert_eq!(alias_json["locked_versions"], manifest["locked_versions"]);
     let notices = alias_json["notices"].as_array().unwrap();
@@ -2039,7 +2040,7 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
     assert_contains_all(
         &summary_text,
         &[
-            "GPL-3.0-or-later",
+            "Apache-2.0 AND MPL-2.0",
             "PDFium",
             "qpdf",
             "THIRD_PARTY_NOTICES.md",
