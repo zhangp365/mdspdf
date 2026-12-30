@@ -1,23 +1,231 @@
 use super::BaseLine;
 use crate::{
     layout::{filter::FilteredPage, line::is_math_font_name},
-    model::{BBox, StyledSpan},
+    model::{BBox, LineOrientation, StyledSpan},
 };
 
-/// A display equation is rendered atomically when its mathematical typography
-/// cannot be represented by the flat inline script model. Inline prose and
-/// table expressions are excluded; small attached scripts stay searchable text.
+const MAX_EQUATION_HEIGHT_FACTOR: f32 = 7.5;
+const BARRIER_OVERLAP_LIMIT: f32 = 0.05;
+
 pub(super) fn display_regions(
     page: &FilteredPage,
     lines: &[BaseLine],
     tables: &[BBox],
+    protected_barriers: &[BBox],
 ) -> Vec<BBox> {
     let mut regions: Vec<BBox> = Vec::new();
+    let frac_seeds = collect_vector_fraction_seeds(page, lines, tables, protected_barriers);
+    for seed in frac_seeds {
+        push_or_merge_region(&mut regions, seed);
+    }
+    let nonlinear_seeds = collect_nonlinear_math_seeds(page, lines, tables, protected_barriers);
+    for seed in nonlinear_seeds {
+        push_or_merge_region(&mut regions, seed);
+    }
+    regions
+}
+
+pub(super) fn page_has_dense_math(filtered: &FilteredPage, math_regions: &[BBox]) -> bool {
+    if math_regions.len() >= 2 {
+        return true;
+    }
+    if !math_regions.is_empty() && filtered.has_dense_math {
+        return true;
+    }
+    filtered.has_dense_math && count_math_operator_chars(&filtered.spans) >= 8
+}
+
+fn count_math_operator_chars(spans: &[StyledSpan]) -> usize {
+    spans
+        .iter()
+        .flat_map(|s| s.text.chars())
+        .filter(|&ch| is_explicit_math_operator(ch))
+        .count()
+}
+
+fn is_explicit_math_operator(ch: char) -> bool {
+    matches!(
+        ch,
+        '∑' | '∏'
+            | '∫'
+            | '≤'
+            | '≥'
+            | '≠'
+            | '≈'
+            | '≡'
+            | '∈'
+            | '∉'
+            | '⊂'
+            | '⊆'
+            | '∪'
+            | '∩'
+            | '∀'
+            | '∃'
+            | '∂'
+            | '∇'
+            | '→'
+            | '⇒'
+            | '⇔'
+            | '∞'
+            | '√'
+            | '⎛'
+            | '⎜'
+            | '⎝'
+            | '⎞'
+            | '⎟'
+            | '⎠'
+    )
+}
+
+fn collect_vector_fraction_seeds(
+    page: &FilteredPage,
+    lines: &[BaseLine],
+    tables: &[BBox],
+    barriers: &[BBox],
+) -> Vec<BBox> {
+    let page_w = page.page_box.width().0.max(1.0);
+    let mut seeds = Vec::new();
+    for (idx, line) in page.lines.iter().enumerate() {
+        if line.orientation != LineOrientation::Horizontal || line.thickness.0 > 2.6 {
+            continue;
+        }
+        let lb = line.bbox();
+        let len = lb.width().0;
+        if len < 6.0 || len > page_w * 0.48 {
+            continue;
+        }
+        if tables.iter().any(|&t| t.contains_center_of(lb))
+            || barriers.iter().any(|&b| b.overlap_area(lb) > 0.0)
+            || is_parallel_table_rule(page, idx, lb)
+        {
+            continue;
+        }
+        let Some((seed_box, host_fs)) = fraction_bar_cluster(page, lines, lb, barriers) else {
+            continue;
+        };
+        let expanded = expand_equation_box(page, lines, seed_box, host_fs, tables, barriers);
+        if has_equation_relation_in_box(page, expanded)
+            && is_valid_equation_box(expanded, host_fs, tables, barriers)
+        {
+            seeds.push(expanded);
+        }
+    }
+    seeds
+}
+
+fn is_parallel_table_rule(page: &FilteredPage, self_idx: usize, bar: BBox) -> bool {
+    let bw = bar.width().0;
+    let by = bar.center().1.0;
+    let mut matching_or_enclosing = 0usize;
+    for (idx, other) in page.lines.iter().enumerate() {
+        if idx == self_idx || other.orientation != LineOrientation::Horizontal {
+            continue;
+        }
+        let ob = other.bbox();
+        let dy = (ob.center().1.0 - by).abs();
+        if !(8.0..=160.0).contains(&dy) {
+            continue;
+        }
+        let same_span = bw >= 65.0
+            && (ob.left.0 - bar.left.0).abs() <= 6.0
+            && (ob.right.0 - bar.right.0).abs() <= 6.0;
+        let enclosed_by_wider = ob.width().0 >= bw * 1.4
+            && ob.left.0 <= bar.left.0 + 6.0
+            && ob.right.0 >= bar.right.0 - 6.0;
+        if same_span || enclosed_by_wider {
+            matching_or_enclosing += 1;
+            if matching_or_enclosing >= 2 || same_span {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_equation_relation_in_box(page: &FilteredPage, bbox: BBox) -> bool {
+    page.spans.iter().any(|s| {
+        !s.is_whitespace_only() && bbox.contains_center_of(s.bbox) && has_equation_relation(&s.text)
+    })
+}
+
+fn fraction_bar_cluster(
+    page: &FilteredPage,
+    lines: &[BaseLine],
+    bar: BBox,
+    barriers: &[BBox],
+) -> Option<(BBox, f32)> {
+    let y = bar.center().1.0;
+    let mut above_spans: Vec<BBox> = Vec::new();
+    let mut below_spans: Vec<BBox> = Vec::new();
+    let mut host_fs = 0.0_f32;
+    for span in &page.spans {
+        if span.is_whitespace_only()
+            || span.bbox.horizontal_overlap(bar) <= 0.0
+            || !is_fraction_term_span(span)
+            || is_in_prose_or_barrier(span.bbox, lines, barriers)
+        {
+            continue;
+        }
+        let fs = span.font_size.0.max(6.0);
+        let max_gap = fs * 1.7;
+        if span.bbox.bottom.0 >= y - fs * 0.35 && span.bbox.bottom.0 <= y + max_gap {
+            above_spans.push(span.bbox);
+            host_fs = host_fs.max(fs);
+        } else if span.bbox.top.0 <= y + fs * 0.35 && span.bbox.top.0 >= y - max_gap {
+            below_spans.push(span.bbox);
+            host_fs = host_fs.max(fs);
+        }
+    }
+    if above_spans.is_empty() || below_spans.is_empty() {
+        return None;
+    }
+    let fs = host_fs.max(8.0);
+    if has_wide_column_gap(&above_spans, fs) || has_wide_column_gap(&below_spans, fs) {
+        return None;
+    }
+    let a = above_spans.into_iter().reduce(BBox::union)?;
+    let b = below_spans.into_iter().reduce(BBox::union)?;
+    Some((bar.union(a).union(b), fs))
+}
+
+fn has_wide_column_gap(boxes: &[BBox], fs: f32) -> bool {
+    if boxes.len() < 2 {
+        return false;
+    }
+    let mut sorted = boxes.to_vec();
+    sorted.sort_by(|a, b| a.left.0.total_cmp(&b.left.0));
+    sorted
+        .windows(2)
+        .any(|w| w[1].left.0 - w[0].right.0 > fs * 2.5)
+}
+
+fn is_fraction_term_span(span: &StyledSpan) -> bool {
+    let trimmed = span.text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 28 {
+        return false;
+    }
+    let long_words = trimmed
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 5 && w.chars().all(char::is_alphabetic))
+        .count();
+    long_words < 2
+}
+
+fn collect_nonlinear_math_seeds(
+    page: &FilteredPage,
+    lines: &[BaseLine],
+    tables: &[BBox],
+    barriers: &[BBox],
+) -> Vec<BBox> {
+    let mut seeds = Vec::new();
     let equation_lines = super::group_spans_into_lines(page.page_box, &page.spans);
     for line in &equation_lines {
-        if !line.text.contains('=')
+        if !has_equation_relation(&line.text)
             || super::is_body_prose(&line.text)
             || tables.iter().any(|&b| b.contains_center_of(line.bbox))
+            || barriers
+                .iter()
+                .any(|&b| line.bbox.intersection_percent(b) > BARRIER_OVERLAP_LIMIT)
         {
             continue;
         }
@@ -28,50 +236,210 @@ pub(super) fn display_regions(
             .collect();
         let math_chars: usize = spans
             .iter()
-            .filter(|s| is_math_font_name(&s.font_name))
+            .filter(|s| is_math_font_name(&s.font_name) || has_corrupted_math_run(&s.text))
             .map(|s| s.char_len())
             .sum();
         if math_chars < 3 || spans.iter().any(|s| !math_component(s, line.font_size)) {
             continue;
         }
-        let mut bbox = line.bbox;
-        let pad_x = line.font_size.max(6.0) * 2.2;
-        let pad_y = line.font_size.max(6.0) * 1.6;
-        for _ in 0..2 {
-            let probe = BBox::new(
-                bbox.left.0 - pad_x,
-                bbox.bottom.0 - pad_y,
-                bbox.right.0 + pad_x,
-                bbox.top.0 + pad_y,
-            );
-            let previous = bbox;
-            for span in &page.spans {
-                if probe.contains_center_of(span.bbox)
-                    && math_component(span, line.font_size)
-                    && !lines.iter().any(|l| {
-                        is_non_math_prose_line(&l.text) && l.bbox.contains_center_of(span.bbox)
-                    })
-                {
-                    bbox = bbox.union(span.bbox);
-                }
-            }
-            if bbox == previous {
-                break;
-            }
-        }
-        if bbox.height().0 < line.font_size * 1.3
-            || bbox.height().0 > line.font_size * 6.0
-            || tables.iter().any(|&b| b.overlap_area(bbox) > 1.0)
-        {
+        let expanded =
+            expand_equation_box(page, lines, line.bbox, line.font_size, tables, barriers);
+        if !has_nonlinear_or_corrupted_math(page, expanded, line.font_size) {
             continue;
         }
-        if let Some(existing) = regions.iter_mut().find(|b| b.overlap_area(bbox) > 0.0) {
-            *existing = existing.union(bbox);
-        } else {
-            regions.push(bbox);
+        if is_valid_equation_box(expanded, line.font_size, tables, barriers) {
+            seeds.push(expanded);
         }
     }
-    regions
+    seeds
+}
+
+fn expand_equation_box(
+    page: &FilteredPage,
+    lines: &[BaseLine],
+    seed: BBox,
+    host_fs: f32,
+    tables: &[BBox],
+    barriers: &[BBox],
+) -> BBox {
+    let mut bbox = seed;
+    let pad_x = host_fs.max(6.0) * 2.2;
+    let pad_y = host_fs.max(6.0) * 1.15;
+    let page_h = page.page_box.height().0.max(1.0);
+    let body_top = page.page_box.top.0 - page_h * 0.085;
+    let body_bottom = page.page_box.bottom.0 + page_h * 0.07;
+    for _ in 0..3 {
+        let probe = BBox::new(
+            bbox.left.0 - pad_x,
+            (bbox.bottom.0 - pad_y).max(body_bottom),
+            bbox.right.0 + pad_x,
+            (bbox.top.0 + pad_y).min(body_top),
+        );
+        let previous = bbox;
+        for span in &page.spans {
+            if span.is_whitespace_only()
+                || span.bbox.top.0 > body_top
+                || span.bbox.bottom.0 < body_bottom
+                || !probe.overlaps(span.bbox)
+                || !equation_neighbor_span(span, host_fs)
+                || is_in_prose_or_barrier(span.bbox, lines, barriers)
+                || tables.iter().any(|&t| t.contains_center_of(span.bbox))
+            {
+                continue;
+            }
+            let next_box = bbox.union(span.bbox);
+            if !barriers
+                .iter()
+                .any(|&b| b.intersection_percent(next_box) > BARRIER_OVERLAP_LIMIT)
+            {
+                bbox = next_box;
+            }
+        }
+        for line in &page.lines {
+            let lb = line.bbox();
+            if line.orientation == LineOrientation::Horizontal
+                && lb.top.0 <= body_top
+                && lb.bottom.0 >= body_bottom
+                && lb.width().0 >= 5.0
+                && lb.width().0 <= page.page_box.width().0 * 0.48
+                && probe.contains_center_of(lb)
+                && !tables.iter().any(|&t| t.contains_center_of(lb))
+            {
+                bbox = bbox.union(lb);
+            }
+        }
+        if bbox == previous {
+            break;
+        }
+    }
+    bbox
+}
+
+fn equation_neighbor_span(span: &StyledSpan, host_fs: f32) -> bool {
+    let text = span.text.trim();
+    if text.ends_with(':') && !has_equation_relation(text) {
+        return false;
+    }
+    if math_component(span, host_fs) {
+        return true;
+    }
+    if has_equation_relation(text) && text.chars().count() <= 40 && !super::is_body_prose(text) {
+        return true;
+    }
+    text.chars().count() <= 14
+        && !text.chars().any(super::text_roles::is_cjk_character)
+        && text
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 5 && w.chars().all(char::is_alphabetic))
+            .count()
+            == 0
+}
+
+fn has_nonlinear_or_corrupted_math(page: &FilteredPage, bbox: BBox, host_fs: f32) -> bool {
+    let mut fffd_count = 0usize;
+    let mut primary_baselines: Vec<(f32, bool)> = Vec::new();
+    for span in &page.spans {
+        if span.is_whitespace_only() || !bbox.contains_center_of(span.bbox) {
+            continue;
+        }
+        if has_corrupted_math_run(&span.text) {
+            return true;
+        }
+        fffd_count += span.text.chars().filter(|&c| c == '\u{FFFD}').count();
+        if span.bbox.height().0 >= host_fs * 1.85
+            || span.text.chars().any(|c| {
+                matches!(
+                    c,
+                    '⎛' | '⎜'
+                        | '⎝'
+                        | '⎞'
+                        | '⎟'
+                        | '⎠'
+                        | '⎡'
+                        | '⎢'
+                        | '⎣'
+                        | '⎤'
+                        | '⎥'
+                        | '⎦'
+                        | '⎧'
+                        | '⎨'
+                        | '⎩'
+                        | '⎫'
+                        | '⎬'
+                        | '⎭'
+                        | '∑'
+                        | '∏'
+                        | '∫'
+                )
+            })
+        {
+            return true;
+        }
+        if span.font_size.0 >= host_fs * 0.72 {
+            let y = span.baseline.0;
+            let has_eq = has_equation_relation(&span.text);
+            if let Some(entry) = primary_baselines
+                .iter_mut()
+                .find(|(prev, _)| (*prev - y).abs() < host_fs * 0.55)
+            {
+                entry.1 |= has_eq;
+            } else {
+                primary_baselines.push((y, has_eq));
+            }
+        }
+    }
+    if fffd_count >= 2 {
+        return true;
+    }
+    primary_baselines.len() >= 2 && !primary_baselines.iter().all(|&(_, has_eq)| has_eq)
+}
+
+fn has_corrupted_math_run(text: &str) -> bool {
+    let mut prev: Option<char> = None;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if matches!(ch as u32, 0x1D400..=0x1D7FF) && prev == Some(ch) {
+            run += 1;
+            if run >= 4 {
+                return true;
+            }
+        } else {
+            prev = Some(ch);
+            run = 1;
+        }
+    }
+    false
+}
+
+fn is_valid_equation_box(bbox: BBox, host_fs: f32, tables: &[BBox], barriers: &[BBox]) -> bool {
+    bbox.height().0 >= host_fs * 1.35
+        && bbox.height().0 <= host_fs * MAX_EQUATION_HEIGHT_FACTOR
+        && !tables.iter().any(|&b| b.overlap_area(bbox) > 1.0)
+        && !barriers
+            .iter()
+            .any(|&b| b.intersection_percent(bbox) > BARRIER_OVERLAP_LIMIT)
+}
+
+fn push_or_merge_region(regions: &mut Vec<BBox>, bbox: BBox) {
+    if let Some(existing) = regions.iter_mut().find(|b| b.overlap_area(bbox) > 0.0) {
+        *existing = existing.union(bbox);
+    } else {
+        regions.push(bbox);
+    }
+}
+
+fn has_equation_relation(text: &str) -> bool {
+    text.contains(['=', '≤', '≥', '∈', '≈', '≡'])
+}
+
+fn is_in_prose_or_barrier(bbox: BBox, lines: &[BaseLine], barriers: &[BBox]) -> bool {
+    barriers.iter().any(|&b| {
+        bbox.intersection_percent(b) > BARRIER_OVERLAP_LIMIT || b.contains_center_of(bbox)
+    }) || lines.iter().any(|l| {
+        !has_equation_relation(&l.text)
+            && is_non_math_prose_line(&l.text)
+            && l.bbox.contains_center_of(bbox)
+    })
 }
 
 fn is_non_math_prose_line(text: &str) -> bool {

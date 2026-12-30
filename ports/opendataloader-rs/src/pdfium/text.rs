@@ -126,8 +126,16 @@ impl SpanCollector {
         {
             return true;
         }
-        // CambriaMath / Word SMP surrogate export often emits a zero-width phantom duplicate right
-        // at the trailing edge of the previous identical glyph.
+        // CambriaMath / Word SMP surrogate export often emits a zero-width phantom duplicate
+        // or overlapping overprint right on top of the previous identical math glyph.
+        if is_smp_math_alnum(sample.ch)
+            && dy <= em * 0.18
+            && ((dx <= em * 0.15 && sample.bbox.intersection_percent(open.last_bbox) > 0.5)
+                || (sample.bbox.width().0 <= 0.05
+                    && (sample.bbox.left.0 - open.last_bbox.right.0).abs() <= em * 0.15))
+        {
+            return true;
+        }
         sample.bbox.width().0 <= 0.05
             && (sample.bbox.left.0 - open.last_bbox.right.0).abs() <= em * 0.15
             && dy <= em * 0.18
@@ -270,13 +278,15 @@ pub(super) fn extract_text_page(
         }
         if is_pua(sample.ch)
             || sample.ch == '\u{FFFD}'
-            || matches!(sample.ch, '\u{00D2}' | '\u{00D3}' | '\u{00D4}')
+            || (is_adobe_symbol_font(&font) && (0x00A1..=0x00FE).contains(&(sample.ch as u32)))
         {
-            let recovered = map_legacy_symbol(&font, sample.ch).or_else(|| {
-                is_dingbat_font(&font)
-                    .then(|| recover_dingbat_checkbox(document, page, text_obj))
-                    .flatten()
-            });
+            let recovered =
+                map_legacy_symbol_with_error(&font, sample.ch, sample.has_unicode_map_error)
+                    .or_else(|| {
+                        is_dingbat_font(&font)
+                            .then(|| recover_dingbat_checkbox(document, page, text_obj))
+                            .flatten()
+                    });
             if let Some(ch) = recovered {
                 sample.ch = ch;
                 sample.has_unicode_map_error = false;
@@ -557,8 +567,27 @@ fn map_tex_extension_symbol(font: &str, ch: char) -> Option<char> {
     }
 }
 
+fn is_smp_math_alnum(ch: char) -> bool {
+    matches!(ch as u32, 0x1D400..=0x1D7FF)
+}
+
+fn is_adobe_symbol_font(normalized_font: &str) -> bool {
+    matches!(
+        normalized_font,
+        "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular" | "pssymbol"
+    )
+}
+
+#[cfg(test)]
 fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
-    // The same Windows symbol code can refer to a different glyph in each font.
+    map_legacy_symbol_with_error(normalized_font, ch, false)
+}
+
+fn map_legacy_symbol_with_error(
+    normalized_font: &str,
+    ch: char,
+    has_unicode_map_error: bool,
+) -> Option<char> {
     if matches!(normalized_font, "wingdings" | "wingdings-regular") {
         return match ch {
             '\u{F06C}' => Some('●'),
@@ -589,167 +618,61 @@ fn map_legacy_symbol(normalized_font: &str, ch: char) -> Option<char> {
             _ => None,
         };
     }
-    if matches!(
-        normalized_font,
-        "symbol" | "symbolmt" | "symbol-regular" | "symbolmt-regular" | "pssymbol"
-    ) {
-        return match ch {
-            // Standard Adobe Symbol Encoding (Windows Symbol PUA 0xF021..=0xF0FE).
-            '\u{F021}' => Some('!'),
-            '\u{F022}' => Some('∀'),
-            '\u{F023}' => Some('#'),
-            '\u{F024}' => Some('∃'),
-            '\u{F025}' => Some('%'),
-            '\u{F026}' => Some('&'),
-            '\u{F027}' => Some('∋'),
-            '\u{F028}' => Some('('),
-            '\u{F029}' => Some(')'),
-            '\u{F02A}' => Some('∗'),
-            '\u{F02B}' => Some('+'),
-            '\u{F02C}' => Some(','),
-            '\u{F02D}' => Some('−'),
-            '\u{F02E}' => Some('.'),
-            '\u{F02F}' => Some('/'),
-            '\u{F030}'..='\u{F039}' => char::from_u32(ch as u32 - 0xF000),
-            '\u{F03A}' => Some(':'),
-            '\u{F03B}' => Some(';'),
-            '\u{F03C}' => Some('<'),
-            '\u{F03D}' => Some('='),
-            '\u{F03E}' => Some('>'),
-            '\u{F03F}' => Some('?'),
-            '\u{F040}' => Some('≅'),
-            '\u{F041}' => Some('Α'),
-            '\u{F042}' => Some('Β'),
-            '\u{F043}' => Some('Χ'),
-            '\u{F044}' => Some('Δ'),
-            '\u{F045}' => Some('Ε'),
-            '\u{F046}' => Some('Φ'),
-            '\u{F047}' => Some('Γ'),
-            '\u{F048}' => Some('Η'),
-            '\u{F049}' => Some('Ι'),
-            '\u{F04A}' => Some('ϑ'),
-            '\u{F04B}' => Some('Κ'),
-            '\u{F04C}' => Some('Λ'),
-            '\u{F04D}' => Some('Μ'),
-            '\u{F04E}' => Some('Ν'),
-            '\u{F04F}' => Some('Ο'),
-            '\u{F050}' => Some('Π'),
-            '\u{F051}' => Some('Θ'),
-            '\u{F052}' => Some('Ρ'),
-            '\u{F053}' => Some('Σ'),
-            '\u{F054}' => Some('Τ'),
-            '\u{F055}' => Some('Υ'),
-            '\u{F056}' => Some('ς'),
-            '\u{F057}' => Some('Ω'),
-            '\u{F058}' => Some('Ξ'),
-            '\u{F059}' => Some('Ψ'),
-            '\u{F05A}' => Some('Ζ'),
-            '\u{F05B}' => Some('['),
-            '\u{F05C}' => Some('∴'),
-            '\u{F05D}' => Some(']'),
-            '\u{F05E}' => Some('⊥'),
-            '\u{F05F}' => Some('_'),
-            '\u{F060}' => Some('‾'),
-            '\u{F061}' => Some('α'),
-            '\u{F062}' => Some('β'),
-            '\u{F063}' => Some('χ'),
-            '\u{F064}' => Some('δ'),
-            '\u{F065}' => Some('ε'),
-            '\u{F066}' => Some('φ'),
-            '\u{F067}' => Some('γ'),
-            '\u{F068}' => Some('η'),
-            '\u{F069}' => Some('ι'),
-            '\u{F06A}' => Some('ϕ'),
-            '\u{F06B}' => Some('κ'),
-            '\u{F06C}' => Some('λ'),
-            '\u{F06D}' => Some('μ'),
-            '\u{F06E}' => Some('ν'),
-            '\u{F06F}' => Some('ο'),
-            '\u{F070}' => Some('π'),
-            '\u{F071}' => Some('θ'),
-            '\u{F072}' => Some('ρ'),
-            '\u{F073}' => Some('σ'),
-            '\u{F074}' => Some('τ'),
-            '\u{F075}' => Some('υ'),
-            '\u{F076}' => Some('ϖ'),
-            '\u{F077}' => Some('ω'),
-            '\u{F078}' => Some('ξ'),
-            '\u{F079}' => Some('ψ'),
-            '\u{F07A}' => Some('ζ'),
-            '\u{F07B}' => Some('{'),
-            '\u{F07C}' => Some('|'),
-            '\u{F07D}' => Some('}'),
-            '\u{F07E}' => Some('∼'),
-            '\u{F0A1}' => Some('ϒ'),
-            '\u{F0A2}' => Some('′'),
-            '\u{F0A3}' => Some('≤'),
-            '\u{F0A4}' => Some('⁄'),
-            '\u{F0A5}' => Some('∞'),
-            '\u{F0A6}' => Some('ƒ'),
-            '\u{F0A7}' => Some('♣'),
-            '\u{F0A8}' => Some('♦'),
-            '\u{F0A9}' => Some('♥'),
-            '\u{F0AA}' => Some('♠'),
-            '\u{F0AB}' => Some('↔'),
-            '\u{F0AC}' => Some('←'),
-            '\u{F0AD}' => Some('↑'),
-            '\u{F0AE}' => Some('→'),
-            '\u{F0AF}' => Some('↓'),
-            '\u{F0B0}' => Some('°'),
-            '\u{F0B1}' => Some('±'),
-            '\u{F0B2}' => Some('″'),
-            '\u{F0B3}' => Some('≥'),
-            '\u{F0B4}' => Some('×'),
-            '\u{F0B5}' => Some('∝'),
-            '\u{F0B6}' => Some('∂'),
-            '\u{F0B7}' => Some('•'),
-            '\u{F0B8}' => Some('÷'),
-            '\u{F0B9}' => Some('≠'),
-            '\u{F0BA}' => Some('≡'),
-            '\u{F0BB}' => Some('≈'),
-            '\u{F0BC}' => Some('…'),
-            '\u{F0BD}' => Some('∣'),
-            '\u{F0BE}' | '\u{F8E7}' => Some('—'),
-            '\u{F0BF}' => Some('↵'),
-            '\u{F0C0}' => Some('ℵ'),
-            '\u{F0C1}' => Some('ℑ'),
-            '\u{F0C2}' => Some('ℜ'),
-            '\u{F0C3}' => Some('℘'),
-            '\u{F0C4}' => Some('⊗'),
-            '\u{F0C5}' => Some('⊕'),
-            '\u{F0C6}' => Some('∅'),
-            '\u{F0C7}' => Some('∩'),
-            '\u{F0C8}' => Some('∪'),
-            '\u{F0C9}' => Some('⊃'),
-            '\u{F0CA}' => Some('⊇'),
-            '\u{F0CB}' => Some('⊄'),
-            '\u{F0CC}' => Some('⊂'),
-            '\u{F0CD}' => Some('⊆'),
-            '\u{F0CE}' => Some('∈'),
-            '\u{F0CF}' => Some('∉'),
-            '\u{F0D0}' => Some('∠'),
-            '\u{F0D1}' => Some('∇'),
-            '\u{00D2}' | '\u{F0D2}' | '\u{F0E2}' | '\u{F6DA}' | '\u{F8E8}' => Some('®'),
-            '\u{00D3}' | '\u{F0D3}' | '\u{F0E3}' | '\u{F6D9}' | '\u{F8E9}' => Some('©'),
-            '\u{00D4}' | '\u{F0D4}' | '\u{F0E4}' | '\u{F6DB}' | '\u{F8EA}' => Some('™'),
-            '\u{F0D5}' => Some('∏'),
-            '\u{F0D6}' => Some('√'),
-            '\u{F0D7}' => Some('⋅'),
-            '\u{F0D8}' => Some('¬'),
-            '\u{F0D9}' => Some('∧'),
-            '\u{F0DA}' => Some('∨'),
-            '\u{F0DB}' => Some('⇔'),
-            '\u{F0DC}' => Some('⇐'),
-            '\u{F0DD}' => Some('⇑'),
-            '\u{F0DE}' => Some('⇒'),
-            '\u{F0DF}' => Some('⇓'),
-            '\u{F0E0}' => Some('◊'),
-            '\u{F0E1}' => Some('⟨'),
-            '\u{F0E5}' => Some('∑'),
-            '\u{F0F1}' => Some('⟩'),
-            '\u{F0F2}' => Some('∫'),
-            _ => None,
-        };
+    if is_adobe_symbol_font(normalized_font) {
+        return map_adobe_symbol_char(ch, has_unicode_map_error);
+    }
+    None
+}
+
+fn map_adobe_symbol_char(ch: char, has_unicode_map_error: bool) -> Option<char> {
+    match ch {
+        '\u{F8E7}' => return Some('—'),
+        '\u{F6DA}' | '\u{F8E8}' => return Some('®'),
+        '\u{F6D9}' | '\u{F8E9}' => return Some('©'),
+        '\u{F6DB}' | '\u{F8EA}' => return Some('™'),
+        _ => {}
+    }
+    let u = ch as u32;
+    let byte = if (0xF021..=0xF0FE).contains(&u) {
+        (u - 0xF000) as u8
+    } else if (0x00A1..=0x00FE).contains(&u) {
+        let b = u as u8;
+        if matches!(b, 0xB0 | 0xB1 | 0xB7) {
+            return None;
+        }
+        if matches!(b, 0xD7 | 0xF7) && !has_unicode_map_error {
+            return None;
+        }
+        b
+    } else {
+        return None;
+    };
+    map_adobe_symbol_byte(byte)
+}
+
+const ADOBE_SYMBOL_ASCII: [char; 94] = [
+    '!', '∀', '#', '∃', '%', '&', '∋', '(', ')', '∗', '+', ',', '−', '.', '/', '0', '1', '2', '3',
+    '4', '5', '6', '7', '8', '9', ':', ';', '<', '=', '>', '?', '≅', 'Α', 'Β', 'Χ', 'Δ', 'Ε', 'Φ',
+    'Γ', 'Η', 'Ι', 'ϑ', 'Κ', 'Λ', 'Μ', 'Ν', 'Ο', 'Π', 'Θ', 'Ρ', 'Σ', 'Τ', 'Υ', 'ς', 'Ω', 'Ξ', 'Ψ',
+    'Ζ', '[', '∴', ']', '⊥', '_', '‾', 'α', 'β', 'χ', 'δ', 'ε', 'φ', 'γ', 'η', 'ι', 'ϕ', 'κ', 'λ',
+    'μ', 'ν', 'ο', 'π', 'θ', 'ρ', 'σ', 'τ', 'υ', 'ϖ', 'ω', 'ξ', 'ψ', 'ζ', '{', '|', '}', '∼',
+];
+
+const ADOBE_SYMBOL_HIGH: [char; 94] = [
+    'ϒ', '′', '≤', '⁄', '∞', 'ƒ', '♣', '♦', '♥', '♠', '↔', '←', '↑', '→', '↓', '°', '±', '″', '≥',
+    '×', '∝', '∂', '•', '÷', '≠', '≡', '≈', '…', '∣', '—', '↵', 'ℵ', 'ℑ', 'ℜ', '℘', '⊗', '⊕', '∅',
+    '∩', '∪', '⊃', '⊇', '⊄', '⊂', '⊆', '∈', '∉', '∠', '∇', '®', '©', '™', '∏', '√', '⋅', '¬', '∧',
+    '∨', '⇔', '⇐', '⇑', '⇒', '⇓', '◊', '⟨', '®', '©', '™', '∑', '⎛', '⎜', '⎝', '⎡', '⎢', '⎣', '⎧',
+    '⎨', '⎩', '⎪', '\0', '⟩', '∫', '⌠', '⎮', '⌡', '⎞', '⎟', '⎠', '⎤', '⎥', '⎦', '⎫', '⎬', '⎭',
+];
+
+fn map_adobe_symbol_byte(byte: u8) -> Option<char> {
+    if (0x21..=0x7E).contains(&byte) {
+        return Some(ADOBE_SYMBOL_ASCII[(byte - 0x21) as usize]);
+    }
+    if (0xA1..=0xFE).contains(&byte) {
+        let ch = ADOBE_SYMBOL_HIGH[(byte - 0xA1) as usize];
+        return (ch != '\0').then_some(ch);
     }
     None
 }
@@ -2417,6 +2340,15 @@ mod tests {
         assert_eq!(map_legacy_symbol("e-bz", '\u{1001B0}'), Some('.'));
         assert_eq!(map_legacy_symbol("e-hz", '\u{1001B3}'), Some('\''));
         assert_eq!(map_legacy_symbol("e-bz", '\u{1001BA}'), Some('…'));
+        assert_eq!(map_legacy_symbol("symbol", '³'), Some('≥'));
+        assert_eq!(map_legacy_symbol("symbol", '´'), Some('×'));
+        assert_eq!(map_legacy_symbol("symbol", 'æ'), Some('⎛'));
+        assert_eq!(map_legacy_symbol("symbol", 'ö'), Some('⎞'));
+        assert_eq!(map_legacy_symbol("symbol", 'ç'), Some('⎜'));
+        assert_eq!(map_legacy_symbol("symbol", 'è'), Some('⎝'));
+        assert_eq!(map_legacy_symbol("symbol", 'ø'), Some('⎠'));
+        assert_eq!(map_legacy_symbol_with_error("symbol", '÷', false), None);
+        assert_eq!(map_legacy_symbol_with_error("symbol", '÷', true), Some('⎟'));
     }
 
     #[test]

@@ -107,21 +107,28 @@ pub fn analyze_document(doc: &RawDocument, config: &LayoutConfig) -> LayoutDocum
     }
     let document_notices = notices::extract(&mut filtered_pages, config);
     let conservation_baselines = conservation::capture_document_baselines(&filtered_pages);
-    let filter_summaries: Vec<PageFilterSummary> = filtered_pages
-        .iter()
-        .map(|filtered| PageFilterSummary {
-            hidden_text: filtered.hidden_text,
-            has_dense_math: filtered.has_dense_math,
-        })
-        .collect();
     let page_inputs: Vec<(filter::FilteredPage, crate::model::PageStats)> = filtered_pages
         .into_iter()
         .zip(doc.pages.iter().map(|page| page.stats))
         .collect();
-    let mut page_nodes: Vec<Vec<LayoutNode>> =
+    let built_pages: Vec<(Vec<LayoutNode>, PageFilterSummary)> =
         map_owned_parallel(page_inputs, workers, |(filtered, stats)| {
-            build_page_layout(filtered, config, &stats)
+            let hidden_text = filtered.hidden_text;
+            let (nodes, has_dense_math) = build_page_layout(filtered, config, &stats);
+            (
+                nodes,
+                PageFilterSummary {
+                    hidden_text,
+                    has_dense_math,
+                },
+            )
         });
+    let mut page_nodes: Vec<Vec<LayoutNode>> = Vec::with_capacity(built_pages.len());
+    let mut filter_summaries: Vec<PageFilterSummary> = Vec::with_capacity(built_pages.len());
+    for (nodes, summary) in built_pages {
+        page_nodes.push(nodes);
+        filter_summaries.push(summary);
+    }
     let page_boxes: Vec<Option<BBox>> = doc
         .pages
         .iter()
@@ -276,10 +283,10 @@ fn build_page_layout(
     mut filtered: filter::FilteredPage,
     config: &LayoutConfig,
     stats: &crate::model::PageStats,
-) -> Vec<LayoutNode> {
+) -> (Vec<LayoutNode>, bool) {
     let corner_footer = footer_numbers::detach(&mut filtered);
     let prepared = features::prepare_page_decorations_and_grids(&mut filtered, config);
-    let (accepted, mut used_lines, base_lines, text_roles) = {
+    let (accepted, mut used_lines, base_lines, text_roles, has_dense_math) = {
         let page_features = features::PageFeatures::from_prepared(&filtered, prepared);
         let accepted = arbiter::propose_and_arbitrate_page(&page_features, config);
         (
@@ -287,6 +294,7 @@ fn build_page_layout(
             page_features.used_lines,
             page_features.base_lines,
             page_features.text_roles,
+            page_features.has_dense_math,
         )
     };
     let skip_overlay_absorb = stats.has_ocr_text_layer || stats.needs_ocr || stats.is_visual_only;
@@ -301,7 +309,7 @@ fn build_page_layout(
         skip_overlay_absorb,
     );
     nodes.extend(corner_footer);
-    nodes
+    (nodes, has_dense_math)
 }
 
 fn build_document_text_statistics(

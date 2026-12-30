@@ -146,13 +146,20 @@ impl RegionProposer for BorderlessClusterTableProposer<'_> {
         }
         let existing_boxes: Vec<BBox> = base.entries().iter().map(|e| e.table.bbox).collect();
         collect_borderless_tables(features.filtered, config, &mut base);
-        extract_new_proposals(
+        let mut proposals = extract_new_proposals(
             features,
             &base,
             &existing_boxes,
             TableProposalSource::BorderlessCluster,
             Confidence::new(760),
-        )
+        );
+        proposals.retain(|p| {
+            !features
+                .toc_regions
+                .iter()
+                .any(|&toc| p.bbox.intersection_percent(toc) >= 0.55)
+        });
+        proposals
     }
 }
 

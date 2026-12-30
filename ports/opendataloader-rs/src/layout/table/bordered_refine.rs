@@ -152,7 +152,9 @@ fn detect_column_sub_gutters(
     let col_width = (col_right - col_left).max(1.0);
     let filtered_lines = exclude_continuous_prose_banners(&all_lines, col_width);
     let lines = filtered_lines.as_deref().unwrap_or(&all_lines);
-    if let Some(gutters) = sparse_numeric_schema(lines) {
+    if let Some(gutters) =
+        sparse_numeric_schema(lines).or_else(|| header_anchored_numeric_subcols(lines))
+    {
         return gutters;
     }
     let median_fs = median_line_font_size(lines);
@@ -232,6 +234,67 @@ fn sparse_numeric_schema(lines: &[SubColLine]) -> Option<Vec<f32>> {
         .iter()
         .any(|&x| gutter_has_too_many_body_crossings(lines, x)))
     .then_some(gutters)
+}
+
+fn header_anchored_numeric_subcols(lines: &[SubColLine]) -> Option<Vec<f32>> {
+    let header = lines.iter().find(|line| {
+        line.row_idx <= 2
+            && (2..=3).contains(&line.tokens.len())
+            && line.tokens.iter().all(|t| is_param_subcol_header(&t.text))
+            && line
+                .tokens
+                .windows(2)
+                .all(|w| w[1].bbox.left.0 - w[0].bbox.right.0 >= line.font_size * 0.35)
+    })?;
+    let gutters: Vec<f32> = header
+        .tokens
+        .windows(2)
+        .map(|w| (w[0].bbox.right.0 + w[1].bbox.left.0) * 0.5)
+        .collect();
+    let body_lines: Vec<SubColLine> = lines
+        .iter()
+        .filter(|l| l.row_idx >= header.row_idx)
+        .cloned()
+        .collect();
+    if gutters
+        .iter()
+        .any(|&x| gutter_has_too_many_body_crossings(&body_lines, x))
+    {
+        return None;
+    }
+    let mut col_hits = vec![0usize; header.tokens.len()];
+    let mut numeric_rows = 0usize;
+    for line in lines.iter().filter(|l| l.row_idx > header.row_idx) {
+        let mut row_matched = false;
+        for token in &line.tokens {
+            if !is_subcol_numeric(&token.text) && !matches!(token.text.trim(), "-" | "–" | "—")
+            {
+                continue;
+            }
+            let cx = token.bbox.center().0.0;
+            let col_idx = gutters.iter().filter(|&&g| cx > g).count();
+            if let Some(slot) = col_hits.get_mut(col_idx) {
+                *slot += 1;
+                row_matched = true;
+            }
+        }
+        if row_matched {
+            numeric_rows += 1;
+        }
+    }
+    let active_cols = col_hits.iter().filter(|&&c| c >= 1).count();
+    (numeric_rows >= 2 && active_cols >= 2).then_some(gutters)
+}
+
+fn is_param_subcol_header(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 8 || is_subcol_numeric(trimmed) {
+        return false;
+    }
+    matches!(
+        trimmed.to_ascii_uppercase().as_str(),
+        "MIN" | "TYP" | "NOM" | "MAX" | "MIN." | "TYP." | "NOM." | "MAX." | "LOW" | "HIGH"
+    )
 }
 
 fn exclude_continuous_prose_banners(

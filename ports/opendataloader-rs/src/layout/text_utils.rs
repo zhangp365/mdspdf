@@ -736,12 +736,17 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
 
     if let Some((prob, format)) =
         best_script_match(baseline_diff, font_size_diff, true, normal_prob)
+        && can_be_inline_script_span(next_span)
     {
         next_span.format = format;
         return prob;
     }
     if let Some((prob, format)) =
         best_script_match(baseline_diff, font_size_diff, false, normal_prob)
+        && prev_line
+            .spans
+            .last()
+            .is_some_and(can_be_inline_script_span)
     {
         if let Some(last_mut) = prev_line.spans.last_mut() {
             last_mut.format = format;
@@ -750,6 +755,23 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
     }
     next_span.format = TextFormat::Normal;
     normal_prob
+}
+
+fn can_be_inline_script_span(span: &StyledSpan) -> bool {
+    let trimmed = span.text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() >= 24 {
+        return false;
+    }
+    let cjk_count = trimmed
+        .chars()
+        .filter(|&c| {
+            matches!(
+                c,
+                '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+            )
+        })
+        .count();
+    cjk_count < 3 && trimmed.split_whitespace().count() < 4
 }
 
 fn best_script_match(

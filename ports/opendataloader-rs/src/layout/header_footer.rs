@@ -309,7 +309,86 @@ fn find_repeated_margin_nodes(
             }
         }
     }
+    collect_url_anchored_margin_nodes(pages, page_boxes, doc_body_fs, &mut result);
     result
+}
+
+struct UrlMarginHit {
+    slot: usize,
+    index: usize,
+    rel_y: f32,
+}
+
+fn collect_url_anchored_margin_nodes(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+    doc_body_fs: Option<f32>,
+    result: &mut [RepeatedMarginNodes],
+) {
+    let mut url_groups: HashMap<(bool, String), Vec<UrlMarginHit>> = HashMap::new();
+    for (slot, nodes) in pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
+            continue;
+        };
+        let margin = page_box.height().0 * REPEATED_MARGIN_RATIO;
+        for (index, node) in nodes.iter().enumerate() {
+            let LayoutNode::TextLine(line) = node else {
+                continue;
+            };
+            if is_display_heading_node(node, doc_body_fs) {
+                continue;
+            }
+            let bbox = line.bbox;
+            let header = bbox.bottom.0 >= page_box.top.0 - margin;
+            let footer = bbox.top.0 <= page_box.bottom.0 + margin;
+            if !header && !footer {
+                continue;
+            }
+            if let Some(domain) = extract_margin_domain_anchor(&line.text()) {
+                let rel_y = bbox.bottom.0 - page_box.bottom.0;
+                url_groups
+                    .entry((header, domain))
+                    .or_default()
+                    .push(UrlMarginHit { slot, index, rel_y });
+            }
+        }
+    }
+    for ((header, _), occs) in url_groups {
+        let distinct_pages: BTreeSet<usize> = occs.iter().map(|hit| hit.slot).collect();
+        if distinct_pages.len() < 3 {
+            continue;
+        }
+        let ref_y = occs[0].rel_y;
+        for hit in occs {
+            if (hit.rel_y - ref_y).abs() <= 16.0 {
+                let page = &mut result[hit.slot];
+                if header {
+                    page.headers.push(hit.index);
+                } else {
+                    page.footers.push(hit.index);
+                }
+            }
+        }
+    }
+}
+
+fn extract_margin_domain_anchor(raw: &str) -> Option<String> {
+    for token in raw.split_whitespace() {
+        let clean = token
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>'))
+            .to_ascii_lowercase();
+        if let Some(rest) = clean
+            .strip_prefix("https://")
+            .or_else(|| clean.strip_prefix("http://"))
+            .or_else(|| clean.starts_with("www.").then_some(clean.as_str()))
+        {
+            let host = rest.split('/').next().unwrap_or("");
+            if host.len() >= 6 && host.contains('.') {
+                return Some(host.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn normalize_repeated_margin_text(raw: &str) -> String {

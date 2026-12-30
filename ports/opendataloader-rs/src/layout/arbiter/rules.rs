@@ -217,6 +217,38 @@ fn table_has_distinct_header_row(
         || header_distinct_color
 }
 
+fn is_verified_nested_data_table(features: &PageFeatures<'_>, table: &crate::model::Table) -> bool {
+    if table.row_count() < 4 || table.col_count() < 3 {
+        return false;
+    }
+    if table_has_distinct_header_row(table, &features.filtered.spans) {
+        return true;
+    }
+    let total_cells = table.cells.len();
+    if total_cells == 0 {
+        return false;
+    }
+    let mut occupied = 0usize;
+    let mut multi_token_cells = 0usize;
+    for cell in &table.cells {
+        let mut chars = 0usize;
+        let mut words = 0usize;
+        for span in &features.filtered.spans {
+            if !span.is_whitespace_only() && cell.bbox.contains_center_of(span.bbox) {
+                chars += span.text.trim().chars().count();
+                words += span.text.split_whitespace().count();
+            }
+        }
+        if chars > 0 {
+            occupied += 1;
+            if words >= 2 || chars >= 6 {
+                multi_token_cells += 1;
+            }
+        }
+    }
+    occupied * 4 >= total_cells * 3 && multi_token_cells * 3 >= occupied
+}
+
 pub(crate) struct ChartGridHandoffRule;
 
 impl ArbitrationRule for ChartGridHandoffRule {
@@ -254,14 +286,14 @@ impl ArbitrationRule for ChartGridHandoffRule {
                     tb.intersection_percent(fb) > 0.35 || fb.intersection_percent(tb) > 0.35
                 })
             } else {
-                let is_structured_data_grid = table
+                let is_verified_data_grid = table
                     .entry
                     .as_ref()
-                    .is_some_and(|e| e.table.row_count() >= 4 && e.table.col_count() >= 3);
+                    .is_some_and(|e| is_verified_nested_data_table(features, &e.table));
                 active_figures
                     .iter()
                     .find(|&&(_, fb, caption_anchored, atomic)| {
-                        !is_structured_data_grid
+                        !is_verified_data_grid
                             && (caption_anchored || table.source == TableProposalSource::Rotated)
                             && tb.intersection_percent(fb) >= 0.78
                             && (atomic || tb.area() <= fb.area() * 0.65)
@@ -314,11 +346,13 @@ impl ArbitrationRule for StructuredTablePriorityRule {
             let (min_w, min_h) = min_figure_dimensions(fig.origin);
             let trimmed = trim_box_avoiding_obstacles(bbox, &structured_tables, min_w, min_h);
             let valid = trimmed.filter(|&candidate| {
-                !structured_tables.iter().any(|&tb| {
-                    candidate.intersection_percent(tb) > TABLE_FIGURE_OVERLAP_LIMIT
-                        || tb.intersection_percent(candidate) > TABLE_FIGURE_OVERLAP_LIMIT
-                }) && (matches!(fig.origin, FigureOrigin::RasterSubCrop { .. })
-                    || has_visual_elements_in_box(features, candidate))
+                (!fig.caption_anchored || candidate.area() >= bbox.area() * 0.45)
+                    && !structured_tables.iter().any(|&tb| {
+                        candidate.intersection_percent(tb) > TABLE_FIGURE_OVERLAP_LIMIT
+                            || tb.intersection_percent(candidate) > TABLE_FIGURE_OVERLAP_LIMIT
+                    })
+                    && (matches!(fig.origin, FigureOrigin::RasterSubCrop { .. })
+                        || has_visual_elements_in_box(features, candidate))
             });
             if let Some(safe_box) = valid {
                 state.proposal.bbox = safe_box;

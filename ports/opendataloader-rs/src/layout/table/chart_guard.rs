@@ -76,7 +76,7 @@ fn looks_like_framed_plot_panel_grid(
     line_arts: &[BBox],
     profile: &GridContentProfile,
 ) -> bool {
-    if table.row_count() > 2 || table.col_count() > 4 {
+    if table.col_count() > 4 {
         return false;
     }
     let mut vertical_axis_labels = 0usize;
@@ -103,9 +103,14 @@ fn looks_like_framed_plot_panel_grid(
         || line_arts
             .iter()
             .any(|&b| !b.is_close_to(table.bbox, 2.0) && b.intersection_percent(table.bbox) > 0.4);
-    (vertical_axis_labels >= 1
-        && (internal_fig_captions >= 1 || internal_ticks >= 4 || has_plot_art))
-        || (internal_fig_captions >= 1 && internal_ticks >= 4)
+    if table.row_count() <= 2 {
+        return (vertical_axis_labels >= 1
+            && (internal_fig_captions >= 1 || internal_ticks >= 4 || has_plot_art))
+            || (internal_fig_captions >= 1 && internal_ticks >= 4);
+    }
+    (internal_fig_captions >= 1
+        && (internal_ticks >= 4 || vertical_axis_labels >= 1 || has_plot_art))
+        || (vertical_axis_labels >= 2 && internal_ticks >= 8 && has_plot_art)
 }
 
 fn is_checkmark_matrix(table: &Table, spans: &[StyledSpan]) -> bool {

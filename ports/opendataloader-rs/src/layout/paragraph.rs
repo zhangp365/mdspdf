@@ -576,10 +576,12 @@ fn different_lines_probability(
     {
         return 0.0;
     }
-    if page_lines.is_some_and(|pl| pl.is_empty_line_between(prev.last_line(), next.first_line())) {
+    if page_lines.is_some_and(|pl| pl.is_empty_line_between(prev.last_line(), next.first_line()))
+        && !is_footnote_superscript_continuation(prev.last_line(), next.first_line())
+    {
         return 0.0;
     }
-    match (prev.lines_len(), next.lines_len()) {
+    let prob = match (prev.lines_len(), next.lines_len()) {
         (1, 1) => merge_leading_probability_lines(prev.last_line(), next.first_line()),
         (1, _) => merge_leading_probability_line_block(
             prev.last_line(),
@@ -595,7 +597,39 @@ fn different_lines_probability(
             merge_leading_probability_blocks(&prev.paragraph.lines, &next.paragraph.lines)
         }
         _ => 0.0,
+    };
+    if prob < DIFFERENT_LINES_PROBABILITY
+        && is_footnote_superscript_continuation(prev.last_line(), next.first_line())
+    {
+        return DIFFERENT_LINES_PROBABILITY;
     }
+    prob
+}
+
+fn is_footnote_superscript_continuation(prev: &TextLine, next: &TextLine) -> bool {
+    let Some(last_span) = prev.spans.iter().rev().find(|s| !s.is_whitespace_only()) else {
+        return false;
+    };
+    let trimmed_sup = last_span.text.trim();
+    if last_span.format != crate::model::TextFormat::Superscript
+        || trimmed_sup.is_empty()
+        || trimmed_sup.len() > 3
+        || !trimmed_sup.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let next_text = next.text();
+    let starts_continuation = next_text
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(char::is_lowercase);
+    let dy = prev.baseline.0 - next.baseline.0;
+    let fs = prev.font_size.0.max(next.font_size.0).max(6.0);
+    starts_continuation
+        && dy > 0.0
+        && dy <= fs * 2.4
+        && (prev.bbox.left.0 - next.bbox.left.0).abs() <= fs * 1.5
 }
 
 fn is_standalone_heading_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool {

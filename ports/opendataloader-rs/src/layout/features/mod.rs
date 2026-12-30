@@ -10,8 +10,8 @@ pub(crate) use geometry::{
 };
 pub(crate) use text_roles::{
     CaptionAnchor, ProtectedTextSummary, ProvisionalTextRole, classify_page_text_roles,
-    classify_page_text_roles_with_images, collect_caption_anchors, estimate_page_body_font_size,
-    is_body_prose, is_prose_sentence,
+    classify_page_text_roles_with_images, collect_caption_anchors, detect_toc_regions,
+    estimate_page_body_font_size, is_body_prose, is_prose_sentence,
 };
 
 use crate::{
@@ -51,6 +51,8 @@ pub(crate) struct PageFeatures<'a> {
     pub is_cad_blueprint: bool,
     pub diagram_regions: Vec<BBox>,
     pub math_regions: Vec<BBox>,
+    pub toc_regions: Vec<BBox>,
+    pub has_dense_math: bool,
 }
 
 pub(crate) fn prepare_page_decorations_and_grids(
@@ -252,6 +254,19 @@ impl<'a> PageFeatures<'a> {
             median_body_font,
             &figure_image_boxes,
         );
+        let full_lines = group_spans_into_lines(filtered.page_box, &filtered.spans);
+        let (_, toc_regions) = detect_toc_regions(&full_lines, filtered.page_box);
+        if !toc_regions.is_empty() {
+            for (idx, line) in base_lines.iter().enumerate() {
+                if toc_regions
+                    .iter()
+                    .any(|&toc| line.bbox.intersection_percent(toc) >= 0.50)
+                {
+                    text_roles[idx] = ProvisionalTextRole::TocEntry;
+                    protected_text.headings.retain(|&b| b != line.bbox);
+                }
+            }
+        }
         let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
         let table_boxes: Vec<_> = prepared
             .detected_grids
@@ -268,12 +283,15 @@ impl<'a> PageFeatures<'a> {
         let diagram_regions = diagrams::framed_diagrams(
             filtered,
             &prepared.one_cell_frames,
+            &prepared.rect_frames,
             &base_lines,
             &caption_anchors,
             &table_boxes,
             &protected_barriers,
         );
-        let math_regions = math::display_regions(filtered, &base_lines, &table_boxes);
+        let math_regions =
+            math::display_regions(filtered, &base_lines, &table_boxes, &protected_barriers);
+        let has_dense_math = math::page_has_dense_math(filtered, &math_regions);
         let inside_diagram = |bbox: BBox| {
             diagram_regions
                 .iter()
@@ -311,6 +329,8 @@ impl<'a> PageFeatures<'a> {
             is_cad_blueprint: prepared.is_cad_blueprint,
             diagram_regions,
             math_regions,
+            toc_regions,
+            has_dense_math,
         }
     }
 }

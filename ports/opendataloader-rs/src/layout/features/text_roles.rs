@@ -10,6 +10,7 @@ pub(crate) enum ProvisionalTextRole {
     LikelyProseBlock { block_id: u32, line_count: u16 },
     SingleLineProse,
     CaptionAnchor(CaptionKind),
+    TocEntry,
     ShortLabel,
     GraphicLabel,
 }
@@ -137,6 +138,140 @@ pub(crate) fn has_section_heading_prefix(text: &str) -> bool {
             .is_some_and(char::is_alphabetic)
 }
 
+pub(crate) fn detect_toc_regions(lines: &[BaseLine], page_box: BBox) -> (Vec<bool>, Vec<BBox>) {
+    let mut is_toc = vec![false; lines.len()];
+    let mut regions = Vec::new();
+    let page_w = page_box.width().0.max(1.0);
+    for (idx, line) in lines.iter().enumerate() {
+        if has_toc_dot_leader_line(&line.text) {
+            is_toc[idx] = true;
+        }
+    }
+    let aligned_flags = detect_aligned_borderless_toc_lines(lines, page_box, page_w);
+    for (idx, hit) in aligned_flags.into_iter().enumerate() {
+        if hit {
+            is_toc[idx] = true;
+        }
+    }
+    let mut run_box: Option<BBox> = None;
+    let mut run_count = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        if is_toc[idx] {
+            run_box = Some(run_box.map_or(line.bbox, |b| b.union(line.bbox)));
+            run_count += 1;
+        } else {
+            if run_count >= 2
+                && let Some(bbox) = run_box.take()
+            {
+                regions.push(bbox);
+            } else {
+                run_box = None;
+            }
+            run_count = 0;
+        }
+    }
+    if run_count >= 2
+        && let Some(bbox) = run_box
+    {
+        regions.push(bbox);
+    }
+    (is_toc, regions)
+}
+
+fn has_toc_dot_leader_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.len() < 10 {
+        return false;
+    }
+    let has_dots =
+        trimmed.contains(".....") || trimmed.contains(". . . .") || trimmed.contains("……");
+    if !has_dots {
+        return false;
+    }
+    trimmed
+        .split_whitespace()
+        .last()
+        .is_some_and(is_toc_page_number_token)
+}
+
+fn detect_aligned_borderless_toc_lines(
+    lines: &[BaseLine],
+    page_box: BBox,
+    page_w: f32,
+) -> Vec<bool> {
+    let mut flags = vec![false; lines.len()];
+    let candidates: Vec<(usize, f32)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let trimmed = line.text.trim();
+            if line.bbox.right.0 < page_box.left.0 + page_w * 0.55
+                || line.bbox.width().0 < page_w * 0.35
+                || !looks_like_borderless_toc_text(trimmed)
+            {
+                return None;
+            }
+            Some((idx, line.bbox.right.0))
+        })
+        .collect();
+    if candidates.len() < 3 {
+        return flags;
+    }
+    for &(idx, right_x) in &candidates {
+        let aligned_peers = candidates
+            .iter()
+            .filter(|&&(_, rx)| (rx - right_x).abs() <= 16.0)
+            .count();
+        if aligned_peers >= 3 {
+            flags[idx] = true;
+        }
+    }
+    flags
+}
+
+fn looks_like_borderless_toc_text(trimmed: &str) -> bool {
+    let mut parts = trimmed.split_whitespace();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(last) = trimmed.split_whitespace().last() else {
+        return false;
+    };
+    if first == last || !is_toc_page_number_token(last) {
+        return false;
+    }
+    let prefix_ok = is_toc_entry_prefix(first) || has_section_heading_prefix(trimmed);
+    let middle_len = trimmed.len().saturating_sub(first.len() + last.len());
+    prefix_ok && middle_len >= 2
+}
+
+fn is_toc_entry_prefix(token: &str) -> bool {
+    let clean = token.trim_end_matches('.');
+    if clean.is_empty() || clean.len() > 12 {
+        return false;
+    }
+    let bytes = clean.as_bytes();
+    bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+        && (bytes.contains(&b'.') || bytes.contains(&b'-'))
+}
+
+fn is_toc_page_number_token(token: &str) -> bool {
+    let clean = token.trim_matches(|c: char| matches!(c, '.' | '·' | '…' | '(' | ')' | '[' | ']'));
+    if clean.is_empty() || clean.len() > 6 {
+        return false;
+    }
+    if clean.bytes().all(|b| b.is_ascii_digit()) {
+        return clean.parse::<u32>().is_ok_and(|n| (1..=2000).contains(&n));
+    }
+    clean.len() <= 5
+        && clean
+            .bytes()
+            .all(|b| matches!(b.to_ascii_lowercase(), b'i' | b'v' | b'x' | b'l'))
+}
+
 pub(crate) fn is_protected_page_heading(line: &BaseLine, body_font: f32) -> bool {
     let trimmed = line.text.trim();
     if trimmed.is_empty()
@@ -158,7 +293,15 @@ pub(crate) fn is_protected_page_heading(line: &BaseLine, body_font: f32) -> bool
     let is_numbered_section = has_section_heading_prefix(trimmed)
         && ((line.font_size >= (body_font * 1.12).max(11.0))
             || (line.is_bold && line.font_size >= body_font * 1.05));
-    is_large_title || is_numbered_section
+    let is_bold_all_caps_section = line.is_bold
+        && line.font_size >= body_font * 1.05
+        && trimmed.split_whitespace().count() >= 2
+        && trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .all(|c| c.is_ascii_uppercase())
+        && trimmed.chars().filter(|c| c.is_ascii_uppercase()).count() >= 8;
+    is_large_title || is_numbered_section || is_bold_all_caps_section
 }
 
 struct ProseRun {

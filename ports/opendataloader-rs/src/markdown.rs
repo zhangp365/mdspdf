@@ -1345,7 +1345,7 @@ fn render_fenced_code_block(lines: &[TextLine]) -> String {
     let mut rendered_lines = Vec::with_capacity(non_empty.len());
     let mut max_backticks = 0usize;
     for line in &non_empty {
-        let raw = line.text().replace('\u{0000}', "");
+        let raw = render_monospace_line_with_gaps(line, char_w);
         let trimmed_end = raw.trim_end_matches(is_pdf_whitespace);
         let delta = (line.bbox.left.0 - min_left).max(0.0);
         let indent_spaces = if delta >= char_w * 0.75 {
@@ -1368,6 +1368,39 @@ fn render_fenced_code_block(lines: &[TextLine]) -> String {
     }
     let fence: String = "`".repeat(max_backticks.max(2) + 1);
     format!("{fence}\n{}\n{fence}", rendered_lines.join("\n"))
+}
+
+fn render_monospace_line_with_gaps(line: &TextLine, char_w: f32) -> String {
+    let mut out = String::new();
+    let mut prev_right: Option<f32> = None;
+    let mut saw_space_span = false;
+    for span in &line.spans {
+        let cleaned = span.text.replace('\u{0000}', "");
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.chars().all(is_pdf_whitespace) {
+            saw_space_span = true;
+            continue;
+        }
+        if let Some(prev_r) = prev_right {
+            let gap = span.bbox.left.0 - prev_r;
+            if gap >= char_w * 1.9 {
+                let extra = ((gap / char_w).round() as usize).clamp(2, 64);
+                let trailing_spaces = out.chars().rev().take_while(|&c| c == ' ').count();
+                let needed = extra.saturating_sub(trailing_spaces);
+                for _ in 0..needed {
+                    out.push(' ');
+                }
+            } else if (saw_space_span || gap >= char_w * 0.45) && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        }
+        out.push_str(&cleaned);
+        prev_right = Some(span.bbox.right.0);
+        saw_space_span = false;
+    }
+    out
 }
 
 fn longest_backtick_run(text: &str) -> usize {

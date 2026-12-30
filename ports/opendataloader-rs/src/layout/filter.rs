@@ -1336,6 +1336,7 @@ fn is_vertical_margin_stamp(
     let lower = trimmed.to_ascii_lowercase();
     let keyword_stamp = lower.starts_with("arxiv:")
         || lower.contains("arxiv:")
+        || is_arxiv_category_tag(trimmed)
         || lower.starts_with("preprint")
         || lower.starts_with("confidential")
         || lower.starts_with("draft")
@@ -1344,6 +1345,19 @@ fn is_vertical_margin_stamp(
         return true;
     }
     span.font_size.0 >= 14.0 && (color.a <= 180 || contrast < 4.5) && span.bbox.height().0 >= 80.0
+}
+
+fn is_arxiv_category_tag(trimmed: &str) -> bool {
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return false;
+    };
+    let Some((archive, sub)) = inner.split_once('.') else {
+        return false;
+    };
+    (2..=10).contains(&archive.len())
+        && (2..=6).contains(&sub.len())
+        && archive.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        && sub.bytes().all(|b| b.is_ascii_uppercase())
 }
 
 struct MarginLineNumCandidate {

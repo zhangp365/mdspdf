@@ -364,6 +364,7 @@ pub fn process_headings_with_stats(
         let next = (idx + 1 < candidates.len()).then(|| &candidates[idx + 1].paragraph);
         let para = &candidates[idx].paragraph;
         if is_caption_like_paragraph(para)
+            || is_non_heading_artifact(para)
             || para.lines.iter().any(|line| {
                 line.rotation.0.rem_euclid(180.0) > 10.0
                     && line.rotation.0.rem_euclid(180.0) < 170.0
@@ -431,6 +432,89 @@ fn collect_candidates(contents: &[LayoutNode]) -> Vec<HeadingCandidate> {
 fn is_caption_like_paragraph(para: &Paragraph) -> bool {
     caption::caption_content_probability(para, false) > 0.0
         || caption::caption_content_probability(para, true) > 0.0
+}
+
+fn is_non_heading_artifact(para: &Paragraph) -> bool {
+    if para.lines.iter().any(super::paragraph::is_toc_entry_line) {
+        return true;
+    }
+    let text = para.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains(".....")
+        || trimmed.contains(". . . .")
+        || caption::is_source_or_note_line(trimmed)
+        || is_subfigure_caption_prefix(trimmed)
+    {
+        return true;
+    }
+    if trimmed.contains('@')
+        && trimmed
+            .split_whitespace()
+            .any(|w| w.contains('@') && w.contains('.'))
+    {
+        return true;
+    }
+    if !is_heading_numbering_prefix(trimmed) && looks_like_formula_fragment(trimmed) {
+        return true;
+    }
+    false
+}
+
+fn is_subfigure_caption_prefix(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 4
+        && bytes[0] == b'('
+        && bytes[1].is_ascii_lowercase()
+        && bytes[2] == b')'
+        && bytes[3].is_ascii_whitespace()
+}
+
+fn looks_like_formula_fragment(trimmed: &str) -> bool {
+    let has_rel = trimmed.contains(['=', '≤', '≥', '≠', '≈', '≡', '∈', '∑', '∫', '∏']);
+    if !has_rel {
+        return false;
+    }
+    let non_ws = trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .count()
+        .max(1);
+    let math_ops = trimmed
+        .chars()
+        .filter(|c| {
+            matches!(
+                c,
+                '=' | '+'
+                    | '-'
+                    | '−'
+                    | '×'
+                    | '÷'
+                    | '·'
+                    | '⋅'
+                    | '/'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '≤'
+                    | '≥'
+                    | '≠'
+                    | '≈'
+                    | '≡'
+                    | '∈'
+                    | '∑'
+                    | '∫'
+                    | '∏'
+                    | 'Ω'
+                    | 'µ'
+                    | 'μ'
+            )
+        })
+        .count();
+    math_ops * 5 >= non_ws || trimmed.chars().count() <= 24
 }
 
 fn is_long_cjk_narrative_sentence(para: &Paragraph) -> bool {
@@ -622,6 +706,9 @@ fn is_not_headings(list: &ListBlock) -> bool {
     if list.items.is_empty() {
         return true;
     }
+    if is_styled_dotted_section_list(list) {
+        return false;
+    }
     for item in &list.items[..list.items.len() - 1] {
         if item.contents.is_empty() {
             return true;
@@ -635,6 +722,22 @@ fn is_not_headings(list: &ListBlock) -> bool {
         }
     }
     false
+}
+
+fn is_styled_dotted_section_list(list: &ListBlock) -> bool {
+    list.items.iter().all(|item| {
+        let Some(para) = item.as_paragraph() else {
+            return false;
+        };
+        let text = para.text();
+        let trimmed = text.trim();
+        let char_len = trimmed.chars().count();
+        (5..=90).contains(&char_len)
+            && !trimmed.ends_with(['.', '。', ';', '；'])
+            && !trimmed.contains(".....")
+            && para.font_weight() >= 600.0
+            && parse_dotted_numeric_heading(trimmed).is_some_and(|info| info.rank >= 2)
+    })
 }
 
 fn disassemble_list_into_headings(list: ListBlock, out: &mut Vec<LayoutNode>) {
@@ -949,6 +1052,76 @@ pub fn detect_headings_levels(pages: &mut [Vec<LayoutNode>]) {
     let mut state = HeadingLevelState::default();
     for page in pages.iter_mut() {
         apply_heading_levels(page, &plan, &mut state);
+    }
+    compact_heading_levels(pages);
+}
+
+fn compact_heading_levels(pages: &mut [Vec<LayoutNode>]) {
+    let mut used = [false; 7];
+    for page in pages.iter() {
+        mark_used_heading_levels(page, &mut used);
+    }
+    let mut remap = [1u8; 7];
+    let mut next_lvl = 1u8;
+    for lvl in 1..=6usize {
+        if used[lvl] {
+            remap[lvl] = next_lvl;
+            next_lvl = (next_lvl + 1).min(6);
+        }
+    }
+    if (1..=6usize).all(|lvl| !used[lvl] || remap[lvl] == lvl as u8) {
+        return;
+    }
+    for page in pages.iter_mut() {
+        remap_heading_levels(page, &remap);
+    }
+}
+
+fn mark_used_heading_levels(nodes: &[LayoutNode], used: &mut [bool; 7]) {
+    for node in nodes {
+        match node {
+            LayoutNode::Heading(h) => {
+                let lvl = h.level.value() as usize;
+                if (1..=6).contains(&lvl) {
+                    used[lvl] = true;
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &list.items {
+                    mark_used_heading_levels(&item.contents, used);
+                }
+            }
+            LayoutNode::Table(table) => {
+                for cell in &table.cells {
+                    mark_used_heading_levels(&cell.contents, used);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn remap_heading_levels(nodes: &mut [LayoutNode], remap: &[u8; 7]) {
+    for node in nodes {
+        match node {
+            LayoutNode::Heading(h) => {
+                let lvl = h.level.value() as usize;
+                if (1..=6).contains(&lvl) {
+                    h.level = HeadingLevel::new(remap[lvl]).unwrap();
+                }
+            }
+            LayoutNode::List(list) => {
+                for item in &mut list.items {
+                    remap_heading_levels(&mut item.contents, remap);
+                }
+            }
+            LayoutNode::Table(table) => {
+                for cell in &mut table.cells {
+                    remap_heading_levels(&mut cell.contents, remap);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
