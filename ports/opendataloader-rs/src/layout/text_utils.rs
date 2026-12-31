@@ -565,16 +565,26 @@ fn looks_like_monospace_prose(lines: &[&TextLine]) -> bool {
             }
         }
     }
-    total_words >= 18
+    let standard_prose = total_words >= 18
         && total_words * 2 >= lines.len() * 9
         && prose_words * 10 >= total_words * 7
         && code_signal_lines * 10 <= lines.len()
         && indented_lines * 4 < lines.len()
-        && (continuation_lines >= 2 || has_sentence_punct)
+        && (continuation_lines >= 2 || has_sentence_punct);
+    let narrow_column_prose = total_words >= 12
+        && total_words >= lines.len() * 4
+        && prose_words * 10 >= total_words * 8
+        && code_signal_lines == 0
+        && indented_lines == 0
+        && continuation_lines >= 2
+        && has_sentence_punct;
+    standard_prose || narrow_column_prose
 }
 
 fn line_has_code_syntax(trimmed: &str) -> bool {
-    if trimmed.contains(['{', '}', ';', '`', '\\'])
+    let has_code_semicolon = trimmed.ends_with(';')
+        || (trimmed.contains(';') && trimmed.contains(['=', '(', ')', '[', ']', '<', '>']));
+    if has_code_semicolon || trimmed.contains(['{', '}', '`', '\\'])
         || trimmed.contains("->")
         || trimmed.contains("=>")
         || trimmed.contains("::")

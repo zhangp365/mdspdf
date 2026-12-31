@@ -91,6 +91,7 @@ pub fn filter_page(raw: &RawPage, config: &LayoutConfig) -> FilteredPage {
         );
     }
     filter_hidden_text_audited(
+        Some(page_box),
         &mut spans,
         &raw.rects,
         &images,
@@ -305,8 +306,15 @@ fn dedup_same_text_group(
     let mut active: Vec<usize> = Vec::with_capacity(group.len());
     for &idx in group {
         let mut matched_slot = None;
+        let mut keep_prev = false;
         for (slot, &prev) in active.iter().enumerate() {
             if let Some(is_faux_bold) = classify_duplicate_span(&spans[prev], &spans[idx]) {
+                if !spans[prev].is_hidden && spans[idx].is_hidden {
+                    drop_flags[idx] = true;
+                    matched_slot = Some(slot);
+                    keep_prev = true;
+                    break;
+                }
                 drop_flags[prev] = true;
                 if is_faux_bold || promote_bold[prev] {
                     promote_bold[idx] = true;
@@ -316,7 +324,8 @@ fn dedup_same_text_group(
             }
         }
         match matched_slot {
-            Some(slot) => active[slot] = idx,
+            Some(slot) if !keep_prev => active[slot] = idx,
+            Some(_) => {}
             None => active.push(idx),
         }
     }
@@ -749,10 +758,50 @@ pub fn filter_hidden_text(
     remove_hidden: bool,
 ) {
     let mut ignored = HiddenTextAudit::default();
-    filter_hidden_text_audited(spans, rects, images, stats, remove_hidden, &mut ignored);
+    filter_hidden_text_audited(
+        None,
+        spans,
+        rects,
+        images,
+        stats,
+        remove_hidden,
+        &mut ignored,
+    );
+}
+
+fn is_page_wide_white_overprint_overlay(
+    rect: &FilledRect,
+    page_box: BBox,
+    spans: &[StyledSpan],
+) -> bool {
+    if !super::color::is_near_white(rect.fill_color) {
+        return false;
+    }
+    let pw = page_box.width().0;
+    let ph = page_box.height().0;
+    if pw <= 0.0
+        || ph <= 0.0
+        || rect.bbox.width().0 < pw * 0.85
+        || rect.bbox.height().0 < ph * 0.85
+    {
+        return false;
+    }
+    let mut visible_total = 0usize;
+    let mut covered_after = 0usize;
+    for span in spans {
+        if span.is_hidden || span.is_whitespace_only() {
+            continue;
+        }
+        visible_total += 1;
+        if rect.paint_order > span.paint_order && rect.bbox.overlaps(span.bbox) {
+            covered_after += 1;
+        }
+    }
+    visible_total >= 3 && covered_after * 10 >= visible_total * 7
 }
 
 fn filter_hidden_text_audited(
+    page_box: Option<BBox>,
     spans: &mut Vec<StyledSpan>,
     rects: &[FilledRect],
     images: &[ImageBox],
@@ -761,6 +810,13 @@ fn filter_hidden_text_audited(
     audit: &mut HiddenTextAudit,
 ) {
     let ocr_only_page = is_ocr_layered_scan(stats);
+    let skip_fg_overlay: Vec<bool> = match page_box {
+        Some(pb) => rects
+            .iter()
+            .map(|r| is_page_wide_white_overprint_overlay(r, pb, spans))
+            .collect(),
+        None => vec![false; rects.len()],
+    };
     let mut kept = Vec::with_capacity(spans.len());
     for span in spans.drain(..) {
         if span.is_hidden || ocr_only_page || span.is_whitespace_only() {
@@ -782,7 +838,14 @@ fn filter_hidden_text_audited(
             0
         };
         let start_len = kept.len();
-        filter_single_span_visibility(span, rects, images, remove_hidden, &mut kept);
+        filter_single_span_visibility(
+            span,
+            rects,
+            &skip_fg_overlay,
+            images,
+            remove_hidden,
+            &mut kept,
+        );
         if remove_hidden && before_chars > 0 {
             let kept_chars: u32 = kept[start_len..]
                 .iter()
@@ -940,13 +1003,20 @@ fn covered_interval_length(intervals: &mut [(f32, f32)]) -> f32 {
 fn filter_single_span_visibility(
     mut span: StyledSpan,
     rects: &[FilledRect],
+    skip_fg_overlay: &[bool],
     images: &[ImageBox],
     remove_hidden: bool,
     out: &mut Vec<StyledSpan>,
 ) {
     let fg_rects: Vec<&FilledRect> = rects
         .iter()
-        .filter(|rect| rect.paint_order > span.paint_order && rect.bbox.overlaps(span.bbox))
+        .enumerate()
+        .filter(|&(idx, rect)| {
+            !skip_fg_overlay.get(idx).copied().unwrap_or(false)
+                && rect.paint_order > span.paint_order
+                && rect.bbox.overlaps(span.bbox)
+        })
+        .map(|(_, rect)| rect)
         .collect();
     if !fg_rects.is_empty()
         && split_span_by_foreground(&span, &fg_rects, rects, images, remove_hidden, out)

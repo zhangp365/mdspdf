@@ -124,13 +124,93 @@ pub fn sort_with_params(
             _ => body.push(node),
         }
     }
-    if headers.is_empty() && footers.is_empty() {
-        return sort_body(body, beta, density_threshold);
+    let (main_body, footnotes) = partition_bottom_footnotes(body);
+    if headers.is_empty() && footers.is_empty() && footnotes.is_empty() {
+        return sort_body(main_body, beta, density_threshold);
     }
     let mut result = sort_nodes_by_y_then_x(headers);
-    result.extend(sort_body(body, beta, density_threshold));
+    result.extend(sort_body(main_body, beta, density_threshold));
+    result.extend(sort_body(footnotes, beta, density_threshold));
     result.extend(sort_nodes_by_y_then_x(footers));
     result
+}
+
+fn partition_bottom_footnotes(body: Vec<LayoutNode>) -> (Vec<LayoutNode>, Vec<LayoutNode>) {
+    let mut body_sizes: Vec<f32> = body
+        .iter()
+        .filter_map(|node| match node {
+            LayoutNode::Paragraph(p) if !is_footnote_paragraph(p) => Some(p.font_size().0),
+            _ => None,
+        })
+        .filter(|&fs| fs > 0.0)
+        .collect();
+    if body_sizes.is_empty() {
+        return (body, Vec::new());
+    }
+    body_sizes.sort_by(f32::total_cmp);
+    let median_fs = body_sizes[body_sizes.len() / 2];
+
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for node in &body {
+        let bb = node.bbox();
+        min_y = min_y.min(bb.bottom.0);
+        max_y = max_y.max(bb.top.0);
+    }
+    let span_y = (max_y - min_y).max(1.0);
+    let bottom_band_top = min_y + span_y * 0.55;
+
+    let mut main_body = Vec::with_capacity(body.len());
+    let mut footnotes = Vec::new();
+    for node in body {
+        if is_bottom_footnote_node(&node, median_fs, bottom_band_top) {
+            footnotes.push(node);
+        } else {
+            main_body.push(node);
+        }
+    }
+    (main_body, footnotes)
+}
+
+fn is_bottom_footnote_node(node: &LayoutNode, body_median_fs: f32, bottom_band_top: f32) -> bool {
+    if node.bbox().top.0 > bottom_band_top {
+        return false;
+    }
+    match node {
+        LayoutNode::Paragraph(p) => {
+            is_footnote_paragraph(p) && p.font_size().0 <= body_median_fs * 0.92
+        }
+        LayoutNode::List(list) => {
+            !list.items.is_empty()
+                && list
+                    .items
+                    .iter()
+                    .all(|item| item.first_line().is_some_and(starts_with_footnote_marker))
+                && list
+                    .font_size()
+                    .is_some_and(|fs| fs.0 <= body_median_fs * 0.92)
+        }
+        _ => false,
+    }
+}
+
+fn is_footnote_paragraph(para: &crate::model::Paragraph) -> bool {
+    para.first_line().is_some_and(starts_with_footnote_marker)
+}
+
+fn starts_with_footnote_marker(line: &crate::model::TextLine) -> bool {
+    let mut non_ws = line.spans.iter().filter(|s| !s.is_whitespace_only());
+    let Some(first) = non_ws.next() else {
+        return false;
+    };
+    if first.format != crate::model::TextFormat::Superscript {
+        return false;
+    }
+    let marker = first.text.trim();
+    let valid_marker = ((1..=3).contains(&marker.len())
+        && marker.bytes().all(|b| b.is_ascii_digit()))
+        || matches!(marker, "*" | "†" | "‡" | "§" | "¶");
+    valid_marker && non_ws.next().is_some()
 }
 
 fn sort_body(nodes: Vec<LayoutNode>, beta: f32, density_threshold: f32) -> Vec<LayoutNode> {

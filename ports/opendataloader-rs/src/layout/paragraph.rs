@@ -126,7 +126,25 @@ fn merge_drop_caps(nodes: &mut Vec<LayoutNode>) {
         let target = find_drop_cap_target(nodes, idx, drop_line, &removed);
         if let Some(target_idx) = target {
             removed[idx] = true;
-            updates.push((target_idx, first_ch.to_string(), drop_line.bbox.left.0));
+            let already_has_letter = match &nodes[target_idx] {
+                LayoutNode::TextLine(line) => {
+                    let t = line.text();
+                    let trimmed = t.trim_start();
+                    let mut cs = trimmed.chars();
+                    matches!(
+                        (cs.next(), cs.next()),
+                        (Some(c0), Some(c1))
+                            if c0.eq_ignore_ascii_case(&first_ch) && c1.is_lowercase()
+                    )
+                }
+                _ => false,
+            };
+            let prefix = if already_has_letter {
+                String::new()
+            } else {
+                first_ch.to_string()
+            };
+            updates.push((target_idx, prefix, drop_line.bbox.left.0));
         }
     }
     if updates.is_empty() {
@@ -135,9 +153,11 @@ fn merge_drop_caps(nodes: &mut Vec<LayoutNode>) {
     for (target_idx, prefix, drop_left) in updates {
         if let Some(LayoutNode::TextLine(line)) = nodes.get_mut(target_idx) {
             if let Some(first_span) = line.spans.first_mut() {
-                first_span.text.insert_str(0, &prefix);
-                first_span.symbol_ends.clear();
-                first_span.glyph_boxes.clear();
+                if !prefix.is_empty() {
+                    first_span.text.insert_str(0, &prefix);
+                    first_span.symbol_ends.clear();
+                    first_span.glyph_boxes.clear();
+                }
                 first_span.bbox.left.0 = first_span.bbox.left.0.min(drop_left);
             }
             line.bbox.left.0 = line.bbox.left.0.min(drop_left);
@@ -182,7 +202,7 @@ fn find_drop_cap_target(
         let Some(first_c) = trimmed.chars().next() else {
             continue;
         };
-        if !first_c.is_lowercase() && !trimmed.starts_with(['\'', '’']) {
+        if !first_c.is_alphabetic() && !trimmed.starts_with(['\'', '’']) {
             continue;
         }
         let is_higher = best.is_none_or(|(_, top)| candidate.bbox.top.0 > top);

@@ -11,7 +11,7 @@ use crate::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    ffi::{c_int, c_uint, c_ulong, c_void},
+    ffi::{c_char, c_int, c_uint, c_ulong, c_void},
 };
 
 #[derive(Clone)]
@@ -203,10 +203,11 @@ pub(super) fn extract_text_page(
     let handle = text_page.handle.as_ptr();
     // SAFETY: text_page 在会话锁内有效。
     let count = unsafe { ffi::FPDFText_CountChars(handle) };
-    if count <= 0 {
+    if count <= 0 && text_paint_orders.is_empty() {
         return (Vec::new(), CharMetrics::default());
     }
     let mut collector = SpanCollector::new();
+    let mut seen_objects: HashSet<usize> = HashSet::new();
     let mut font_buf = vec![0_u8; 128];
     let mut cached: Option<CachedObjStyle> = None;
     let mut fallback_style = None;
@@ -250,6 +251,9 @@ pub(super) fn extract_text_page(
             read_char_sample(handle, index, count, raw_code, is_generated, geometry);
         // SAFETY: index 在 0..count 范围内。
         let text_obj = unsafe { ffi::FPDFText_GetTextObject(handle, index) };
+        if !text_obj.is_null() {
+            seen_objects.insert(text_obj as usize);
+        }
         let style = resolve_style(
             handle,
             index,
@@ -295,7 +299,356 @@ pub(super) fn extract_text_page(
         collector.push_char(sample, style);
         index += consumed;
     }
-    collector.finish()
+    let (mut spans, mut counts) = collector.finish();
+    if seen_objects.len() < text_paint_orders.len() {
+        recover_unseen_actual_text_spans(
+            page,
+            geometry,
+            text_paint_orders,
+            &seen_objects,
+            &mut spans,
+            &mut counts,
+        );
+    }
+    (spans, counts)
+}
+
+struct ActualTextGroup {
+    text: String,
+    bbox: BBox,
+    style: CachedObjStyle,
+}
+
+fn recover_unseen_actual_text_spans(
+    page: &Page<'_>,
+    geometry: &PageGeometry,
+    text_paint_orders: &HashMap<usize, PaintOrder>,
+    seen_objects: &HashSet<usize>,
+    spans: &mut Vec<TextSpan>,
+    counts: &mut CharMetrics,
+) {
+    let page_handle = page.handle.as_ptr();
+    // SAFETY: page_handle 在会话锁内有效。
+    let obj_count = unsafe { ffi::FPDFPage_CountObjects(page_handle) };
+    if obj_count <= 0 {
+        return;
+    }
+    let mut groups: Vec<ActualTextGroup> = Vec::new();
+    let mut mark_to_group: HashMap<usize, usize> = HashMap::new();
+    let mut blob_buf: Vec<u8> = Vec::new();
+    let mut font_buf: Vec<u8> = Vec::new();
+
+    for idx in 0..obj_count {
+        // SAFETY: idx 处于 0..obj_count。
+        let obj = unsafe { ffi::FPDFPage_GetObject(page_handle, idx) };
+        if obj.is_null()
+            || seen_objects.contains(&(obj as usize))
+            || unsafe { ffi::FPDFPageObj_GetType(obj) } != ffi::FPDF_PAGEOBJ_TEXT
+        {
+            continue;
+        }
+        let Some((mark_ptr, actual_text)) = extract_actual_text_mark(obj, &mut blob_buf) else {
+            continue;
+        };
+        let Some(bbox) = read_page_obj_bbox(obj, geometry) else {
+            continue;
+        };
+        if let Some(&group_idx) = mark_to_group.get(&mark_ptr) {
+            groups[group_idx].bbox = groups[group_idx].bbox.union(bbox);
+        } else {
+            let fallback_order = PaintOrder(idx as u32);
+            let style = build_style_from_text_obj(
+                obj,
+                geometry,
+                text_paint_orders,
+                fallback_order,
+                &mut font_buf,
+            );
+            let group_idx = groups.len();
+            mark_to_group.insert(mark_ptr, group_idx);
+            groups.push(ActualTextGroup {
+                text: actual_text,
+                bbox,
+                style,
+            });
+        }
+    }
+
+    for group in groups {
+        let cleaned: String = group
+            .text
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '\u{0000}')
+            .collect();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let char_count = cleaned.chars().count();
+        let is_invisible = matches!(group.style.render_mode, TextRenderMode::Invisible)
+            || (matches!(
+                group.style.render_mode,
+                TextRenderMode::Fill | TextRenderMode::FillClip
+            ) && group.style.fill_color.is_transparent());
+        for ch in cleaned.chars() {
+            counts.total_chars += 1;
+            if !is_space_like(ch) {
+                counts.non_whitespace_chars += 1;
+                if is_invisible {
+                    counts.invisible_non_whitespace_chars += 1;
+                } else {
+                    counts.visible_non_whitespace_chars += 1;
+                }
+            }
+        }
+        let is_horizontal_ltr = group.style.rotation.0.to_radians().cos() >= 0.7;
+        let (symbol_ends, glyph_boxes) =
+            synthesize_actual_text_char_geometry(group.bbox, char_count, is_horizontal_ltr);
+        spans.push(TextSpan {
+            text: cleaned,
+            bbox: group.bbox,
+            loose_bbox: group.bbox,
+            origin: (group.bbox.left, group.bbox.bottom),
+            font_name: group.style.font_name,
+            raw_font_size: group.style.raw_font_size,
+            font_size: group.style.font_size,
+            font_weight: group.style.font_weight,
+            font_flags: group.style.font_flags,
+            is_bold: group.style.is_bold,
+            is_italic: group.style.is_italic,
+            rotation: group.style.rotation,
+            fill_color: group.style.fill_color,
+            stroke_color: group.style.stroke_color,
+            render_mode: group.style.render_mode,
+            paint_order: group.style.paint_order,
+            has_unicode_map_error: false,
+            is_generated: false,
+            char_count,
+            symbol_ends,
+            glyph_boxes,
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        });
+    }
+}
+
+fn extract_actual_text_mark(obj: *mut c_void, blob_buf: &mut Vec<u8>) -> Option<(usize, String)> {
+    const ACTUAL_TEXT_KEY: &[u8] = b"ActualText\0";
+    // SAFETY: obj 为有效的 FPDF_PAGEOBJECT。
+    let mark_count = unsafe { ffi::FPDFPageObj_CountMarks(obj) };
+    if mark_count <= 0 {
+        return None;
+    }
+    for m_idx in 0..mark_count {
+        // SAFETY: m_idx 处于 0..mark_count。
+        let mark = unsafe { ffi::FPDFPageObj_GetMark(obj, m_idx as c_ulong) };
+        if mark.is_null() {
+            continue;
+        }
+        let mut needed: c_ulong = 0;
+        // SAFETY: 先查询所需字节长度。
+        let ok = unsafe {
+            ffi::FPDFPageObjMark_GetParamBlobValue(
+                mark,
+                ACTUAL_TEXT_KEY.as_ptr().cast::<c_char>(),
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+            )
+        };
+        if ok == 0 || needed == 0 {
+            continue;
+        }
+        let len = needed as usize;
+        if blob_buf.len() < len {
+            blob_buf.resize(len, 0);
+        }
+        let mut written: c_ulong = 0;
+        // SAFETY: blob_buf 容量不少于 len。
+        let ok = unsafe {
+            ffi::FPDFPageObjMark_GetParamBlobValue(
+                mark,
+                ACTUAL_TEXT_KEY.as_ptr().cast::<c_char>(),
+                blob_buf.as_mut_ptr(),
+                len as c_ulong,
+                &mut written,
+            )
+        };
+        if ok == 0 || written == 0 {
+            continue;
+        }
+        let decoded = decode_pdf_actual_text_blob(&blob_buf[..(written as usize).min(len)]);
+        if !decoded.is_empty() {
+            return Some((mark as usize, decoded));
+        }
+    }
+    None
+}
+
+fn decode_pdf_actual_text_blob(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_string();
+    }
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+fn read_page_obj_bbox(obj: *mut c_void, geometry: &PageGeometry) -> Option<BBox> {
+    let (mut left, mut bottom, mut right, mut top) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+    // SAFETY: obj 为有效的 FPDF_PAGEOBJECT。
+    let ok =
+        unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) };
+    if ok == 0
+        || !left.is_finite()
+        || !bottom.is_finite()
+        || !right.is_finite()
+        || !top.is_finite()
+    {
+        return None;
+    }
+    Some(geometry.map_bbox(BBox::new(left, bottom, right, top)))
+}
+
+fn build_style_from_text_obj(
+    text_obj: *mut c_void,
+    geometry: &PageGeometry,
+    text_paint_orders: &HashMap<usize, PaintOrder>,
+    fallback_order: PaintOrder,
+    font_buf: &mut Vec<u8>,
+) -> CachedObjStyle {
+    let mut raw_size = 0.0_f32;
+    // SAFETY: text_obj 为有效的 FPDF_PAGEOBJ_TEXT。
+    let _ = unsafe { ffi::FPDFTextObj_GetFontSize(text_obj, &mut raw_size) };
+    let mut matrix = ffi::FsMatrix::default();
+    let has_matrix = unsafe { ffi::FPDFPageObj_GetMatrix(text_obj, &mut matrix) } != 0;
+    let metrics = compute_matrix_metrics(raw_size, has_matrix.then_some(matrix));
+    let base_deg = metrics.baseline_deg.unwrap_or(0.0);
+    let adjusted_deg = if metrics.is_negative_font_size {
+        base_deg + 180.0
+    } else {
+        base_deg
+    };
+    let rotation = geometry.map_angle_deg(adjusted_deg);
+
+    // SAFETY: FPDFTextObj_GetFont 返回由 text_obj 持有的借用句柄，不可释放。
+    let font = unsafe { ffi::FPDFTextObj_GetFont(text_obj) };
+    let (font_name, font_flags, font_weight) = if font.is_null() {
+        (String::new(), FontFlags::default(), None)
+    } else {
+        let needed = unsafe { ffi::FPDFFont_GetBaseFontName(font, std::ptr::null_mut(), 0) };
+        let name = if needed > 1 {
+            if font_buf.len() < needed {
+                font_buf.resize(needed, 0);
+            }
+            let written = unsafe {
+                ffi::FPDFFont_GetBaseFontName(font, font_buf.as_mut_ptr().cast::<c_char>(), needed)
+            };
+            let end = written.min(needed).saturating_sub(1);
+            String::from_utf8_lossy(&font_buf[..end])
+                .trim_end_matches('\0')
+                .to_string()
+        } else {
+            String::new()
+        };
+        let raw_flags = unsafe { ffi::FPDFFont_GetFlags(font) };
+        let raw_weight = unsafe { ffi::FPDFFont_GetWeight(font) };
+        (
+            name,
+            FontFlags::from_raw(raw_flags.max(0) as u32),
+            (raw_weight > 0).then_some(raw_weight),
+        )
+    };
+
+    let (mut fr, mut fg, mut fb, mut fa) = (0_u32, 0_u32, 0_u32, 255_u32);
+    let fill_ok =
+        unsafe { ffi::FPDFPageObj_GetFillColor(text_obj, &mut fr, &mut fg, &mut fb, &mut fa) };
+    let fill_color = if fill_ok != 0 {
+        Rgba::from_u32_clamped(fr, fg, fb, fa)
+    } else {
+        Rgba::BLACK
+    };
+    let (mut sr, mut sg, mut sb, mut sa) = (0_u32, 0_u32, 0_u32, 0_u32);
+    let stroke_ok =
+        unsafe { ffi::FPDFPageObj_GetStrokeColor(text_obj, &mut sr, &mut sg, &mut sb, &mut sa) };
+    let stroke_color = (stroke_ok != 0).then(|| Rgba::from_u32_clamped(sr, sg, sb, sa));
+    let render_mode = read_render_mode(text_obj);
+    let is_faux_stroke_bold = matches!(
+        render_mode,
+        TextRenderMode::FillStroke | TextRenderMode::FillStrokeClip
+    ) && !fill_color.is_transparent()
+        && stroke_color.is_some_and(|sc| !sc.is_transparent() && fill_color.is_near(sc, 32));
+    let is_cjk_regular_subset = is_latex_cjk_regular_plane_font(&font_name);
+    let is_bold = (!is_cjk_regular_subset
+        && (font_weight.is_some_and(|w| w >= 600) || font_flags.is_force_bold()))
+        || name_indicates_bold(&font_name)
+        || is_faux_stroke_bold;
+    let is_italic =
+        font_flags.is_italic() || name_indicates_italic(&font_name) || metrics.is_faux_italic;
+    let paint_order = text_paint_orders
+        .get(&(text_obj as usize))
+        .copied()
+        .unwrap_or(fallback_order);
+
+    CachedObjStyle {
+        object: text_obj,
+        font_name,
+        raw_font_size: metrics.raw_font_size,
+        font_size: metrics.effective_font_size,
+        font_flags,
+        font_weight,
+        is_bold,
+        is_italic,
+        rotation,
+        fill_color,
+        stroke_color,
+        render_mode,
+        paint_order,
+    }
+}
+
+fn synthesize_actual_text_char_geometry(
+    bbox: BBox,
+    char_count: usize,
+    is_horizontal_ltr: bool,
+) -> (Vec<f32>, Vec<BBox>) {
+    if char_count == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let width = bbox.width().0.max(0.0);
+    let step = width / char_count as f32;
+    let mut symbol_ends = if is_horizontal_ltr {
+        let mut ends = Vec::with_capacity(char_count + 1);
+        ends.push(bbox.left.0);
+        ends
+    } else {
+        Vec::new()
+    };
+    let mut glyph_boxes = Vec::with_capacity(char_count);
+    for idx in 0..char_count {
+        let x0 = bbox.left.0 + step * idx as f32;
+        let x1 = if idx + 1 == char_count {
+            bbox.right.0
+        } else {
+            bbox.left.0 + step * (idx + 1) as f32
+        };
+        if is_horizontal_ltr {
+            symbol_ends.push(x1);
+        }
+        glyph_boxes.push(BBox::new(x0, bbox.bottom.0, x1, bbox.top.0));
+    }
+    (symbol_ends, glyph_boxes)
 }
 
 fn read_char_sample(
