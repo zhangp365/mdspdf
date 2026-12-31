@@ -330,3 +330,127 @@ fn postext_cookbook_minimal_8_regression_suite() {
     let md = convert_postext_pdf(&root, "variable-font-axes", "en");
     assert!(md.contains("Cut to size") && md.chars().count() >= 4500);
 }
+
+#[test]
+fn fira_sans_is_not_classified_as_monospace_code_block() {
+    let lines = vec![
+        span("ΠΟΛΗ", 40.0, 700.0, 60.0, 10.0, "FiraSansCondensed-Bold"),
+        span(
+            "Ο ΦΑΡΟΣ ΤΟΥ ΑΓΙΟΥ ΝΙΚΟΛΑΟΥ ΑΝΑΒΕΙ ΞΑΝΑ",
+            40.0,
+            682.0,
+            280.0,
+            14.0,
+            "FiraSansCondensed-Bold",
+        ),
+        span(
+            "ΥΣΤΕΡΑ ΑΠΟ ΣΑΡΑΝΤΑ ΧΡΟΝΙΑ",
+            40.0,
+            664.0,
+            200.0,
+            14.0,
+            "FiraSansCondensed-Bold",
+        ),
+    ];
+    let page = make_raw_page(0, 595.0, 793.0, lines);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        !md.contains("```"),
+        "Fira Sans Condensed headline must not be fenced as code: {md}"
+    );
+}
+
+#[test]
+fn short_monospace_address_footer_without_code_syntax_is_not_code_block() {
+    let lines = vec![
+        span(
+            "Fensterwerkstatt Tessin GmbH",
+            40.0,
+            90.0,
+            180.0,
+            8.0,
+            "RedditMono-Regular",
+        ),
+        span(
+            "Musterbank Berlin",
+            40.0,
+            78.0,
+            130.0,
+            8.0,
+            "RedditMono-Regular",
+        ),
+        span(
+            "IBAN DE89 3704 0044 0532 0130 00",
+            40.0,
+            66.0,
+            190.0,
+            8.0,
+            "RedditMono-Regular",
+        ),
+    ];
+    let page = make_raw_page(0, 595.0, 793.0, lines);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        !md.contains("```"),
+        "monospace address/IBAN footer without code syntax must not be fenced: {md}"
+    );
+}
+
+#[test]
+fn postext_batch2_no_fake_code_fences_and_clean_short_doc_headers() {
+    let Some(root) = postext_root() else {
+        return;
+    };
+    let ds = convert_postext_pdf(&root, "technical-datasheet", "en");
+    assert_eq!(
+        ds.matches("```").count(),
+        0,
+        "technical-datasheet should not emit spurious monospace code fences"
+    );
+
+    let din = convert_postext_pdf(&root, "din-business-letter", "en");
+    assert_eq!(din.matches("```").count(), 0);
+    assert!(
+        !din.contains("Seite 2 von 2"),
+        "din-business-letter p.2 running head should be filtered"
+    );
+
+    let greek = convert_postext_pdf(&root, "greek-daily-front-page", "el");
+    assert_eq!(greek.matches("```").count(), 0);
+
+    let thesis = convert_postext_pdf(&root, "thesis-abbreviations-and-glossary", "es");
+    assert!(
+        !thesis.contains("PRE LI") && !thesis.contains("CAPÍTU LO"),
+        "tracked uppercase kickers must not split mid-word"
+    );
+    assert!(
+        !thesis.contains("MATERIAL Y MÉTODOS 3"),
+        "short-doc running head with folio should be filtered"
+    );
+
+    let novel = convert_postext_pdf(&root, "novel-footnotes-column-foot", "en");
+    assert!(
+        !novel.contains("LAZARO RELATES THE WAY OF HIS BIRTH AND TELLS WHOSE SON HE IS 3"),
+        "novel running head should be filtered"
+    );
+    assert!(
+        !novel
+            .lines()
+            .any(|l| l.trim_start().starts_with("- 1 ") || l.trim_start().starts_with("- ¹")),
+        "superscript footnotes must not be turned into bullet items"
+    );
+
+    let gbt = convert_postext_pdf(&root, "gbt7714-chinese-paper", "en");
+    assert!(
+        !gbt.contains('\u{FFFD}'),
+        "ActualText PUA markers must not leak replacement chars"
+    );
+
+    let sist = convert_postext_pdf(&root, "sist02-research-paper", "en");
+    assert!(
+        !sist.contains("<table>"),
+        "2-column Japanese body prose must not be swallowed into an HTML table"
+    );
+}

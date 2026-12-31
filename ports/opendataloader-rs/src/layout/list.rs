@@ -1900,10 +1900,50 @@ fn push_list_item_info(out: &mut Vec<ListItemTextInfo>, index: usize, item: &Lis
 }
 
 fn is_correct_list(interval: &TextListInterval) -> bool {
-    !interval
+    if interval
         .items
         .iter()
         .all(|info| is_double_literal(&info.line.text()))
+    {
+        return false;
+    }
+    if interval
+        .items
+        .iter()
+        .any(|info| paragraph::is_toc_entry_line(&info.line))
+    {
+        return false;
+    }
+    if is_footnote_like_interval(interval) {
+        return false;
+    }
+    true
+}
+
+fn is_footnote_like_interval(interval: &TextListInterval) -> bool {
+    if interval.items.is_empty() {
+        return false;
+    }
+    let fn_count = interval
+        .items
+        .iter()
+        .filter(|info| {
+            let Some(first) = info.line.spans.iter().find(|s| !s.is_whitespace_only()) else {
+                return false;
+            };
+            let t = first.text.trim();
+            let is_sup_num = first.format == crate::model::TextFormat::Superscript
+                && !t.is_empty()
+                && t.len() <= 3
+                && t.bytes().all(|b| b.is_ascii_digit());
+            let is_circled = t
+                .chars()
+                .next()
+                .is_some_and(|c| ('\u{2460}'..='\u{2473}').contains(&c));
+            is_sup_num || is_circled
+        })
+        .count();
+    fn_count * 2 >= interval.items.len()
 }
 
 fn line_is_all_bold(line: &TextLine) -> bool {

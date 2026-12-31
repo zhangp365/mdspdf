@@ -490,7 +490,10 @@ fn decode_pdf_actual_text_blob(bytes: &[u8]) -> String {
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
-        return String::from_utf16_lossy(&units);
+        return String::from_utf16_lossy(&units)
+            .chars()
+            .filter(|ch| !('\u{E000}'..='\u{F8FF}').contains(ch))
+            .collect();
     }
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
         let units: Vec<u16> = bytes[2..]

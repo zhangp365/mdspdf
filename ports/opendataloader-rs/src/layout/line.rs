@@ -617,6 +617,51 @@ fn find_text_of_label(
     best
 }
 
+const TRACKED_LETTER_GAP_RATIO: f32 = 0.44;
+
+fn is_tracked_letter_spaced_line(spans: &[StyledSpan], font_size: f32) -> bool {
+    if font_size <= 0.0 || spans.len() < 2 {
+        return false;
+    }
+    let mut tracked_pairs = 0usize;
+    let mut total_non_space_pairs = 0usize;
+    let mut all_caps_or_digits = true;
+    for span in spans {
+        for ch in span.text.chars() {
+            if ch.is_alphabetic() && !ch.is_uppercase() {
+                all_caps_or_digits = false;
+                break;
+            }
+        }
+        if !all_caps_or_digits {
+            break;
+        }
+    }
+    if !all_caps_or_digits {
+        return false;
+    }
+    for pair in spans.windows(2) {
+        let (left, right) = (&pair[0], &pair[1]);
+        if left.followed_by_space || right.preceded_by_space {
+            continue;
+        }
+        let l_ch = left.text.chars().rev().find(|c| !c.is_whitespace());
+        let r_ch = right.text.chars().find(|c| !c.is_whitespace());
+        let (Some(lc), Some(rc)) = (l_ch, r_ch) else {
+            continue;
+        };
+        if !(lc.is_alphanumeric() && rc.is_alphanumeric()) {
+            continue;
+        }
+        total_non_space_pairs += 1;
+        let gap = right.bbox.left.0 - left.bbox.right.0;
+        if gap > font_size * 0.08 && gap <= font_size * TRACKED_LETTER_GAP_RATIO {
+            tracked_pairs += 1;
+        }
+    }
+    tracked_pairs >= 1 && tracked_pairs * 2 >= total_non_space_pairs
+}
+
 const OCR_FRAGMENT_GAP_RATIO: f32 = 0.45;
 
 fn is_fragmented_ocr_line(spans: &[StyledSpan], font_size: f32) -> bool {
@@ -652,6 +697,7 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
         .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let font_size = line.font_size.0;
     let fragmented = has_ocr_text_layer && is_fragmented_ocr_line(&line.spans, font_size);
+    let tracked = is_tracked_letter_spaced_line(&line.spans, font_size);
     let mut old = std::mem::take(&mut line.spans).into_iter();
     let mut spaced = Vec::with_capacity(old.len() * 2);
     let first = old.next().unwrap();
@@ -666,6 +712,8 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
             if fragmented && prev_ref.render_mode.is_invisible() && span.render_mode.is_invisible()
             {
                 space_ratio.max(OCR_FRAGMENT_GAP_RATIO)
+            } else if tracked && !had_space {
+                space_ratio.max(TRACKED_LETTER_GAP_RATIO)
             } else {
                 space_ratio
             };

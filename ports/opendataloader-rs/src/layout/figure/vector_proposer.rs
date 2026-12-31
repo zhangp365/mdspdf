@@ -773,7 +773,15 @@ fn cluster_and_verify_cores(
         {
             continue;
         }
-        if has_prose_paragraphs(bbox, all_spans, 2) {
+        if has_prose_paragraphs(bbox, all_spans, 2)
+            || looks_like_shaded_ruled_table_cluster(
+                bbox,
+                line_art_count,
+                grid_line_count,
+                coalesced_rects,
+                all_spans,
+            )
+        {
             continue;
         }
         let has_ticks = has_nearby_axis_ticks(bbox, all_spans);
@@ -798,6 +806,75 @@ fn cluster_and_verify_cores(
         }
     }
     cores
+}
+
+fn looks_like_shaded_ruled_table_cluster(
+    bbox: BBox,
+    line_art_count: usize,
+    grid_line_count: usize,
+    coalesced_rects: &[FilledRect],
+    all_spans: &[StyledSpan],
+) -> bool {
+    if line_art_count > 2 && grid_line_count < 2 {
+        return false;
+    }
+    if chart_guard::has_chart_bar_rects_with_coalesced(bbox, coalesced_rects) {
+        return false;
+    }
+    let has_full_width_header_band = coalesced_rects.iter().any(|r| {
+        !is_near_white(r.fill_color)
+            && r.bbox.intersection_percent(bbox) > 0.5
+            && r.bbox.width().0 >= bbox.width().0 * 0.80
+            && r.bbox.height().0 >= 10.0
+            && r.bbox.height().0 <= 42.0
+            && r.bbox.top.0 >= bbox.top.0 - 18.0
+    });
+    if !has_full_width_header_band {
+        return false;
+    }
+    let lines = group_spans_into_lines(bbox, all_spans);
+    if lines.len() < 4 {
+        return false;
+    }
+    let multi_col_rows = lines
+        .iter()
+        .filter(|line| {
+            let mut spans: Vec<&StyledSpan> = all_spans
+                .iter()
+                .filter(|sp| {
+                    !sp.is_whitespace_only() && sp.bbox.intersection_percent(line.bbox) > 0.5
+                })
+                .collect();
+            spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+            let wide_gaps = spans
+                .windows(2)
+                .filter(|w| w[1].bbox.left.0 - w[0].bbox.right.0 >= 14.0)
+                .count();
+            wide_gaps >= 2
+        })
+        .count();
+    multi_col_rows >= 3
+}
+
+fn have_distinct_below_captions(left_box: BBox, right_box: BBox, all_spans: &[StyledSpan]) -> bool {
+    let check_below = |bx: BBox| -> bool {
+        let search = BBox::new(
+            bx.left.0 - 8.0,
+            bx.bottom.0 - 42.0,
+            bx.right.0 + 8.0,
+            bx.bottom.0 + 4.0,
+        );
+        let lines = group_spans_into_lines(search, all_spans);
+        lines.iter().any(|l| {
+            let t = l.text.trim().to_ascii_lowercase();
+            t.starts_with("figure ")
+                || t.starts_with("fig.")
+                || t.starts_with("fig ")
+                || l.text.trim().starts_with('图')
+                || l.text.trim().starts_with('図')
+        })
+    };
+    check_below(left_box) && check_below(right_box)
 }
 
 fn cluster_seeds(seeds: &[PlotSeed], pad: f32, prose: &[BBox]) -> Vec<Vec<usize>> {
@@ -1076,6 +1153,9 @@ fn can_merge_side_by_side(
     if candidate.area() / page_area > MAX_FIGURE_PAGE_RATIO
         || overlaps_any_table(candidate, table_boxes)
     {
+        return false;
+    }
+    if h_gap >= 10.0 && have_distinct_below_captions(left_box, right_box, all_spans) {
         return false;
     }
     if h_gap > 40.0 {

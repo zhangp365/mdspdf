@@ -511,10 +511,66 @@ pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
             }
         }
     }
-    non_empty.len() >= 2
-        && total_chars > 0
-        && cjk_chars * 2 < total_chars
-        && !looks_like_monospace_prose(&non_empty)
+    if non_empty.len() < 2 || total_chars == 0 || cjk_chars * 2 >= total_chars {
+        return false;
+    }
+    if looks_like_monospace_prose(&non_empty) {
+        return false;
+    }
+    has_positive_code_evidence(&non_empty)
+}
+
+fn has_positive_code_evidence(lines: &[&TextLine]) -> bool {
+    let min_left = lines
+        .iter()
+        .map(|l| l.bbox.left.0)
+        .fold(f32::INFINITY, f32::min);
+    let mut code_signal_lines = 0usize;
+    let mut indented_lines = 0usize;
+    let mut non_code_meta_lines = 0usize;
+    for line in lines {
+        let text = line.text();
+        let trimmed = text.trim();
+        let fs = line.font_size.0.max(8.0);
+        if line.bbox.left.0 - min_left >= fs * 1.2 {
+            indented_lines += 1;
+        }
+        if line_has_code_syntax(trimmed) {
+            code_signal_lines += 1;
+        }
+        if looks_like_non_code_metadata_line(trimmed) {
+            non_code_meta_lines += 1;
+        }
+    }
+    if code_signal_lines >= 1 {
+        return true;
+    }
+    // Reject short or metadata/caption/address/tabular blocks that lack any code syntax.
+    if lines.len() <= 4 || non_code_meta_lines * 2 >= lines.len() {
+        return false;
+    }
+    // For longer monospace blocks without explicit syntax tokens, require genuine code indentation
+    // (not flush-left tabular/address/spec columns).
+    indented_lines >= 2 && indented_lines < lines.len()
+}
+
+fn looks_like_non_code_metadata_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("iban")
+        || lower.contains("bic ")
+        || lower.contains("gmbh")
+        || lower.contains("tel.")
+        || lower.contains("fax")
+        || lower.contains("www.")
+        || trimmed.contains('@')
+        || trimmed.contains('±')
+        || trimmed.contains("°c")
+        || trimmed.contains("°C")
+        || trimmed.contains("µa")
+        || trimmed.contains("µA")
+        || (trimmed.starts_with('#')
+            && trimmed.len() >= 7
+            && trimmed[1..7].chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn looks_like_monospace_prose(lines: &[&TextLine]) -> bool {

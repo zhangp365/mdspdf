@@ -130,7 +130,8 @@ impl TextSpan {
             "consolas",
             "menlo",
             "inconsolata",
-            "fira",
+            "firacode",
+            "fira code",
             "sourcecode",
             "jetbrains",
         ]

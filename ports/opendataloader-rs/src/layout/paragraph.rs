@@ -315,6 +315,22 @@ fn detect_justify_first_and_last(
     })
 }
 
+fn is_cjk_indented_first_line(prev: &TextLine, next: &TextLine) -> bool {
+    let prev_text = prev.text();
+    let trimmed = prev_text.trim();
+    if trimmed.is_empty() || trimmed.ends_with(['。', '！', '？', '!', '?', '：', ':']) {
+        return false;
+    }
+    let has_cjk = trimmed.chars().any(is_cjk_breakable_char);
+    if !has_cjk {
+        return false;
+    }
+    let fs = prev.font_size.0.max(next.font_size.0).max(6.0);
+    let indent = prev.bbox.left.0 - next.bbox.left.0;
+    let right_diff = next.bbox.right.0 - prev.bbox.right.0;
+    indent >= fs * 0.75 && indent <= fs * 3.5 && right_diff >= -fs * 0.6 && right_diff <= fs * 1.8
+}
+
 fn is_first_line_of_justify(
     prev: &IndexedBlock,
     next: &IndexedBlock,
@@ -322,7 +338,8 @@ fn is_first_line_of_justify(
     prob: f32,
 ) -> bool {
     prev.lines_len() == 1
-        && alignment == Some(TextAlignment::Right)
+        && (alignment == Some(TextAlignment::Right)
+            || is_cjk_indented_first_line(prev.last_line(), next.first_line()))
         && blocks_have_same_text_size(prev, next)
         && next.paragraph.alignment == Some(TextAlignment::Justify)
         && !next.paragraph.has_start_line
@@ -585,7 +602,10 @@ fn different_lines_probability(
     if prev.paragraph.is_hidden != next.paragraph.is_hidden {
         return 0.0;
     }
-    if is_standalone_heading_break(prev, next) {
+    if is_standalone_heading_break(prev, next)
+        || is_hanging_indent_entry_break(prev, next)
+        || is_bold_leadin_definition_break(prev, next, page_lines)
+    {
         return 0.0;
     }
     if is_toc_entry_line(prev.last_line())
@@ -650,6 +670,43 @@ fn is_footnote_superscript_continuation(prev: &TextLine, next: &TextLine) -> boo
         && dy > 0.0
         && dy <= fs * 2.4
         && (prev.bbox.left.0 - next.bbox.left.0).abs() <= fs * 1.5
+}
+
+fn is_hanging_indent_entry_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
+    if prev.lines_len() < 2 {
+        return false;
+    }
+    let fs = prev.first_line().font_size.0.max(6.0);
+    let first_left = prev.first_line().bbox.left.0;
+    let last_left = prev.last_line().bbox.left.0;
+    let next_left = next.first_line().bbox.left.0;
+    last_left > first_left + fs * 0.45 && (next_left - first_left).abs() <= fs * 0.40
+}
+
+fn starts_with_bold_leadin(line: &TextLine) -> bool {
+    let mut non_ws = line.spans.iter().filter(|s| !s.is_whitespace_only());
+    let Some(first) = non_ws.next() else {
+        return false;
+    };
+    if !first.is_bold || first.text.trim().chars().count() > 28 {
+        return false;
+    }
+    non_ws.any(|s| !s.is_bold)
+}
+
+fn is_bold_leadin_definition_break(
+    prev: &IndexedBlock,
+    next: &IndexedBlock,
+    page_lines: Option<&PageLines>,
+) -> bool {
+    if !starts_with_bold_leadin(prev.first_line()) || !starts_with_bold_leadin(next.first_line()) {
+        return false;
+    }
+    let fs = prev.first_line().font_size.0.max(6.0);
+    if (prev.first_line().bbox.left.0 - next.first_line().bbox.left.0).abs() > fs * 0.5 {
+        return false;
+    }
+    page_lines.is_none_or(|pl| !pl.is_full_line(prev.last_line(), next.first_line()))
 }
 
 fn is_standalone_heading_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
@@ -806,6 +863,12 @@ fn are_at_same_x(line: &TextLine, other: &TextLine) -> bool {
     (line.bbox.left.0 - other.bbox.left.0).abs() <= SAME_X_RATIO * line.font_size.0
 }
 
+fn is_cjk_breakable_char(ch: char) -> bool {
+    super::text_utils::is_cjk_ideograph(ch)
+        || ('\u{3040}'..='\u{30FF}').contains(&ch)
+        || ('\u{AC00}'..='\u{D7AF}').contains(&ch)
+}
+
 fn first_word_width(line: &TextLine) -> f32 {
     for span in &line.spans {
         let chars: Vec<char> = span.text.chars().collect();
@@ -814,8 +877,15 @@ fn first_word_width(line: &TextLine) -> f32 {
             continue;
         }
         let mut end = start;
-        while end < chars.len() && !is_pdf_whitespace(chars[end]) {
-            end += 1;
+        if is_cjk_breakable_char(chars[start]) {
+            end = start + 1;
+        } else {
+            while end < chars.len()
+                && !is_pdf_whitespace(chars[end])
+                && !is_cjk_breakable_char(chars[end])
+            {
+                end += 1;
+            }
         }
         if let (Some(left), Some(right)) = (span.symbol_start_x(start), span.symbol_end_x(end - 1))
             && right >= left

@@ -28,10 +28,10 @@ impl ArbitrationRule for ProtectTitleAndProseRule {
                     table.source,
                     TableProposalSource::RuledOrShaded | TableProposalSource::BorderlessCluster
                 )
-                && table
-                    .entry
-                    .as_ref()
-                    .is_some_and(|entry| has_independent_prose_columns(features, &entry.table))
+                && table.entry.as_ref().is_some_and(|entry| {
+                    has_independent_prose_columns(features, &entry.table)
+                        || table_swallows_adjacent_prose_column(features, &entry.table)
+                })
             {
                 state.reject(RejectReason::IndependentProseColumns);
             }
@@ -86,6 +86,57 @@ impl ArbitrationRule for ProtectTitleAndProseRule {
             }
         }
     }
+}
+
+fn table_swallows_adjacent_prose_column(
+    features: &PageFeatures<'_>,
+    table: &crate::model::Table,
+) -> bool {
+    if table.col_count() < 2 || table.x_coords.len() != table.col_count() + 1 {
+        return false;
+    }
+    let col0_left = table.x_coords[0];
+    let col0_right = table.x_coords[1];
+    let col0_w = col0_right - col0_left;
+    let page_w = features.page_box.width().0;
+    if page_w <= 0.0 || col0_w < page_w * 0.28 {
+        return false;
+    }
+    // If the header row has a dark/shaded fill covering column 0, it's a genuine full-width table.
+    let hdr_top = table.y_coords.first().copied().unwrap_or(table.bbox.top.0);
+    let hdr_bot = table
+        .y_coords
+        .get(1)
+        .copied()
+        .unwrap_or(table.bbox.bottom.0);
+    let col0_hdr = BBox::new(col0_left, hdr_bot, col0_right, hdr_top);
+    let col0_has_shaded_hdr = features.coalesced_rects.iter().any(|r| {
+        !is_near_white(r.fill_color)
+            && r.bbox.intersection_percent(col0_hdr) > 0.35
+            && r.bbox.width().0 >= col0_w * 0.7
+    });
+    if col0_has_shaded_hdr {
+        return false;
+    }
+    let col0_box = BBox::new(col0_left, table.bbox.bottom.0, col0_right, table.bbox.top.0);
+    let lines =
+        crate::layout::features::group_spans_into_column_lines(col0_box, &features.filtered.spans);
+    let mut letters = 0usize;
+    let mut sentences = 0usize;
+    let mut long_lines = 0usize;
+    for line in &lines {
+        let alpha = line.text.chars().filter(|c| c.is_alphabetic()).count();
+        letters += alpha;
+        sentences += line
+            .text
+            .chars()
+            .filter(|&c| matches!(c, '.' | '。'))
+            .count();
+        if alpha >= 14 {
+            long_lines += 1;
+        }
+    }
+    letters >= 140 && long_lines >= 6 && sentences >= 3
 }
 
 fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::model::Table) -> bool {

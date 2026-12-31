@@ -246,15 +246,19 @@ fn find_repeated_margin_nodes(
     let mut result: Vec<_> = (0..pages.len())
         .map(|_| RepeatedMarginNodes::default())
         .collect();
-    if pages.len() < 3 {
+    if pages.len() < 2 {
         return result;
     }
     let groups = collect_repeated_margin_groups(pages, page_boxes, doc_body_fs);
     let total_pages = pages.len();
+    let min_repeat = if total_pages == 2 { 2 } else { 3 };
     for ((header, is_table, is_display, _), by_position) in groups {
         for group in by_position.into_iter().filter(|group| {
-            group.len() >= 3
-                && (!is_display || (group.len() >= 4 && group.len() * 10 >= total_pages * 3))
+            group.len() >= min_repeat
+                && (!is_display
+                    || (total_pages >= 4
+                        && group.len() >= 4
+                        && group.len() * 10 >= total_pages * 3))
         }) {
             for occurrence in group.into_iter().skip(usize::from(is_table)) {
                 let page = &mut result[occurrence.slot];
@@ -268,6 +272,7 @@ fn find_repeated_margin_nodes(
     }
     collect_url_anchored_margin_nodes(pages, page_boxes, doc_body_fs, &mut result);
     collect_repeated_margin_page_numbers(pages, page_boxes, &mut result);
+    collect_short_doc_running_heads_and_folios(pages, page_boxes, doc_body_fs, &mut result);
     collect_repeated_side_margin_nodes(pages, page_boxes, &mut result);
     result
 }
@@ -415,6 +420,122 @@ fn collect_repeated_margin_page_numbers(
     }
 }
 
+fn collect_short_doc_running_heads_and_folios(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+    doc_body_fs: Option<f32>,
+    result: &mut [RepeatedMarginNodes],
+) {
+    let body_fs = doc_body_fs.unwrap_or(10.0);
+    for (slot, nodes) in pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
+            continue;
+        };
+        let outer_margin = page_box.height().0 * 0.105;
+        let expected_page = (slot + 1) as u32;
+        for (index, node) in nodes.iter().enumerate() {
+            let LayoutNode::TextLine(line) = node else {
+                continue;
+            };
+            let bbox = line.bbox;
+            let in_top = bbox.bottom.0 >= page_box.top.0 - outer_margin;
+            let in_bottom = bbox.top.0 <= page_box.bottom.0 + outer_margin;
+            if !in_top && !in_bottom {
+                continue;
+            }
+            if line.font_size.0 > body_fs * 1.05 {
+                continue;
+            }
+            let raw = line.text();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 90 {
+                continue;
+            }
+            // 1. Standalone page number in outer margin (e.g. "1", "—2—", "48").
+            if let Some((num, _)) = standalone_margin_page_number(node) {
+                let is_dash_wrapped =
+                    trimmed.starts_with(['—', '–', '-']) && trimmed.ends_with(['—', '–', '-']);
+                if is_dash_wrapped
+                    || num == expected_page
+                    || (in_bottom && (1..=999).contains(&num))
+                {
+                    let target = &mut result[slot];
+                    if in_top {
+                        target.headers.push(index);
+                    } else {
+                        target.footers.push(index);
+                    }
+                    continue;
+                }
+            }
+            // 2. Running header/footer smaller than body with explicit page number or pagination marker.
+            if line.font_size.0 <= body_fs * 0.96
+                && looks_like_running_head_with_folio(trimmed, expected_page, pages.len() as u32)
+            {
+                let target = &mut result[slot];
+                if in_top {
+                    target.headers.push(index);
+                } else {
+                    target.footers.push(index);
+                }
+            }
+        }
+    }
+}
+
+fn looks_like_running_head_with_folio(trimmed: &str, expected_page: u32, total_pages: u32) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    // Explicit "Seite 2 von 2", "Page 2 of 4", "2/4"
+    if lower.contains("seite ") && lower.contains(" von ") {
+        return true;
+    }
+    if lower.contains("page ") && lower.contains(" of ") {
+        return true;
+    }
+    if let Some(last_tok) = trimmed.split_whitespace().last()
+        && let Some((a, b)) = last_tok.split_once('/')
+        && let (Ok(cur), Ok(tot)) = (a.parse::<u32>(), b.parse::<u32>())
+        && cur >= 1
+        && cur <= tot
+        && tot == total_pages
+    {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return false;
+    }
+    let first_num = tokens[0].parse::<u32>().ok();
+    let last_num = tokens[tokens.len() - 1].parse::<u32>().ok();
+    let has_matching_edge_folio = first_num == Some(expected_page)
+        || last_num == Some(expected_page)
+        || (first_num.is_some_and(|n| (1..=999).contains(&n)) && tokens.len() <= 8)
+        || (last_num.is_some_and(|n| (1..=999).contains(&n)) && tokens.len() <= 14);
+    if !has_matching_edge_folio {
+        return false;
+    }
+    // Avoid filtering normal section headings like "1 Introduction" or "2.1 Methods":
+    // Running heads with folios typically have ALL-CAPS text, middle-dot separators, or trailing folio.
+    let body_part = if last_num.is_some() {
+        &tokens[..tokens.len() - 1]
+    } else {
+        &tokens[1..]
+    };
+    let body_str = body_part.join(" ");
+    let alpha_chars: Vec<char> = body_str.chars().filter(|c| c.is_alphabetic()).collect();
+    if alpha_chars.is_empty() {
+        return false;
+    }
+    let upper_count = alpha_chars.iter().filter(|c| c.is_uppercase()).count();
+    let has_cjk = alpha_chars
+        .iter()
+        .any(|&c| super::text_utils::is_cjk_ideograph(c));
+    let all_caps = upper_count * 10 >= alpha_chars.len() * 8 && alpha_chars.len() >= 3;
+    let has_separator = body_str.contains('·') || body_str.contains('—') || body_str.contains('|');
+    (last_num.is_some() && (all_caps || has_cjk || has_separator))
+        || (first_num.is_some() && (all_caps || has_separator))
+}
+
 fn standalone_margin_page_number(node: &LayoutNode) -> Option<(u32, bool)> {
     let LayoutNode::TextLine(line) = node else {
         return None;
@@ -424,8 +545,14 @@ fn standalone_margin_page_number(node: &LayoutNode) -> Option<(u32, bool)> {
     if trimmed.is_empty() || trimmed.len() > 6 {
         return None;
     }
-    if trimmed.len() <= 4 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return trimmed.parse::<u32>().ok().map(|n| (n, false));
+    let unwrapped = trimmed
+        .trim_matches(|c: char| matches!(c, '-' | '–' | '—' | '·' | '•' | ' '))
+        .trim();
+    if !unwrapped.is_empty()
+        && unwrapped.len() <= 4
+        && unwrapped.bytes().all(|b| b.is_ascii_digit())
+    {
+        return unwrapped.parse::<u32>().ok().map(|n| (n, false));
     }
     parse_lowercase_roman_page_num(trimmed).map(|n| (n, true))
 }
