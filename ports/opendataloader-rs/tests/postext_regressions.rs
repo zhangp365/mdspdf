@@ -454,3 +454,125 @@ fn postext_batch2_no_fake_code_fences_and_clean_short_doc_headers() {
         "2-column Japanese body prose must not be swallowed into an HTML table"
     );
 }
+
+#[test]
+fn tight_justified_word_advance_gap_inserts_space() {
+    let mut s1 = span("sound", 48.8, 302.4, 26.4, 11.0, "Serif");
+    s1.loose_bbox = BBox::new(48.2, 300.0, 75.5, 313.0);
+    let mut s2 = span("brought", 76.9, 302.4, 35.5, 11.0, "Serif");
+    s2.loose_bbox = BBox::new(76.9, 300.0, 112.4, 313.0);
+    let mut s3 = span("to", 114.0, 302.4, 8.4, 11.0, "Serif");
+    s3.loose_bbox = BBox::new(113.8, 300.0, 122.8, 313.0);
+
+    let page = make_raw_page(0, 340.0, 538.0, vec![s1, s2, s3]);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        md.contains("sound brought to"),
+        "tight-justified words with distinct advance-width gaps should preserve spaces: {md}"
+    );
+}
+
+#[test]
+fn grid_crosshair_guideline_does_not_trigger_strikethrough() {
+    use opendataloader_rs::model::{LineOrientation, Pt, VectorLine};
+
+    let glyph = make_raw_span("一", 53.6, 552.7, 82.5, 556.5, 32.65, 540.0);
+    let mut page = make_raw_page(0, 595.0, 841.0, vec![glyph]);
+    page.lines.push(VectorLine {
+        start: (Pt(47.1), Pt(554.0)),
+        end: (Pt(89.0), Pt(554.0)),
+        thickness: Pt(0.57),
+        orientation: LineOrientation::Horizontal,
+        color: Rgba::new(208, 87, 75, 140),
+        is_stroked: true,
+        is_dashed: true,
+    });
+    page.lines.push(VectorLine {
+        start: (Pt(68.0), Pt(533.0)),
+        end: (Pt(68.0), Pt(575.0)),
+        thickness: Pt(0.57),
+        orientation: LineOrientation::Vertical,
+        color: Rgba::new(208, 87, 75, 140),
+        is_stroked: true,
+        is_dashed: true,
+    });
+
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        !md.contains("~~"),
+        "Tianzige grid crosshair must not mark characters as strikethrough: {md}"
+    );
+    assert!(md.contains('一'));
+}
+
+#[test]
+fn postext_batch3_systemic_regressions() {
+    let Some(root) = postext_root() else {
+        return;
+    };
+    let thai = convert_postext_pdf(&root, "thai-declaration-word-breaks", "en");
+    assert!(
+        !thai.contains("สหประชาชาติสหประชาชาติ") && !thai.contains("คำปรารภ คำปรารภ"),
+        "shared /ActualText marks must not be emitted twice"
+    );
+
+    let tech = convert_postext_pdf(&root, "technical-book-crossref-chapters", "en");
+    assert_eq!(
+        tech.matches("```").count(),
+        0,
+        "indented monospace TOC must not be fenced as code"
+    );
+
+    let hw = convert_postext_pdf(&root, "handwriting-workbook", "zh");
+    assert!(
+        !hw.contains("~~"),
+        "Tianzige handwriting grid guidelines must not trigger strikethrough"
+    );
+
+    let ru = convert_postext_pdf(&root, "russian-novel-notes-by-page", "ru");
+    assert!(
+        !ru.lines().any(|l| l.starts_with("- ")),
+        "asterisk footnotes must not be turned into bullet lists"
+    );
+
+    let abai = convert_postext_pdf(&root, "abai-kazakh-anthology", "en");
+    assert!(
+        !abai
+            .lines()
+            .any(|l| l.starts_with("- **III") || l.starts_with("- **IV")),
+        "bare Roman numeral section headings must not become bullet items"
+    );
+
+    let outbreak = convert_postext_pdf(&root, "outbreak-report-bulletin", "en");
+    assert!(
+        !outbreak.contains("- **Patient 2:**"),
+        "repeated-prefix prose paragraphs must not become bullet items"
+    );
+
+    let pb = convert_postext_pdf(&root, "paperback-cover-with-flaps", "en");
+    assert!(
+        pb.contains("sound brought to mind this tradition which")
+            && pb.contains("which is now called the"),
+        "tight-justified Latin prose must preserve inter-word spaces"
+    );
+
+    let protein = convert_postext_pdf(&root, "protein-paper-methods-section", "en");
+    assert!(
+        !protein.contains("ofthe") && !protein.contains("creativecommons.org"),
+        "protein paper must preserve spaces around 'of the' and filter CC-BY footer"
+    );
+
+    let dict = convert_postext_pdf(&root, "chinese-dictionary-page", "en");
+    assert!(
+        !dict.contains("634 天—殄") && !dict.contains("腆—髫 635"),
+        "CJK dictionary running heads must be filtered"
+    );
+
+    let lesenka = convert_postext_pdf(&root, "stepped-verse-lesenka", "en");
+    assert!(
+        !lesenka.contains("ВЛАДИМИРМАЯКОВСКИЙ"),
+        "2-word all-caps heading must not collapse inter-word space"
+    );
+}

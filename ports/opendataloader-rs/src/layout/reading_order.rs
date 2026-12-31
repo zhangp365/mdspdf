@@ -209,7 +209,12 @@ fn starts_with_footnote_marker(line: &crate::model::TextLine) -> bool {
     let marker = first.text.trim();
     let valid_marker = ((1..=3).contains(&marker.len())
         && marker.bytes().all(|b| b.is_ascii_digit()))
-        || matches!(marker, "*" | "†" | "‡" | "§" | "¶");
+        || (marker.len() == 1 && marker.as_bytes()[0].is_ascii_lowercase())
+        || (!marker.is_empty()
+            && marker.chars().count() <= 6
+            && marker
+                .chars()
+                .all(|c| matches!(c, '*' | '†' | '‡' | '§' | '¶')));
     valid_marker && non_ws.next().is_some()
 }
 

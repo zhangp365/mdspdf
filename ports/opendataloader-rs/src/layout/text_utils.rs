@@ -367,7 +367,36 @@ pub fn should_insert_space_between_spans(
         }
         return had_explicit_space || gap > font_size * 0.22;
     }
-    had_explicit_space || gap > font_size * space_ratio
+    if had_explicit_space || gap > font_size * space_ratio {
+        return true;
+    }
+    has_typographic_word_advance_gap(prev, next, left, right, gap, font_size, space_ratio)
+}
+
+fn has_typographic_word_advance_gap(
+    prev: &StyledSpan,
+    next: &StyledSpan,
+    left: char,
+    right: char,
+    tight_gap: f32,
+    font_size: f32,
+    space_ratio: f32,
+) -> bool {
+    if space_ratio > 0.25
+        || font_size <= 0.0
+        || !has_similar_font_size(prev, next, font_size)
+        || matches!(right, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+        || matches!(left, '(' | '[' | '{')
+    {
+        return false;
+    }
+    let has_distinct_loose =
+        prev.loose_bbox.inner() != prev.bbox || next.loose_bbox.inner() != next.bbox;
+    if !has_distinct_loose {
+        return false;
+    }
+    let loose_gap = prev.loose_bbox.horizontal_gap_to(next.loose_bbox);
+    loose_gap >= font_size * 0.095 && tight_gap >= font_size * 0.07
 }
 
 fn is_tightly_adjacent_by_advance(
@@ -515,6 +544,13 @@ pub(crate) fn is_monospace_code_lines(lines: &[TextLine]) -> bool {
         return false;
     }
     if looks_like_monospace_prose(&non_empty) {
+        return false;
+    }
+    let toc_lines = non_empty
+        .iter()
+        .filter(|line| super::paragraph::is_toc_entry_line(line))
+        .count();
+    if toc_lines >= 2 && toc_lines * 2 >= non_empty.len() {
         return false;
     }
     has_positive_code_evidence(&non_empty)

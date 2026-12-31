@@ -45,6 +45,7 @@ struct OpenSpan {
     span: TextSpan,
     last_origin: (Pt, Pt),
     last_bbox: BBox,
+    last_loose_bbox: BBox,
     pending_spaces: usize,
     last_object: TextObjectId,
 }
@@ -173,6 +174,7 @@ impl SpanCollector {
         open.span.ends_with_pdf_hyphen = sample.is_hyphen;
         open.last_origin = sample.origin;
         open.last_bbox = sample.bbox;
+        open.last_loose_bbox = sample.loose_bbox;
         open.last_object = TextObjectId(style.object as usize);
         open.pending_spaces = 0;
     }
@@ -335,8 +337,23 @@ fn recover_unseen_actual_text_spans(
     }
     let mut groups: Vec<ActualTextGroup> = Vec::new();
     let mut mark_to_group: HashMap<usize, usize> = HashMap::new();
+    let mut seen_actual_text_marks: HashSet<usize> = HashSet::new();
     let mut blob_buf: Vec<u8> = Vec::new();
     let mut font_buf: Vec<u8> = Vec::new();
+
+    for idx in 0..obj_count {
+        // SAFETY: idx 处于 0..obj_count。
+        let obj = unsafe { ffi::FPDFPage_GetObject(page_handle, idx) };
+        if obj.is_null()
+            || !seen_objects.contains(&(obj as usize))
+            || unsafe { ffi::FPDFPageObj_GetType(obj) } != ffi::FPDF_PAGEOBJ_TEXT
+        {
+            continue;
+        }
+        if let Some((mark_ptr, _)) = extract_actual_text_mark(obj, &mut blob_buf) {
+            seen_actual_text_marks.insert(mark_ptr);
+        }
+    }
 
     for idx in 0..obj_count {
         // SAFETY: idx 处于 0..obj_count。
@@ -350,6 +367,9 @@ fn recover_unseen_actual_text_spans(
         let Some((mark_ptr, actual_text)) = extract_actual_text_mark(obj, &mut blob_buf) else {
             continue;
         };
+        if seen_actual_text_marks.contains(&mark_ptr) {
+            continue;
+        }
         let Some(bbox) = read_page_obj_bbox(obj, geometry) else {
             continue;
         };
@@ -2151,6 +2171,7 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         span,
         last_origin: sample.origin,
         last_bbox: sample.bbox,
+        last_loose_bbox: sample.loose_bbox,
         pending_spaces: 0,
         last_object: TextObjectId(style.object as usize),
     }
@@ -2219,6 +2240,16 @@ fn can_append_to_span(open: &OpenSpan, sample: &CharSample, style: &CachedObjSty
         return along <= max_along;
     }
     let gap = directional_gap(open.last_bbox, sample.bbox, cos_a, sin_a);
+    if open.pending_spaces == 0 {
+        let has_distinct_loose =
+            open.last_loose_bbox != open.last_bbox || sample.loose_bbox != sample.bbox;
+        if has_distinct_loose {
+            let loose_gap = directional_gap(open.last_loose_bbox, sample.loose_bbox, cos_a, sin_a);
+            if loose_gap >= em * 0.095 && gap >= em * 0.07 {
+                return false;
+            }
+        }
+    }
     let max_gap = if open.pending_spaces == 1 {
         em * 0.65
     } else {

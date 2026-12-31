@@ -133,6 +133,16 @@ pub fn process_headers_and_footers_with_slots(
             page_box,
             false,
         );
+        if let Some(bounds) = page_box {
+            append_multipage_explicit_margin_nodes(
+                &pages[slot_idx],
+                &filtered_sorted[slot_idx],
+                bounds,
+                doc_body_fs,
+                &mut header_indices,
+                &mut footer_indices,
+            );
+        }
         header_indices.extend(&repeated[slot_idx].headers);
         footer_indices.extend(&repeated[slot_idx].footers);
         header_indices.retain(|&idx| !is_section_qualifier(&pages[slot_idx], idx));
@@ -2363,8 +2373,29 @@ fn is_two_token_cjk_numbered_edge(text: &str) -> bool {
     first_cjk >= 4 && is_short_page_int(second)
 }
 
+fn is_two_token_cjk_range_folio(text: &str) -> bool {
+    let mut parts = text.split_whitespace();
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let is_cjk_range = |tok: &str| {
+        let cjk = tok
+            .chars()
+            .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+            .count();
+        cjk >= 2 && tok.chars().any(|c| matches!(c, '—' | '–' | '-' | '~' | '～'))
+    };
+    (is_short_page_int(a) && is_cjk_range(b)) || (is_cjk_range(a) && is_short_page_int(b))
+}
+
 fn is_edge_page_numbered_running_line(text: &str, char_count: usize, is_extreme: bool) -> bool {
-    if !(8..=130).contains(&char_count) || text.ends_with(['.', '?', '!', ',', ';', ':', '。']) {
+    if !(5..=130).contains(&char_count) || text.ends_with(['.', '?', '!', ',', ';', ':', '。']) {
+        return false;
+    }
+    if is_two_token_cjk_range_folio(text) {
+        return true;
+    }
+    if char_count < 8 {
         return false;
     }
     if is_extreme && is_two_token_cjk_numbered_edge(text) {
@@ -2378,7 +2409,9 @@ fn is_edge_page_numbered_running_line(text: &str, char_count: usize, is_extreme:
     if first.len() >= 2 && is_valid_roman_numeral(first) {
         return true;
     }
-    if is_extreme && is_short_page_int(first) && !text[first.len()..].trim_start().starts_with('.')
+    if (is_extreme || has_four_digit_year(text))
+        && is_short_page_int(first)
+        && !text[first.len()..].trim_start().starts_with('.')
     {
         return true;
     }
@@ -2530,6 +2563,52 @@ fn is_decorative_rule_text(text: &str) -> bool {
             .all(|c| matches!(c, '_' | '-' | '─' | '—' | '='))
 }
 
+fn append_multipage_explicit_margin_nodes(
+    page: &[LayoutNode],
+    sorted_indices: &[usize],
+    bounds: BBox,
+    doc_body_fs: Option<f32>,
+    header_indices: &mut Vec<usize>,
+    footer_indices: &mut Vec<usize>,
+) {
+    let page_h = bounds.height().0;
+    if page_h < 200.0 {
+        return;
+    }
+    let body_fs = doc_body_fs.unwrap_or(11.0);
+    let top_cut = bounds.top.0 - page_h * SINGLE_PAGE_MARGIN_RATIO;
+    let bot_cut = bounds.bottom.0 + page_h * SINGLE_PAGE_MARGIN_RATIO;
+    for &idx in sorted_indices {
+        let Some((fs, text, _, single_line)) = extract_hf_text_info(&page[idx]) else {
+            continue;
+        };
+        if !single_line {
+            continue;
+        }
+        let trimmed = text.trim();
+        let char_count = trimmed.chars().count();
+        if !(5..=160).contains(&char_count) {
+            continue;
+        }
+        let bbox = page[idx].bbox();
+        let in_top = bbox.bottom.0 >= top_cut;
+        let in_bot = bbox.top.0 <= bot_cut;
+        if !in_top && !in_bot {
+            continue;
+        }
+        let is_cjk_dict_folio = in_top && is_two_token_cjk_range_folio(trimmed);
+        let is_year_folio_head = in_top
+            && fs <= body_fs * 1.05
+            && is_edge_page_numbered_running_line(trimmed, char_count, false);
+        let is_meta_footer = in_bot && fs <= body_fs * 0.96 && is_running_metadata_text(trimmed);
+        if is_cjk_dict_folio || is_year_folio_head {
+            header_indices.push(idx);
+        } else if is_meta_footer {
+            footer_indices.push(idx);
+        }
+    }
+}
+
 fn is_running_metadata_text(text: &str) -> bool {
     if looks_like_patent_number(text) {
         return true;
@@ -2559,6 +2638,11 @@ fn is_running_metadata_text(text: &str) -> bool {
         "fecha de revision",
         "journal homepage:",
         "open access article",
+        "open access ·",
+        "creativecommons.org",
+        "cc by ",
+        "cc-by",
+        "re-set from ",
         "published by elsevier",
         "18 usc ",
         "equal opportunity",

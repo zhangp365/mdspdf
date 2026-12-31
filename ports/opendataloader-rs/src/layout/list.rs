@@ -1914,7 +1914,10 @@ fn is_correct_list(interval: &TextListInterval) -> bool {
     {
         return false;
     }
-    if is_footnote_like_interval(interval) {
+    if is_footnote_like_interval(interval)
+        || is_bare_roman_heading_interval(interval)
+        || is_repeated_word_prefix_prose_interval(interval)
+    {
         return false;
     }
     true
@@ -1932,18 +1935,97 @@ fn is_footnote_like_interval(interval: &TextListInterval) -> bool {
                 return false;
             };
             let t = first.text.trim();
-            let is_sup_num = first.format == crate::model::TextFormat::Superscript
+            let is_sup_marker = first.format == crate::model::TextFormat::Superscript
                 && !t.is_empty()
-                && t.len() <= 3
-                && t.bytes().all(|b| b.is_ascii_digit());
+                && ((t.len() <= 3 && t.bytes().all(|b| b.is_ascii_digit()))
+                    || (t.chars().count() <= 6
+                        && t.chars().all(|c| matches!(c, '*' | '†' | '‡' | '§' | '¶'))));
             let is_circled = t
                 .chars()
                 .next()
                 .is_some_and(|c| ('\u{2460}'..='\u{2473}').contains(&c));
-            is_sup_num || is_circled
+            is_sup_marker || is_circled
         })
         .count();
-    fn_count * 2 >= interval.items.len()
+    if fn_count * 2 >= interval.items.len() {
+        return true;
+    }
+    // Reject escalating asterisk footnote markers ("*", "**", "***", ...).
+    let mut star_counts: Vec<usize> = Vec::with_capacity(interval.items.len());
+    for info in &interval.items {
+        let trimmed = info.line.text();
+        let leading_stars = trimmed
+            .trim_start()
+            .chars()
+            .take_while(|&c| c == '*')
+            .count();
+        if leading_stars >= 1 {
+            star_counts.push(leading_stars);
+        }
+    }
+    star_counts.len() >= 2
+        && star_counts.len() == interval.items.len()
+        && star_counts.iter().any(|&c| c >= 2)
+}
+
+fn is_bare_roman_heading_interval(interval: &TextListInterval) -> bool {
+    if !matches!(
+        interval.numbering_style,
+        NumberingStyle::RomanUpper | NumberingStyle::Roman
+    ) || interval.items.len() < 2
+    {
+        return false;
+    }
+    let has_punct_affix = interval.items.iter().any(|item| {
+        item.prefix
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+            || item
+                .suffix
+                .as_deref()
+                .is_some_and(|s| s.chars().any(|c| matches!(c, '.' | ')' | ':' | '-' | '–')))
+    });
+    if has_punct_affix {
+        return false;
+    }
+    let heading_like = interval
+        .items
+        .iter()
+        .filter(|item| {
+            let trimmed = item.line.text();
+            let trimmed = trimmed.trim();
+            let single_token = !trimmed.contains(char::is_whitespace);
+            single_token || (line_is_all_bold(&item.line) && trimmed.chars().count() <= 40)
+        })
+        .count();
+    heading_like * 2 >= interval.items.len()
+}
+
+fn is_repeated_word_prefix_prose_interval(interval: &TextListInterval) -> bool {
+    if interval.items.len() < 2 {
+        return false;
+    }
+    let Some(prefix) = interval.common_prefix() else {
+        return false;
+    };
+    let trimmed_prefix = prefix.trim();
+    if trimmed_prefix.chars().count() < 3 || !trimmed_prefix.chars().all(|c| c.is_alphabetic()) {
+        return false;
+    }
+    // Named prose paragraphs sharing a word prefix (e.g., "Patient 2: ...", "Patient 3: ...")
+    // where items have a colon/period after the number and are multi-line prose, not list items.
+    let multi_line_prose = interval
+        .items
+        .iter()
+        .filter(|item| {
+            let has_colon = item
+                .suffix
+                .as_deref()
+                .is_some_and(|s| s.trim_start().starts_with(':'));
+            !item.has_one_line && has_colon
+        })
+        .count();
+    multi_line_prose * 2 >= interval.items.len()
 }
 
 fn line_is_all_bold(line: &TextLine) -> bool {

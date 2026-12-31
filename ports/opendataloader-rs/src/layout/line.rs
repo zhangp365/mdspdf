@@ -80,6 +80,25 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
     }
     let rules: Vec<Option<HorizontalRule>> =
         lines.iter().map(HorizontalRule::from_vector_line).collect();
+    let vertical_lines: Vec<(f32, f32, f32)> = if detect_strikethrough {
+        lines
+            .iter()
+            .filter_map(|line| {
+                let dx = (line.end.0.0 - line.start.0.0).abs();
+                let dy = (line.end.1.0 - line.start.1.0).abs();
+                if dx <= 1.5 && dy >= 6.0 {
+                    let x = (line.start.0.0 + line.end.0.0) * 0.5;
+                    let bottom = line.start.1.0.min(line.end.1.0);
+                    let top = line.start.1.0.max(line.end.1.0);
+                    Some((x, bottom, top))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut underline_candidates: Vec<Vec<usize>> = vec![Vec::new(); lines.len()];
     let mut strike_matches = Vec::new();
     for (line_idx, rule_opt) in rules.iter().enumerate() {
@@ -105,6 +124,7 @@ pub(crate) fn apply_text_decorations_with_protected_lines(
             && is_valid_decoration_match(rule, spans, &strike_matches)
             && has_contiguous_decoration_text(spans, &strike_matches)
             && !is_math_fraction_bar(rule, spans, &strike_matches)
+            && !is_crossed_by_vertical_grid_line(rule, &vertical_lines)
         {
             used[line_idx] = true;
             for &idx in &strike_matches {
@@ -231,6 +251,18 @@ pub fn is_underline_line(line: &VectorLine, span: &StyledSpan) -> bool {
     is_underline_rule(rule, span)
         && span.bbox.width().0 > 0.0
         && rule.width / span.bbox.width().0 <= MAX_LINE_TO_TEXT_WIDTH_RATIO
+}
+
+fn is_crossed_by_vertical_grid_line(
+    rule: HorizontalRule,
+    vertical_lines: &[(f32, f32, f32)],
+) -> bool {
+    vertical_lines.iter().any(|&(vx, v_bottom, v_top)| {
+        vx > rule.left + 2.0
+            && vx < rule.right - 2.0
+            && rule.center_y > v_bottom + 2.0
+            && rule.center_y < v_top - 2.0
+    })
 }
 
 fn is_strikethrough_rule(rule: HorizontalRule, span: &StyledSpan) -> bool {
@@ -619,12 +651,10 @@ fn find_text_of_label(
 
 const TRACKED_LETTER_GAP_RATIO: f32 = 0.44;
 
-fn is_tracked_letter_spaced_line(spans: &[StyledSpan], font_size: f32) -> bool {
+fn tracked_letter_gap_ratio(spans: &[StyledSpan], font_size: f32) -> Option<f32> {
     if font_size <= 0.0 || spans.len() < 2 {
-        return false;
+        return None;
     }
-    let mut tracked_pairs = 0usize;
-    let mut total_non_space_pairs = 0usize;
     let mut all_caps_or_digits = true;
     for span in spans {
         for ch in span.text.chars() {
@@ -638,8 +668,10 @@ fn is_tracked_letter_spaced_line(spans: &[StyledSpan], font_size: f32) -> bool {
         }
     }
     if !all_caps_or_digits {
-        return false;
+        return None;
     }
+    let mut total_non_space_pairs = 0usize;
+    let mut tracked_gaps: Vec<f32> = Vec::new();
     for pair in spans.windows(2) {
         let (left, right) = (&pair[0], &pair[1]);
         if left.followed_by_space || right.preceded_by_space {
@@ -656,10 +688,24 @@ fn is_tracked_letter_spaced_line(spans: &[StyledSpan], font_size: f32) -> bool {
         total_non_space_pairs += 1;
         let gap = right.bbox.left.0 - left.bbox.right.0;
         if gap > font_size * 0.08 && gap <= font_size * TRACKED_LETTER_GAP_RATIO {
-            tracked_pairs += 1;
+            tracked_gaps.push(gap);
         }
     }
-    tracked_pairs >= 1 && tracked_pairs * 2 >= total_non_space_pairs
+    let has_single_char_span = spans.iter().any(|s| {
+        s.text.trim().chars().count() == 1 && s.text.trim().chars().all(char::is_alphabetic)
+    });
+    if (tracked_gaps.len() < 2 && !has_single_char_span)
+        || tracked_gaps.is_empty()
+        || tracked_gaps.len() * 2 < total_non_space_pairs
+    {
+        return None;
+    }
+    tracked_gaps.sort_by(f32::total_cmp);
+    // Use the lower-quartile intra-word letter gap so a wider inter-word space on a
+    // tracked all-caps line (e.g., "OF COMPLETION") is not collapsed into one word.
+    let base_gap = tracked_gaps[tracked_gaps.len() / 4];
+    let adaptive = (base_gap * 1.65 / font_size).clamp(0.22, TRACKED_LETTER_GAP_RATIO);
+    Some(adaptive)
 }
 
 const OCR_FRAGMENT_GAP_RATIO: f32 = 0.45;
@@ -697,7 +743,7 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
         .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let font_size = line.font_size.0;
     let fragmented = has_ocr_text_layer && is_fragmented_ocr_line(&line.spans, font_size);
-    let tracked = is_tracked_letter_spaced_line(&line.spans, font_size);
+    let tracked_ratio = tracked_letter_gap_ratio(&line.spans, font_size);
     let mut old = std::mem::take(&mut line.spans).into_iter();
     let mut spaced = Vec::with_capacity(old.len() * 2);
     let first = old.next().unwrap();
@@ -712,8 +758,10 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
             if fragmented && prev_ref.render_mode.is_invisible() && span.render_mode.is_invisible()
             {
                 space_ratio.max(OCR_FRAGMENT_GAP_RATIO)
-            } else if tracked && !had_space {
-                space_ratio.max(TRACKED_LETTER_GAP_RATIO)
+            } else if let Some(tr) = tracked_ratio
+                && !had_space
+            {
+                space_ratio.max(tr)
             } else {
                 space_ratio
             };
