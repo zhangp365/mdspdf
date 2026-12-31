@@ -4,7 +4,7 @@ use crate::{
     model::{BBox, LineOrientation, StyledSpan},
 };
 
-const MAX_EQUATION_HEIGHT_FACTOR: f32 = 10.5;
+const MAX_EQUATION_HEIGHT_FACTOR: f32 = 13.5;
 const BARRIER_OVERLAP_LIMIT: f32 = 0.05;
 
 pub(super) fn display_regions(
@@ -82,6 +82,13 @@ fn is_tall_delimiter_piece(ch: char) -> bool {
     is_tall_math_delimiter(ch) || matches!(ch, '⃓' | '︂' | '︃')
 }
 
+fn is_tall_math_delimiter_span(span: &StyledSpan) -> bool {
+    span.text.chars().any(is_tall_delimiter_piece)
+        || (span.font_size.0 >= 15.0
+            && span.bbox.height().0 >= 16.0
+            && span.text.chars().any(|c| matches!(c, '\x03' | '\x04')))
+}
+
 fn collect_vector_fraction_seeds(
     page: &FilteredPage,
     lines: &[BaseLine],
@@ -109,7 +116,8 @@ fn collect_vector_fraction_seeds(
             continue;
         };
         let expanded = expand_equation_box(page, lines, seed_box, host_fs, tables, barriers);
-        if has_equation_relation_in_box(page, expanded)
+        if (has_equation_relation_in_box(page, expanded)
+            || has_legacy_fraction_equation_signal(page, expanded, host_fs))
             && is_valid_equation_box(expanded, host_fs, tables, barriers)
         {
             seeds.push(expanded);
@@ -121,7 +129,8 @@ fn collect_vector_fraction_seeds(
 fn is_parallel_table_rule(page: &FilteredPage, self_idx: usize, bar: BBox) -> bool {
     let bw = bar.width().0;
     let by = bar.center().1.0;
-    let mut matching_or_enclosing = 0usize;
+    let mut same_span_count = 0usize;
+    let mut enclosing_count = 0usize;
     for (idx, other) in page.lines.iter().enumerate() {
         if idx == self_idx || other.orientation != LineOrientation::Horizontal {
             continue;
@@ -137,14 +146,52 @@ fn is_parallel_table_rule(page: &FilteredPage, self_idx: usize, bar: BBox) -> bo
         let enclosed_by_wider = ob.width().0 >= bw * 1.4
             && ob.left.0 <= bar.left.0 + 6.0
             && ob.right.0 >= bar.right.0 - 6.0;
-        if same_span || enclosed_by_wider {
-            matching_or_enclosing += 1;
-            if matching_or_enclosing >= 2 || same_span {
-                return true;
-            }
+        if same_span {
+            same_span_count += 1;
+        } else if enclosed_by_wider {
+            enclosing_count += 1;
+        }
+        if same_span_count >= 2 || enclosing_count >= 2 {
+            return true;
         }
     }
     false
+}
+
+fn has_legacy_fraction_equation_signal(page: &FilteredPage, bbox: BBox, host_fs: f32) -> bool {
+    let mut has_ctrl_or_fffd = false;
+    let mut has_tall_delim = false;
+    for span in &page.spans {
+        if span.is_whitespace_only() || !bbox.contains_center_of(span.bbox) {
+            continue;
+        }
+        if span
+            .text
+            .chars()
+            .any(|c| matches!(c, '\x01' | '\x03' | '\x04' | '\u{FFFD}'))
+        {
+            has_ctrl_or_fffd = true;
+        }
+        if is_tall_math_delimiter_span(span) || span.bbox.height().0 >= host_fs * 1.7 {
+            has_tall_delim = true;
+        }
+    }
+    has_ctrl_or_fffd && (has_tall_delim || has_right_aligned_eq_number(page, bbox))
+}
+
+fn has_right_aligned_eq_number(page: &FilteredPage, bbox: BBox) -> bool {
+    page.spans.iter().any(|span| {
+        let t = span.text.trim();
+        let cy = span.bbox.center().1.0;
+        span.bbox.left.0 >= bbox.right.0 - 4.0
+            && cy >= bbox.bottom.0 - 8.0
+            && cy <= bbox.top.0 + 8.0
+            && t.starts_with('(')
+            && t.ends_with(')')
+            && t.len() >= 3
+            && t.len() <= 6
+            && t[1..t.len() - 1].bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 fn has_equation_relation_in_box(page: &FilteredPage, bbox: BBox) -> bool {
@@ -266,7 +313,7 @@ fn collect_tall_delimiter_math_seeds(
         .iter()
         .filter(|s| {
             !s.is_whitespace_only()
-                && s.text.chars().any(is_tall_delimiter_piece)
+                && is_tall_math_delimiter_span(s)
                 && !tables.iter().any(|&t| t.contains_center_of(s.bbox))
                 && !barriers
                     .iter()
@@ -478,10 +525,24 @@ fn is_in_prose_or_barrier(bbox: BBox, lines: &[BaseLine], barriers: &[BBox]) -> 
     barriers.iter().any(|&b| {
         bbox.intersection_percent(b) > BARRIER_OVERLAP_LIMIT || b.contains_center_of(bbox)
     }) || lines.iter().any(|l| {
-        !has_equation_relation(&l.text)
-            && is_non_math_prose_line(&l.text)
-            && l.bbox.contains_center_of(bbox)
+        l.bbox.contains_center_of(bbox)
+            && (is_strong_prose_line(&l.text)
+                || (!has_equation_relation(&l.text) && is_non_math_prose_line(&l.text)))
     })
+}
+
+fn is_strong_prose_line(text: &str) -> bool {
+    if super::is_body_prose(text) {
+        return true;
+    }
+    let long_words = text
+        .split_whitespace()
+        .filter(|word| {
+            let trimmed = word.trim_matches(|c: char| !c.is_alphabetic());
+            trimmed.chars().count() >= 3 && trimmed.chars().all(char::is_alphabetic)
+        })
+        .count();
+    long_words >= 4
 }
 
 fn is_non_math_prose_line(text: &str) -> bool {

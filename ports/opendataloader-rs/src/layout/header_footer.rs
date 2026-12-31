@@ -268,6 +268,7 @@ fn find_repeated_margin_nodes(
     }
     collect_url_anchored_margin_nodes(pages, page_boxes, doc_body_fs, &mut result);
     collect_repeated_margin_page_numbers(pages, page_boxes, &mut result);
+    collect_repeated_side_margin_nodes(pages, page_boxes, &mut result);
     result
 }
 
@@ -282,7 +283,7 @@ fn collect_repeated_margin_groups(
             continue;
         };
         let margin = page_box.height().0 * REPEATED_MARGIN_RATIO;
-        let display_margin = page_box.height().0 * 0.095;
+        let display_margin = page_box.height().0 * 0.115;
         let page_w = page_box.width().0;
         for (index, node) in nodes.iter().enumerate() {
             let bbox = node.bbox();
@@ -360,7 +361,7 @@ fn collect_repeated_margin_page_numbers(
     page_boxes: &[Option<BBox>],
     result: &mut [RepeatedMarginNodes],
 ) {
-    let mut groups: HashMap<bool, Vec<Vec<MarginPageNumHit>>> = HashMap::new();
+    let mut groups: HashMap<(bool, bool), Vec<Vec<MarginPageNumHit>>> = HashMap::new();
     for (slot, nodes) in pages.iter().enumerate() {
         let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
             continue;
@@ -368,7 +369,7 @@ fn collect_repeated_margin_page_numbers(
         let margin = page_box.height().0 * 0.12;
         let page_w = page_box.width().0;
         for (index, node) in nodes.iter().enumerate() {
-            let Some(num) = standalone_margin_digits(node) else {
+            let Some((num, is_roman)) = standalone_margin_page_number(node) else {
                 continue;
             };
             let bbox = node.bbox();
@@ -384,7 +385,7 @@ fn collect_repeated_margin_page_numbers(
                 num,
                 bbox: relative,
             };
-            let by_pos = groups.entry(header).or_default();
+            let by_pos = groups.entry((header, is_roman)).or_default();
             if let Some(group) = by_pos
                 .iter_mut()
                 .find(|g| is_same_or_mirrored_margin_box(g[0].bbox, relative, page_w))
@@ -397,10 +398,10 @@ fn collect_repeated_margin_page_numbers(
             }
         }
     }
-    for (header, by_pos) in groups {
+    for ((header, is_roman), by_pos) in groups {
         for group in by_pos
             .into_iter()
-            .filter(|g| is_monotonic_page_number_group(g))
+            .filter(|g| is_monotonic_page_number_group(g, is_roman))
         {
             for hit in group {
                 let page = &mut result[hit.slot];
@@ -414,20 +415,55 @@ fn collect_repeated_margin_page_numbers(
     }
 }
 
-fn standalone_margin_digits(node: &LayoutNode) -> Option<u32> {
+fn standalone_margin_page_number(node: &LayoutNode) -> Option<(u32, bool)> {
     let LayoutNode::TextLine(line) = node else {
         return None;
     };
     let text = line.text();
     let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 4 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    if trimmed.is_empty() || trimmed.len() > 6 {
         return None;
     }
-    trimmed.parse::<u32>().ok()
+    if trimmed.len() <= 4 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<u32>().ok().map(|n| (n, false));
+    }
+    parse_lowercase_roman_page_num(trimmed).map(|n| (n, true))
 }
 
-fn is_monotonic_page_number_group(group: &[MarginPageNumHit]) -> bool {
-    if group.len() < 3 {
+fn parse_lowercase_roman_page_num(trimmed: &str) -> Option<u32> {
+    if !trimmed
+        .bytes()
+        .all(|b| matches!(b, b'i' | b'v' | b'x' | b'l'))
+        || !is_valid_roman_numeral(trimmed)
+    {
+        return None;
+    }
+    let val = |b: u8| -> i32 {
+        match b {
+            b'i' => 1,
+            b'v' => 5,
+            b'x' => 10,
+            b'l' => 50,
+            _ => 0,
+        }
+    };
+    let bytes = trimmed.as_bytes();
+    let mut total = 0i32;
+    for i in 0..bytes.len() {
+        let cur = val(bytes[i]);
+        let next = bytes.get(i + 1).copied().map_or(0, val);
+        if cur < next {
+            total -= cur;
+        } else {
+            total += cur;
+        }
+    }
+    u32::try_from(total).ok().filter(|&n| (1..=49).contains(&n))
+}
+
+fn is_monotonic_page_number_group(group: &[MarginPageNumHit], is_roman: bool) -> bool {
+    let min_len = if is_roman { 2 } else { 3 };
+    if group.len() < min_len {
         return false;
     }
     let pairs = group.len() - 1;
@@ -440,6 +476,101 @@ fn is_monotonic_page_number_group(group: &[MarginPageNumHit]) -> bool {
         })
         .count();
     matched * 10 >= pairs * 6
+}
+
+struct SideMarginHit {
+    slot: usize,
+    index: usize,
+    rel_x_center: f32,
+    norm_text: String,
+}
+
+fn collect_repeated_side_margin_nodes(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+    result: &mut [RepeatedMarginNodes],
+) {
+    let total_pages = pages.len();
+    if total_pages < 3 {
+        return;
+    }
+    let bands = group_vertical_side_margin_hits(pages, page_boxes);
+    for by_x in bands.into_values() {
+        for band in by_x {
+            if is_repeated_side_margin_band(&band, total_pages) {
+                for hit in band {
+                    result[hit.slot].footers.push(hit.index);
+                }
+            }
+        }
+    }
+}
+
+fn group_vertical_side_margin_hits(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+) -> HashMap<bool, Vec<Vec<SideMarginHit>>> {
+    let mut bands: HashMap<bool, Vec<Vec<SideMarginHit>>> = HashMap::new();
+    for (slot, nodes) in pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
+            continue;
+        };
+        let side_w = page_box.width().0 * 0.08;
+        for (index, node) in nodes.iter().enumerate() {
+            let LayoutNode::TextLine(line) = node else {
+                continue;
+            };
+            let bbox = line.bbox;
+            let on_left = bbox.right.0 <= page_box.left.0 + side_w;
+            let on_right = bbox.left.0 >= page_box.right.0 - side_w;
+            if (!on_left && !on_right) || !is_vertical_margin_line(line) {
+                continue;
+            }
+            let norm_text = normalize_repeated_margin_text(&line.text());
+            if norm_text.is_empty() {
+                continue;
+            }
+            let rel_x_center = bbox.center().0.0 - page_box.left.0;
+            let hit = SideMarginHit {
+                slot,
+                index,
+                rel_x_center,
+                norm_text,
+            };
+            let by_x = bands.entry(on_left).or_default();
+            if let Some(band) = by_x
+                .iter_mut()
+                .find(|b| (b[0].rel_x_center - rel_x_center).abs() <= 8.0)
+            {
+                band.push(hit);
+            } else {
+                by_x.push(vec![hit]);
+            }
+        }
+    }
+    bands
+}
+
+fn is_repeated_side_margin_band(band: &[SideMarginHit], total_pages: usize) -> bool {
+    let distinct_pages: BTreeSet<usize> = band.iter().map(|h| h.slot).collect();
+    if distinct_pages.len() < 3 || distinct_pages.len() * 4 < total_pages {
+        return false;
+    }
+    let mut text_pages: HashMap<&str, BTreeSet<usize>> = HashMap::new();
+    for hit in band {
+        text_pages
+            .entry(hit.norm_text.as_str())
+            .or_default()
+            .insert(hit.slot);
+    }
+    text_pages
+        .values()
+        .any(|slots| slots.len() >= 3 && slots.len() * 4 >= total_pages)
+}
+
+fn is_vertical_margin_line(line: &TextLine) -> bool {
+    let rot = line.rotation.0.rem_euclid(180.0);
+    (rot - 90.0).abs() <= 15.0 || line.bbox.height().0 > line.bbox.width().0 * 2.0
 }
 
 struct UrlMarginHit {

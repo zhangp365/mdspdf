@@ -1,6 +1,6 @@
 use crate::model::{
-    BBox, Bounded, Heading, HeadingLevel, LayoutNode, NodeId, PageIndex, Paragraph, Rgba,
-    StyledSpan, TextLine,
+    BBox, Bounded, FigureOrigin, Heading, HeadingLevel, LayoutNode, NodeId, PageIndex, Paragraph,
+    Rgba, StyledSpan, TextLine,
 };
 use std::collections::HashSet;
 
@@ -116,13 +116,26 @@ fn enforce_page_conservation(
         }
         match entry.kind {
             BaselineKind::DisplayHeading => {
+                let inside_figure = nodes.iter().any(|n| {
+                    matches!(n, LayoutNode::Figure(_)) && n.bbox().contains_center_of(entry.bbox)
+                });
                 let in_hf =
                     !hf_norm.is_empty() && is_text_conserved(&entry.normalized, &hf_norm, 0.70);
-                if !in_hf && !is_text_conserved(&entry.normalized, &body_norm, 0.75) {
+                if !inside_figure
+                    && !in_hf
+                    && !is_text_conserved(&entry.normalized, &body_norm, 0.75)
+                {
                     missing_headings.push(entry);
                 }
             }
             BaselineKind::BodyProse => {
+                let inside_math_figure = nodes.iter().any(|n| {
+                    matches!(n, LayoutNode::Figure(fig) if fig.origin == FigureOrigin::MathFormula)
+                        && n.bbox().contains_center_of(entry.bbox)
+                });
+                if inside_math_figure && !is_strong_prose_entry(&entry.spans) {
+                    continue;
+                }
                 let inside_figure = nodes.iter().any(|n| {
                     matches!(n, LayoutNode::Figure(_)) && n.bbox().contains_center_of(entry.bbox)
                 });
@@ -188,7 +201,8 @@ fn enforce_page_conservation(
 }
 
 fn build_restored_node(entry: &BaselineLine, next_id: &mut usize) -> Option<LayoutNode> {
-    let line = TextLine::from_spans(entry.page, entry.spans.clone())?;
+    let spaced = space_restored_spans(&entry.spans);
+    let line = TextLine::from_spans(entry.page, spaced)?;
     let mut para = Paragraph::from_line(line);
     para.id = Some(NodeId(*next_id));
     *next_id += 1;
@@ -200,6 +214,56 @@ fn build_restored_node(entry: &BaselineLine, next_id: &mut usize) -> Option<Layo
     } else {
         Some(LayoutNode::Paragraph(para))
     }
+}
+
+fn space_restored_spans(spans: &[StyledSpan]) -> Vec<StyledSpan> {
+    let mut spaced = Vec::with_capacity(spans.len() * 2);
+    for (idx, span) in spans.iter().enumerate() {
+        if idx > 0 {
+            let prev = &spans[idx - 1];
+            if span_pair_needs_space(prev, span) {
+                spaced.push(StyledSpan::space(prev.bbox.right.0, span.bbox.left.0, span));
+            }
+        }
+        spaced.push(span.clone());
+    }
+    spaced
+}
+
+fn span_pair_needs_space(prev: &StyledSpan, span: &StyledSpan) -> bool {
+    let last_ws = prev.text.chars().last().is_some_and(char::is_whitespace);
+    let next_ws = span.text.chars().next().is_some_and(char::is_whitespace);
+    if last_ws || next_ws {
+        return false;
+    }
+    let gap = span.bbox.left.0 - prev.bbox.right.0;
+    let had_explicit_space = prev.followed_by_space || span.preceded_by_space;
+    let ref_fs = prev.font_size.0.min(span.font_size.0).max(1.0);
+    had_explicit_space
+        || super::text_utils::should_insert_space_between_spans(
+            prev,
+            span,
+            gap,
+            ref_fs,
+            0.17,
+            had_explicit_space,
+        )
+}
+
+fn is_strong_prose_entry(spans: &[StyledSpan]) -> bool {
+    let text = join_segment_text(spans);
+    let cjk = text.chars().filter(|&c| is_cjk_char(c)).count();
+    if cjk >= 12 {
+        return true;
+    }
+    let words = text
+        .split_whitespace()
+        .filter(|w| {
+            let clean = w.trim_matches(|c: char| !c.is_alphabetic());
+            clean.chars().count() >= 3 && clean.chars().all(char::is_alphabetic)
+        })
+        .count();
+    words >= 6
 }
 
 fn is_chart_axis_or_legend_text(text: &str) -> bool {
@@ -307,18 +371,21 @@ fn capture_page_baseline(
                 .map(|s| s.bbox)
                 .reduce(BBox::union)
                 .unwrap_or(page.page_box);
+            let heading_fs = effective_heading_font_size(&owned_spans);
             let max_fs = owned_spans
                 .iter()
                 .map(|s| s.font_size.0)
                 .fold(0.0_f32, f32::max);
             let has_cjk = trimmed.chars().any(is_cjk_char);
 
-            if max_fs >= heading_threshold && !is_standalone_number(trimmed) {
+            if heading_fs >= heading_threshold
+                && is_valid_display_heading_candidate(trimmed, &owned_spans)
+            {
                 entries.push(BaselineLine {
                     kind: BaselineKind::DisplayHeading,
                     page: page.page,
                     bbox,
-                    font_size: max_fs,
+                    font_size: heading_fs,
                     normalized,
                     is_figure_metadata: is_figure_metadata_line(trimmed),
                     spans: owned_spans,
@@ -399,30 +466,58 @@ fn is_text_conserved(needle: &str, haystack: &str, threshold: f32) -> bool {
     (hit as f32 / total as f32) >= threshold
 }
 
+fn effective_heading_font_size(spans: &[StyledSpan]) -> f32 {
+    let mut weighted: Vec<(f32, usize)> = Vec::new();
+    for span in spans {
+        if super::line::is_math_font_name(&span.font_name) {
+            continue;
+        }
+        let alnum = span
+            .text
+            .chars()
+            .filter(|&c| c.is_alphanumeric() && !super::text_utils::is_tall_math_delimiter(c))
+            .count();
+        if alnum > 0 {
+            weighted.push((span.font_size.0, alnum));
+        }
+    }
+    if weighted.is_empty() {
+        return 0.0;
+    }
+    weighted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half: usize = weighted.iter().map(|(_, w)| *w).sum::<usize>() / 2;
+    let mut acc = 0usize;
+    for (fs, w) in weighted {
+        acc += w;
+        if acc >= half {
+            return fs;
+        }
+    }
+    0.0
+}
+
+fn is_valid_display_heading_candidate(trimmed: &str, spans: &[StyledSpan]) -> bool {
+    if is_standalone_number(trimmed)
+        || trimmed.contains('\u{FFFD}')
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains(['=', '≤', '≥', '∑', '∫', '∏', '⊆', '∈'])
+    {
+        return false;
+    }
+    let alnum = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    let has_tall_delim = spans.iter().any(|s| {
+        s.text
+            .chars()
+            .any(super::text_utils::is_tall_math_delimiter)
+    });
+    alnum >= 2 && !has_tall_delim
+}
+
 fn join_segment_text(spans: &[StyledSpan]) -> String {
     let mut out = String::new();
     for (idx, span) in spans.iter().enumerate() {
-        if idx > 0 {
-            let prev = &spans[idx - 1];
-            let gap = span.bbox.left.0 - prev.bbox.right.0;
-            let last_ws = out.chars().last().is_some_and(char::is_whitespace);
-            let next_ws = span.text.chars().next().is_some_and(char::is_whitespace);
-            let had_explicit_space = prev.followed_by_space || span.preceded_by_space;
-            let ref_fs = prev.font_size.0.min(span.font_size.0).max(1.0);
-            if !last_ws
-                && !next_ws
-                && (had_explicit_space
-                    || super::text_utils::should_insert_space_between_spans(
-                        prev,
-                        span,
-                        gap,
-                        ref_fs,
-                        0.17,
-                        had_explicit_space,
-                    ))
-            {
-                out.push(' ');
-            }
+        if idx > 0 && span_pair_needs_space(&spans[idx - 1], span) {
+            out.push(' ');
         }
         out.push_str(&span.text);
     }

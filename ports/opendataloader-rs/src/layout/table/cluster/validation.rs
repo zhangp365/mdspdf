@@ -51,6 +51,8 @@ pub(super) fn passes_table_guardrails(
     }
     if looks_like_toc_leader_block(bands)
         || has_math_matrix_delimiters(bands)
+        || looks_like_math_equation_block(bands, cols, has_horizontal_rules)
+        || looks_like_rotated_chart_axis_table(bands, cols)
         || looks_like_bullet_column_layout(bands, cols)
     {
         return false;
@@ -131,14 +133,90 @@ pub(super) fn looks_like_bullet_column_layout(bands: &[RowBand], cols: &[ColInte
 }
 
 pub(super) fn looks_like_toc_leader_block(bands: &[RowBand]) -> bool {
-    if bands.len() < 3 {
+    if bands.len() < 2 {
         return false;
     }
     let leader_rows = bands
         .iter()
         .filter(|band| band_has_dot_leader(band))
         .count();
-    leader_rows >= 3 && leader_rows * 10 >= bands.len() * 4
+    (leader_rows >= 2 && leader_rows * 10 >= bands.len() * 5)
+        || (leader_rows >= 3 && leader_rows * 10 >= bands.len() * 4)
+}
+
+fn looks_like_math_equation_block(
+    bands: &[RowBand],
+    cols: &[ColInterval],
+    has_horizontal_rules: bool,
+) -> bool {
+    if has_horizontal_rules || bands.len() > 5 || cols.len() < 2 {
+        return false;
+    }
+    let mut math_ops = 0usize;
+    let mut big_ops = 0usize;
+    let mut short_runs = 0usize;
+    let mut total_runs = 0usize;
+    for band in bands {
+        for run in &band.runs {
+            let trimmed = run.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            total_runs += 1;
+            if trimmed.chars().count() <= 3 {
+                short_runs += 1;
+            }
+            for ch in trimmed.chars() {
+                if matches!(ch, '∑' | '∫' | '∏') {
+                    big_ops += 1;
+                    math_ops += 1;
+                } else if matches!(
+                    ch,
+                    '=' | '≤' | '≥' | '≠' | '≈' | '≡' | '∈' | '⊆' | '∥' | '⇒'
+                ) {
+                    math_ops += 1;
+                }
+            }
+        }
+    }
+    if total_runs == 0 {
+        return false;
+    }
+    let mostly_short = short_runs * 2 >= total_runs;
+    (big_ops >= 1 && (math_ops >= 2 || mostly_short))
+        || (math_ops >= 2 && mostly_short && cell_fill_ratio(bands, cols) < 0.78)
+}
+
+fn looks_like_rotated_chart_axis_table(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if bands.len() < 4 || cols.len() < 2 || cols.len() > 4 {
+        return false;
+    }
+    let mut fragment_runs = 0usize;
+    let mut numeric_runs = 0usize;
+    for band in bands {
+        for run in &band.runs {
+            let t = run.text.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if looks_numeric_cell(t) {
+                numeric_runs += 1;
+            } else if is_unbalanced_axis_fragment(t) {
+                fragment_runs += 1;
+            }
+        }
+    }
+    fragment_runs >= 3 && numeric_runs >= 3 && cell_fill_ratio(bands, cols) < 0.72
+}
+
+fn is_unbalanced_axis_fragment(t: &str) -> bool {
+    let chars = t.chars().count();
+    if chars == 0 || chars > 4 {
+        return false;
+    }
+    let open = t.chars().filter(|&c| matches!(c, '(' | '[')).count();
+    let close = t.chars().filter(|&c| matches!(c, ')' | ']')).count();
+    open != close || t == "|" || t.ends_with('|')
 }
 
 fn band_has_dot_leader(band: &RowBand) -> bool {

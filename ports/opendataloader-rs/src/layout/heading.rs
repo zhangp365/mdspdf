@@ -447,11 +447,16 @@ fn is_non_heading_artifact(para: &Paragraph) -> bool {
     }
     if trimmed.contains(".....")
         || trimmed.contains(". . . .")
+        || trimmed.chars().any(char::is_control)
+        || trimmed.contains('\u{FFFD}')
         || caption::is_source_or_note_line(trimmed)
         || is_callout_label(trimmed)
         || is_subfigure_caption_prefix(trimmed)
         || is_single_scripted_symbol(para, trimmed)
+        || is_scripted_formula_fragment(para, trimmed)
         || is_condition_note_line(trimmed)
+        || is_theorem_statement_prose(trimmed)
+        || is_inline_bold_lead_with_prose(para, trimmed)
     {
         return true;
     }
@@ -491,11 +496,93 @@ fn is_single_scripted_symbol(para: &Paragraph, trimmed: &str) -> bool {
 
 fn is_condition_note_line(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("unless otherwise noted")
+        || lower.starts_with("typical values are specified")
+        || lower.starts_with("all comments are subject to")
+        || lower.starts_with("preprint. under review")
+    {
+        return true;
+    }
     let starts_cond = lower.starts_with("at ")
         || lower.starts_with("atta=")
         || lower.starts_with("for ")
         || lower.starts_with("where ");
     starts_cond && (trimmed.contains('=') || trimmed.contains('±') || trimmed.contains("°C"))
+}
+
+fn is_scripted_formula_fragment(para: &Paragraph, trimmed: &str) -> bool {
+    if is_heading_numbering_prefix(trimmed) {
+        return false;
+    }
+    let has_script = para.lines.iter().any(|l| {
+        l.spans.iter().any(|s| {
+            matches!(
+                s.format,
+                crate::model::TextFormat::Subscript | crate::model::TextFormat::Superscript
+            )
+        })
+    });
+    if !has_script {
+        return false;
+    }
+    let starts_with_script = para
+        .first_non_space_line()
+        .and_then(|l| l.spans.iter().find(|s| !s.is_whitespace_only()))
+        .is_some_and(|s| {
+            matches!(
+                s.format,
+                crate::model::TextFormat::Subscript | crate::model::TextFormat::Superscript
+            )
+        });
+    let has_math_sym = trimmed.contains(['=', '+', '−', '⊆', '⊂', '∈', '∑', '∫', '∏', '⋆', '∗']);
+    let short_ended = trimmed.ends_with('.') && trimmed.chars().count() <= 45;
+    let short_non_word = trimmed.chars().filter(|c| !c.is_whitespace()).count() <= 12
+        && !trimmed.split_whitespace().any(|w| {
+            let clean = w.trim_matches(|c: char| !c.is_alphabetic());
+            clean.chars().count() >= 4 && clean.chars().all(|c| c.is_ascii_lowercase())
+        });
+    starts_with_script
+        || short_ended
+        || short_non_word
+        || (has_math_sym && trimmed.chars().count() <= 95)
+}
+
+fn is_theorem_statement_prose(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let is_thm = [
+        "lemma ",
+        "theorem ",
+        "proposition ",
+        "corollary ",
+        "remark ",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p));
+    is_thm && trimmed.chars().count() > 45 && trimmed.contains(". ")
+}
+
+fn is_inline_bold_lead_with_prose(para: &Paragraph, trimmed: &str) -> bool {
+    if trimmed.chars().count() < 55 {
+        return false;
+    }
+    let mut bold_chars = 0usize;
+    let mut non_bold_tail = 0usize;
+    let mut saw_non_bold_after_bold = false;
+    for span in para.lines.iter().flat_map(|l| l.spans.iter()) {
+        if span.is_whitespace_only() {
+            continue;
+        }
+        let n = span.text.chars().filter(|c| !c.is_whitespace()).count();
+        if !saw_non_bold_after_bold && span.is_bold {
+            bold_chars += n;
+        } else if bold_chars >= 8 {
+            saw_non_bold_after_bold = true;
+            non_bold_tail += n;
+        } else {
+            return false;
+        }
+    }
+    bold_chars >= 8 && non_bold_tail >= 18
 }
 
 fn is_subfigure_caption_prefix(trimmed: &str) -> bool {
@@ -508,7 +595,10 @@ fn is_subfigure_caption_prefix(trimmed: &str) -> bool {
 }
 
 fn looks_like_formula_fragment(trimmed: &str) -> bool {
-    let has_rel = trimmed.contains(['=', '<', '>', '≤', '≥', '≠', '≈', '≡', '∈', '∑', '∫', '∏']);
+    let has_rel = trimmed.contains([
+        '=', '<', '>', '≤', '≥', '≠', '≈', '≡', '∈', '⊆', '⊂', '⊇', '⊃', '∑', '∫', '∏', '→', '⇒',
+        '⇔',
+    ]);
     if !has_rel {
         return false;
     }
@@ -865,10 +955,14 @@ fn is_styled_dotted_section_list(list: &ListBlock) -> bool {
 fn disassemble_list_into_headings(list: ListBlock, out: &mut Vec<LayoutNode>) {
     for item in list.items {
         if let Some(para) = item.as_paragraph() {
-            out.push(LayoutNode::Heading(Heading::from_paragraph(
-                para,
-                HeadingLevel::new(1).unwrap(),
-            )));
+            if is_non_heading_artifact(&para) {
+                out.push(LayoutNode::Paragraph(para));
+            } else {
+                out.push(LayoutNode::Heading(Heading::from_paragraph(
+                    para,
+                    HeadingLevel::new(1).unwrap(),
+                )));
+            }
         }
         out.extend(item.contents);
     }

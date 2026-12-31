@@ -430,6 +430,7 @@ fn collect_plot_seeds(
     }
     collect_grid_line_seeds(filtered, used_lines, table_boxes, frames, &mut seeds);
     append_aligned_grid_bridges(&mut seeds, filtered, all_spans, table_boxes);
+    append_rule_bracketed_chart_bands(&mut seeds, filtered, all_spans, table_boxes);
     seeds
 }
 
@@ -509,6 +510,110 @@ fn append_aligned_grid_bridges(
         }
     }
     seeds.extend(bridges);
+}
+
+fn append_rule_bracketed_chart_bands(
+    seeds: &mut Vec<PlotSeed>,
+    filtered: &FilteredPage,
+    all_spans: &[StyledSpan],
+    table_boxes: &[BBox],
+) {
+    let page_area = filtered.page_box.area().max(1.0);
+    let groups = collect_aligned_wide_h_rules(seeds);
+    let mut bridges = Vec::new();
+    for group in groups {
+        for pair in group.windows(2) {
+            let (bot, top) = (pair[0], pair[1]);
+            let height = top.center().1.0 - bot.center().1.0;
+            if !(75.0..=260.0).contains(&height) {
+                continue;
+            }
+            let mut band = bot.union(top);
+            if let Some(&header_top) = group.iter().find(|r| {
+                let d = r.center().1.0 - top.center().1.0;
+                (8.0..=24.0).contains(&d)
+            }) {
+                band = band.union(header_top);
+            }
+            if band.area() / page_area > MAX_FIGURE_PAGE_RATIO
+                || overlaps_any_table(band, table_boxes)
+                || has_prose_paragraphs(band, all_spans, 2)
+                || has_chart_separator_text_inside(bot, top, all_spans)
+            {
+                continue;
+            }
+            let has_curve = seeds.iter().any(|s| {
+                s.is_line_art
+                    && s.bbox.width().0 >= 40.0
+                    && s.bbox.height().0 >= 20.0
+                    && s.bbox.intersection_percent(band) > 0.6
+            });
+            if has_curve && count_tick_tokens_in_band(band, all_spans) >= 4 {
+                bridges.push(PlotSeed {
+                    bbox: band,
+                    is_rejected_grid: true,
+                    is_line_art: false,
+                    is_colored_rect: false,
+                    is_grid_line: false,
+                    is_dashed_grid: false,
+                });
+            }
+        }
+    }
+    seeds.extend(bridges);
+}
+
+fn collect_aligned_wide_h_rules(seeds: &[PlotSeed]) -> Vec<Vec<BBox>> {
+    let mut h_rules: Vec<BBox> = seeds
+        .iter()
+        .filter(|s| {
+            (s.is_grid_line || s.is_line_art)
+                && s.bbox.width().0 >= 120.0
+                && s.bbox.height().0 <= 3.5
+        })
+        .map(|s| s.bbox)
+        .collect();
+    if h_rules.len() < 2 {
+        return Vec::new();
+    }
+    h_rules.sort_by(|a, b| a.center().1.0.total_cmp(&b.center().1.0));
+    let mut groups: Vec<Vec<BBox>> = Vec::new();
+    for rule in h_rules {
+        if let Some(g) = groups.iter_mut().find(|g| {
+            (g[0].left.0 - rule.left.0).abs() <= 5.0 && (g[0].right.0 - rule.right.0).abs() <= 5.0
+        }) {
+            g.push(rule);
+        } else {
+            groups.push(vec![rule]);
+        }
+    }
+    groups
+}
+
+fn has_chart_separator_text_inside(bot: BBox, top: BBox, spans: &[StyledSpan]) -> bool {
+    let inner = BBox::new(bot.left.0, bot.top.0 + 2.0, bot.right.0, top.bottom.0 - 2.0);
+    if inner.height().0 <= 4.0 {
+        return false;
+    }
+    group_spans_into_lines(inner, spans).iter().any(|line| {
+        let t = line.text.trim();
+        caption::is_source_or_note_line(t) || caption::is_figure_caption_text(t)
+    })
+}
+
+fn count_tick_tokens_in_band(band: BBox, spans: &[StyledSpan]) -> usize {
+    let mut count = 0usize;
+    for span in spans {
+        if span.is_whitespace_only() || !band.contains_center_of(span.bbox) {
+            continue;
+        }
+        for tok in span.text.split_whitespace() {
+            if chart_guard::looks_like_tick_token(tok) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 fn group_aligned_horizontal_grids(seeds: &[PlotSeed]) -> Vec<Vec<usize>> {
@@ -995,6 +1100,7 @@ struct FigureExpandContext<'a> {
     protected: &'a [BBox],
     clamp_l: f32,
     clamp_r: f32,
+    clamp_b: f32,
 }
 
 fn expand_frameless_figure(
@@ -1007,14 +1113,17 @@ fn expand_frameless_figure(
 ) -> BBox {
     let page_w = filtered.page_box.width().0.max(1.0);
     let (clamp_l, clamp_r) = horizontal_peer_clamp(core, peers, filtered.page_box);
+    let clamp_b = bottom_barrier_clamp(core, filtered.page_box, all_spans, protected);
     let mut box_acc = absorb_axis_and_legend_labels(
         core,
         filtered,
         all_spans,
         table_boxes,
         peers,
+        protected,
         clamp_l,
         clamp_r,
+        clamp_b,
     );
     box_acc = absorb_rotated_y_axis_title(core, box_acc, all_spans, table_boxes, peers, clamp_l);
     let expand_ctx = FigureExpandContext {
@@ -1025,9 +1134,40 @@ fn expand_frameless_figure(
         protected,
         clamp_l,
         clamp_r,
+        clamp_b,
     };
     let expanded = absorb_top_bottom_figure_lines(box_acc, &expand_ctx);
     absorb_adjacent_legend_swatches(expanded, filtered, table_boxes, peers, clamp_l, clamp_r)
+}
+
+fn bottom_barrier_clamp(
+    core: BBox,
+    page_box: BBox,
+    all_spans: &[StyledSpan],
+    protected: &[BBox],
+) -> f32 {
+    let mut floor = page_box.bottom.0;
+    for &p in protected {
+        if p.top.0 <= core.bottom.0 + 2.0 && p.horizontal_overlap(core) > 8.0 {
+            floor = floor.max(p.top.0 + 1.0);
+        }
+    }
+    let probe = BBox::new(
+        core.left.0 - 24.0,
+        (core.bottom.0 - 65.0).max(page_box.bottom.0),
+        core.right.0 + 24.0,
+        core.bottom.0 + 2.0,
+    );
+    for line in group_spans_into_lines(probe, all_spans) {
+        let t = line.text.trim();
+        if line.bbox.top.0 <= core.bottom.0 + 2.0
+            && line.bbox.horizontal_overlap(core) > 8.0
+            && (caption::is_figure_caption_text(t) || caption::is_source_or_note_line(t))
+        {
+            floor = floor.max(line.bbox.top.0 + 1.0);
+        }
+    }
+    floor
 }
 
 fn horizontal_peer_clamp(core: BBox, peers: &[BBox], page_box: BBox) -> (f32, f32) {
@@ -1074,25 +1214,30 @@ fn horizontal_gap(a: BBox, b: BBox) -> f32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn absorb_axis_and_legend_labels(
     core: BBox,
     filtered: &FilteredPage,
     all_spans: &[StyledSpan],
     table_boxes: &[BBox],
     peers: &[BBox],
+    protected: &[BBox],
     clamp_l: f32,
     clamp_r: f32,
+    clamp_b: f32,
 ) -> BBox {
     let mut box_acc = core;
     let probe = BBox::new(
         (core.left.0 - 160.0).max(clamp_l),
-        core.bottom.0 - 36.0,
+        (core.bottom.0 - 36.0).max(clamp_b),
         (core.right.0 + 240.0).min(clamp_r),
         core.top.0 + 18.0,
     );
     let segments = group_spans_into_label_segments(probe, all_spans);
     for (seg_box, text) in &segments {
-        if !is_valid_figure_label_segment(*seg_box, text, core, peers, clamp_l, clamp_r) {
+        if !is_valid_figure_label_segment(
+            *seg_box, text, core, peers, protected, clamp_l, clamp_r, clamp_b,
+        ) {
             continue;
         }
         let (cx, cy) = seg_box.center();
@@ -1102,7 +1247,7 @@ fn absorb_axis_and_legend_labels(
             && cy.0 >= core.bottom.0 - 14.0
             && cy.0 <= core.top.0 + 14.0;
         let bottom_axis = cy.0 <= core.bottom.0 + 6.0
-            && cy.0 >= core.bottom.0 - 32.0
+            && cy.0 >= (core.bottom.0 - 32.0).max(clamp_b)
             && cx.0 >= box_acc.left.0 - 20.0
             && cx.0 <= box_acc.right.0 + 75.0;
         if (left_axis || bottom_axis) && !overlaps_any_table(box_acc.union(*seg_box), table_boxes) {
@@ -1113,7 +1258,9 @@ fn absorb_axis_and_legend_labels(
         absorb_adjacent_legend_swatches(box_acc, filtered, table_boxes, peers, clamp_l, clamp_r);
     let right_anchor = box_acc.right.0;
     for (seg_box, text) in &segments {
-        if !is_valid_figure_label_segment(*seg_box, text, core, peers, clamp_l, clamp_r) {
+        if !is_valid_figure_label_segment(
+            *seg_box, text, core, peers, protected, clamp_l, clamp_r, clamp_b,
+        ) {
             continue;
         }
         let (_, cy) = seg_box.center();
@@ -1129,19 +1276,26 @@ fn absorb_axis_and_legend_labels(
     box_acc
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_valid_figure_label_segment(
     seg_box: BBox,
     text: &str,
     core: BBox,
     peers: &[BBox],
+    protected: &[BBox],
     clamp_l: f32,
     clamp_r: f32,
+    clamp_b: f32,
 ) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
         && trimmed.len() <= 64
         && seg_box.left.0 >= clamp_l - 1.0
         && seg_box.right.0 <= clamp_r + 1.0
+        && seg_box.bottom.0 >= clamp_b - 1.0
+        && !line_hits_protected(seg_box, protected)
+        && !caption::is_source_or_note_line(trimmed)
+        && !caption::is_figure_caption_text(trimmed)
         && !is_closer_to_peer(seg_box, core, peers)
         && !is_prose_sentence(trimmed)
 }
@@ -1302,7 +1456,7 @@ fn absorb_top_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) -> 
 fn absorb_bottom_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) -> BBox {
     let probe = BBox::new(
         (box_acc.left.0 - 24.0).max(ctx.clamp_l),
-        box_acc.bottom.0 - 48.0,
+        (box_acc.bottom.0 - 48.0).max(ctx.clamp_b),
         (box_acc.right.0 + 24.0).min(ctx.clamp_r),
         box_acc.bottom.0 + 2.0,
     );
@@ -1311,6 +1465,7 @@ fn absorb_bottom_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) 
         .iter()
         .filter(|line| {
             line.bbox.top.0 <= box_acc.bottom.0 + 2.0
+                && line.bbox.bottom.0 >= ctx.clamp_b - 1.0
                 && line.bbox.intersection_percent(box_acc) <= 0.5
                 && line.bbox.left.0 >= ctx.clamp_l - 1.0
                 && line.bbox.right.0 <= ctx.clamp_r + 1.0
@@ -1325,6 +1480,7 @@ fn absorb_bottom_figure_lines(mut box_acc: BBox, ctx: &FigureExpandContext<'_>) 
             || gap > 24.0
             || line_hits_protected(line.bbox, ctx.protected)
             || is_copyright_stamp(trimmed)
+            || caption::is_figure_caption_text(trimmed)
             || caption::is_source_or_note_line(trimmed)
             || is_prose_sentence(trimmed)
             || is_trailing_prose_fragment(trimmed)

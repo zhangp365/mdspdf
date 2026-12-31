@@ -49,6 +49,7 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
 
     if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile)
         || has_internal_chart_axis_profile(table, spans, &profile)
+        || (has_fig_cap && looks_like_ic_pinout_diagram(table, spans))
     {
         return true;
     }
@@ -70,6 +71,51 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return true;
     }
     has_bars_or_area && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+fn looks_like_ic_pinout_diagram(table: &Table, spans: &[StyledSpan]) -> bool {
+    if table.row_count() < 4 || table.col_count() < 4 {
+        return false;
+    }
+    let mut asc_cols = Vec::new();
+    let mut desc_cols = Vec::new();
+    for col in 0..table.col_count() {
+        let vals = collect_col_integer_sequence(table, col, spans);
+        if vals.len() >= 4 && vals.len() * 10 >= table.row_count() * 7 {
+            if vals.windows(2).all(|w| w[1] == w[0] + 1) {
+                asc_cols.push((col, vals[0], *vals.last().unwrap()));
+            } else if vals.windows(2).all(|w| w[0] == w[1] + 1) {
+                desc_cols.push((col, vals[0], *vals.last().unwrap()));
+            }
+        }
+    }
+    asc_cols.iter().any(|&(ac, a_start, a_end)| {
+        desc_cols.iter().any(|&(dc, d_start, d_end)| {
+            dc > ac && a_start == 1 && d_end == a_end + 1 && d_start == a_end * 2
+        })
+    })
+}
+
+fn collect_col_integer_sequence(table: &Table, col: usize, spans: &[StyledSpan]) -> Vec<u32> {
+    if col + 1 >= table.x_coords.len() {
+        return Vec::new();
+    }
+    let (cl, cr) = (table.x_coords[col], table.x_coords[col + 1]);
+    let mut items: Vec<(f32, u32)> = Vec::new();
+    for span in spans {
+        let t = span.text.trim();
+        let (cx, cy) = span.bbox.center();
+        if cx.0 >= cl - 2.0
+            && cx.0 <= cr + 2.0
+            && cy.0 >= table.bbox.bottom.0 - 2.0
+            && cy.0 <= table.bbox.top.0 + 2.0
+            && let Ok(n) = t.parse::<u32>()
+        {
+            items.push((cy.0, n));
+        }
+    }
+    items.sort_by(|a, b| b.0.total_cmp(&a.0));
+    items.into_iter().map(|(_, n)| n).collect()
 }
 
 fn has_internal_chart_axis_profile(

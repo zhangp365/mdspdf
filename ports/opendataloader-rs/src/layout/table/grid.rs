@@ -158,6 +158,7 @@ struct GridComponent {
     bbox: BBox,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct CellMeta {
     origin_r: usize,
     origin_c: usize,
@@ -1325,33 +1326,36 @@ fn propagate_and_validate_spans(
 ) -> bool {
     for r in 0..row_count {
         for c in 0..col_count {
-            let (or, oc, sr, sc) = (
-                matrix[r][c].origin_r,
-                matrix[r][c].origin_c,
-                matrix[r][c].row_span,
-                matrix[r][c].col_span,
-            );
+            let cell = matrix[r][c];
+            let (or, oc, sr, sc) = (cell.origin_r, cell.origin_c, cell.row_span, cell.col_span);
+            if sr == 0 || sc == 0 || or + sr > row_count || oc + sc > col_count {
+                return false;
+            }
             if oc + sc > c + 1 {
-                if matrix[r][c + 1].origin_r + matrix[r][c + 1].row_span != or + sr {
+                let right = matrix[r][c + 1];
+                let valid = if r == or {
+                    right.origin_r == r
+                        && right.origin_c == c + 1
+                        && right.row_span == sr
+                        && right.origin_c + right.col_span == oc + sc
+                } else {
+                    right == cell
+                };
+                if !valid {
                     return false;
                 }
-                matrix[r][c + 1] = CellMeta {
-                    origin_r: or,
-                    origin_c: oc,
-                    row_span: sr,
-                    col_span: sc,
-                };
+                matrix[r][c + 1] = cell;
             }
             if or + sr > r + 1 {
-                if matrix[r + 1][c].origin_c + matrix[r + 1][c].col_span != oc + sc {
+                let down = matrix[r + 1][c];
+                let valid = down.origin_r == r + 1
+                    && down.origin_c == c
+                    && down.origin_r + down.row_span == or + sr
+                    && down.origin_c + down.col_span == oc + sc;
+                if !valid {
                     return false;
                 }
-                matrix[r + 1][c] = CellMeta {
-                    origin_r: or,
-                    origin_c: oc,
-                    row_span: sr,
-                    col_span: sc,
-                };
+                matrix[r + 1][c] = cell;
             }
         }
     }
@@ -1556,6 +1560,19 @@ fn materialize_table(
 ) -> Option<Table> {
     if x_coords.len() != col_count + 1 || y_coords.len() != row_count + 1 {
         return None;
+    }
+    for (r, row) in matrix.iter().enumerate().take(row_count) {
+        for (c, meta) in row.iter().enumerate().take(col_count) {
+            if meta.origin_r == r
+                && meta.origin_c == c
+                && (meta.row_span == 0
+                    || meta.col_span == 0
+                    || r + meta.row_span > row_count
+                    || c + meta.col_span > col_count)
+            {
+                return None;
+            }
+        }
     }
     let (cells, cell_id_grid) =
         build_materialized_cells(page, row_count, col_count, matrix, &x_coords, &y_coords);
