@@ -651,23 +651,21 @@ fn find_text_of_label(
 
 const TRACKED_LETTER_GAP_RATIO: f32 = 0.44;
 
-fn tracked_letter_gap_ratio(spans: &[StyledSpan], font_size: f32) -> Option<f32> {
-    if font_size <= 0.0 || spans.len() < 2 {
-        return None;
-    }
-    let mut all_caps_or_digits = true;
-    for span in spans {
-        for ch in span.text.chars() {
-            if ch.is_alphabetic() && !ch.is_uppercase() {
-                all_caps_or_digits = false;
-                break;
+fn is_all_caps_or_digits_span(span: &StyledSpan) -> bool {
+    let mut has_alpha = false;
+    for ch in span.text.chars() {
+        if ch.is_alphabetic() {
+            has_alpha = true;
+            if !ch.is_uppercase() {
+                return false;
             }
         }
-        if !all_caps_or_digits {
-            break;
-        }
     }
-    if !all_caps_or_digits {
+    has_alpha
+}
+
+fn tracked_letter_gap_ratio_for_run(spans: &[StyledSpan], font_size: f32) -> Option<f32> {
+    if font_size <= 0.0 || spans.len() < 2 {
         return None;
     }
     let mut total_non_space_pairs = 0usize;
@@ -708,6 +706,44 @@ fn tracked_letter_gap_ratio(spans: &[StyledSpan], font_size: f32) -> Option<f32>
     Some(adaptive)
 }
 
+fn tracked_letter_run_params(
+    spans: &[StyledSpan],
+    line_font_size: f32,
+) -> Vec<Option<(usize, f32, f32)>> {
+    let mut params = vec![None; spans.len()];
+    let mut i = 0usize;
+    let mut run_id = 0usize;
+    while i < spans.len() {
+        if !is_all_caps_or_digits_span(&spans[i]) {
+            i += 1;
+            continue;
+        }
+        let run_fs = spans[i].font_size.0.max(0.0);
+        let effective_fs = if run_fs > 0.0 { run_fs } else { line_font_size };
+        let start = i;
+        i += 1;
+        while i < spans.len() && is_all_caps_or_digits_span(&spans[i]) {
+            let s_fs = spans[i].font_size.0.max(0.0);
+            let max_fs = effective_fs.max(s_fs).max(1.0);
+            if s_fs > 0.0 && (s_fs - effective_fs).abs() > max_fs * 0.15 {
+                break;
+            }
+            i += 1;
+        }
+        let run = &spans[start..i];
+        let is_whole_line = start == 0 && i == spans.len();
+        if (is_whole_line || run.len() >= 4)
+            && let Some(ratio) = tracked_letter_gap_ratio_for_run(run, effective_fs)
+        {
+            for slot in &mut params[start..i] {
+                *slot = Some((run_id, ratio, effective_fs));
+            }
+            run_id += 1;
+        }
+    }
+    params
+}
+
 const OCR_FRAGMENT_GAP_RATIO: f32 = 0.45;
 
 fn is_fragmented_ocr_line(spans: &[StyledSpan], font_size: f32) -> bool {
@@ -743,31 +779,44 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
         .sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
     let font_size = line.font_size.0;
     let fragmented = has_ocr_text_layer && is_fragmented_ocr_line(&line.spans, font_size);
-    let tracked_ratio = tracked_letter_gap_ratio(&line.spans, font_size);
-    let mut old = std::mem::take(&mut line.spans).into_iter();
-    let mut spaced = Vec::with_capacity(old.len() * 2);
-    let first = old.next().unwrap();
+    let tracked_runs = tracked_letter_run_params(&line.spans, font_size);
+    let mut old = std::mem::take(&mut line.spans).into_iter().enumerate();
+    let mut spaced = Vec::with_capacity(tracked_runs.len() * 2);
+    let (mut prev_idx, first) = old.next().unwrap();
     let mut prev_end = first.bbox.right.0;
     let mut prev_followed = first.followed_by_space;
     spaced.push(first);
-    for span in old {
+    for (idx, span) in old {
         let gap = span.bbox.left.0 - prev_end;
         let had_space = span.preceded_by_space || prev_followed;
         let prev_ref = spaced.last().unwrap();
-        let ratio =
+        let (effective_font_size, ratio, effective_had_space) =
             if fragmented && prev_ref.render_mode.is_invisible() && span.render_mode.is_invisible()
             {
-                space_ratio.max(OCR_FRAGMENT_GAP_RATIO)
-            } else if let Some(tr) = tracked_ratio
-                && !had_space
+                (font_size, space_ratio.max(OCR_FRAGMENT_GAP_RATIO), had_space)
+            } else if let (Some((prev_run, tr, run_fs)), Some((cur_run, _, _))) =
+                (tracked_runs[prev_idx], tracked_runs[idx])
+                && prev_run == cur_run
             {
-                space_ratio.max(tr)
+                let eff_ratio = space_ratio.max(tr);
+                // Ignore noisy synthetic space flags on intra-word tracked letter gaps;
+                // real inter-word spaces exceed `run_fs * eff_ratio`.
+                let keep_space = had_space && gap > run_fs * eff_ratio;
+                (run_fs, eff_ratio, keep_space)
             } else {
-                space_ratio
+                (font_size, space_ratio, had_space)
             };
-        if should_insert_space_between_spans(prev_ref, &span, gap, font_size, ratio, had_space) {
+        if should_insert_space_between_spans(
+            prev_ref,
+            &span,
+            gap,
+            effective_font_size,
+            ratio,
+            effective_had_space,
+        ) {
             spaced.push(StyledSpan::space(prev_end, span.bbox.left.0, &span));
         }
+        prev_idx = idx;
         prev_end = span.bbox.right.0;
         prev_followed = span.followed_by_space;
         spaced.push(span);
@@ -1431,7 +1480,9 @@ fn link_connected_line_art_bullets(lines: &mut [TextLine], line_arts: &[BBox]) -
         let max_gap = 3.0 * line.font_size.0.max(8.0);
         let v_tol = 0.35 * line.font_size.0.max(6.0);
         for (idx, &art) in line_arts.iter().enumerate() {
-            if used[idx] || art.width().0 > 12.0 || art.height().0 > 12.0 {
+            let aw = art.width().0;
+            let ah = art.height().0;
+            if used[idx] || aw > 12.0 || ah > 12.0 || (ah > 2.5 * aw.max(0.5) && aw <= 3.5) {
                 continue;
             }
             let gap = line.bbox.left.0 - art.right.0;

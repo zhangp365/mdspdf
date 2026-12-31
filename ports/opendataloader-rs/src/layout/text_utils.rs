@@ -41,8 +41,9 @@ const BOUND_LATIN_PREFIXES: &[&str] = &[
 ];
 
 const BOUND_WORD_SUFFIXES: &[&str] = &[
-    "tion", "tions", "sion", "sions", "ment", "ments", "ness", "ity", "ities", "ous", "ive", "ful",
-    "less", "able", "ible", "ing", "ally", "ation", "ition", "ical", "ology", "ized", "ised",
+    "tion", "tions", "tioned", "tioning", "sion", "sions", "sioned", "ment", "ments", "ness",
+    "ity", "ities", "ous", "ive", "ful", "less", "able", "ible", "ble", "bles", "bly", "ence",
+    "ences", "ance", "ances", "ing", "ally", "ation", "ition", "ical", "ology", "ized", "ised",
     "izing", "ising",
 ];
 
@@ -170,12 +171,23 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
         let is_url = lower_left.starts_with("http://")
             || lower_left.starts_with("https://")
             || lower_left.starts_with("www.");
-        if left_stem.contains('-')
-            || right_word.contains('-')
-            || is_url
-            || first_char.is_ascii_uppercase()
-            || first_char.is_ascii_digit()
-        {
+        if is_url || first_char.is_ascii_uppercase() || first_char.is_ascii_digit() {
+            return HyphenAction::KeepHyphen;
+        }
+        if left_stem.contains('-') || right_word.contains('-') {
+            let left_piece = left_stem.rsplit('-').next().unwrap_or(left_stem);
+            let right_piece = right_word.split('-').next().unwrap_or(right_word);
+            let lower_lp = left_piece.to_ascii_lowercase();
+            let lower_rp = right_piece.to_ascii_lowercase();
+            if has_explicit_soft_hyphen
+                || (left_piece.len() >= 2
+                    && left_piece.chars().all(|c| c.is_ascii_alphabetic())
+                    && right_piece.chars().all(|c| c.is_ascii_alphabetic())
+                    && !is_likely_compound_pair(&lower_lp, &lower_rp)
+                    && is_strong_line_break_fragment(&lower_lp, &lower_rp))
+            {
+                return HyphenAction::RemoveHyphen;
+            }
             return HyphenAction::KeepHyphen;
         }
         if is_likely_compound_pair(&lower_left, &lower_right) {
@@ -396,7 +408,11 @@ fn has_typographic_word_advance_gap(
         return false;
     }
     let loose_gap = prev.loose_bbox.horizontal_gap_to(next.loose_bbox);
-    loose_gap >= font_size * 0.095 && tight_gap >= font_size * 0.07
+    if left.is_alphabetic() && right.is_alphabetic() {
+        loose_gap >= font_size * 0.030 && tight_gap >= font_size * 0.030
+    } else {
+        loose_gap >= font_size * 0.095 && tight_gap >= font_size * 0.07
+    }
 }
 
 fn is_tightly_adjacent_by_advance(
@@ -416,10 +432,10 @@ fn is_tightly_adjacent_by_advance(
         return false;
     }
     let loose_gap = prev.loose_bbox.horizontal_gap_to(next.loose_bbox);
-    if loose_gap > font_size * 0.08 {
-        return false;
+    if is_numeric_pair(prev, left, right) {
+        return loose_gap <= font_size * 0.08;
     }
-    is_numeric_pair(prev, left, right) || is_narrow_word_pair(left, right)
+    is_narrow_word_pair(left, right) && loose_gap <= font_size * 0.025
 }
 
 fn is_numeric_glue(

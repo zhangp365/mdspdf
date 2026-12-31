@@ -573,6 +573,27 @@ fn can_merge_close(first: &StyledSpan, second: &StyledSpan) -> bool {
     if first.is_hidden != second.is_hidden || first.followed_by_space || second.preceded_by_space {
         return false;
     }
+    let fs = first.font_size.0.max(0.0);
+    let has_distinct_loose =
+        first.loose_bbox.inner() != first.bbox || second.loose_bbox.inner() != second.bbox;
+    if fs > 0.0 && has_distinct_loose {
+        let tight_gap = second.bbox.left.0 - first.bbox.right.0;
+        let loose_gap = first.loose_bbox.horizontal_gap_to(second.loose_bbox);
+        let left_alpha = first
+            .text
+            .chars()
+            .rev()
+            .find(|c| !c.is_whitespace())
+            .is_some_and(char::is_alphabetic);
+        let right_alpha = second
+            .text
+            .chars()
+            .find(|c| !c.is_whitespace())
+            .is_some_and(char::is_alphabetic);
+        if left_alpha && right_alpha && loose_gap >= fs * 0.030 && tight_gap >= fs * 0.030 {
+            return false;
+        }
+    }
     are_same_style(first, second)
         && are_same_baseline(first, second)
         && are_close_eps(

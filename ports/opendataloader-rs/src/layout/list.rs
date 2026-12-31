@@ -425,6 +425,37 @@ fn is_hyphen_continuation_line(page: &[LayoutNode], line: &TextLine, text: &str)
         && ends_with_hyphen_break(above)
 }
 
+fn is_hyphen_continuation_line_in_slots(
+    slots: &[Option<LayoutNode>],
+    line: &TextLine,
+    text: &str,
+) -> bool {
+    if !is_hyphen_continuation_start(text) {
+        return false;
+    }
+    let mut nearest: Option<&TextLine> = None;
+    for node in slots.iter().flatten() {
+        let LayoutNode::TextLine(cand) = node else {
+            continue;
+        };
+        if cand.is_hidden
+            || cand.is_empty()
+            || cand.baseline.0 <= line.baseline.0
+            || !cand.bbox.are_horizontally_overlapping(line.bbox)
+        {
+            continue;
+        }
+        if nearest.is_none_or(|prev| cand.baseline.0 < prev.baseline.0) {
+            nearest = Some(cand);
+        }
+    }
+    let Some(above) = nearest else {
+        return false;
+    };
+    merge_leading_probability_lines(above, line) >= LIST_ITEM_PROBABILITY
+        && ends_with_hyphen_break(above)
+}
+
 fn is_hyphen_continuation_start(text: &str) -> bool {
     let mut chars = text.trim_start_matches(is_pdf_whitespace).chars();
     let Some(first) = chars.next() else {
@@ -1313,7 +1344,11 @@ fn collect_line_art_bullet_runs(slots: &[Option<LayoutNode>]) -> Vec<Vec<usize>>
         let Some(bullet) = line.connected_bullet else {
             continue;
         };
-        if line.is_hidden || line.is_empty() {
+        let value = line.text();
+        if line.is_hidden
+            || line.is_empty()
+            || is_hyphen_continuation_line_in_slots(slots, line, &value)
+        {
             continue;
         }
         let gap = max_x_gap(line.font_size.0);

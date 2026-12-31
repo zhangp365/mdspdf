@@ -605,6 +605,7 @@ fn different_lines_probability(
     if is_standalone_heading_break(prev, next)
         || is_hanging_indent_entry_break(prev, next)
         || is_bold_leadin_definition_break(prev, next, page_lines)
+        || is_new_footnote_entry_break(prev, next)
     {
         return 0.0;
     }
@@ -644,6 +645,34 @@ fn different_lines_probability(
         return DIFFERENT_LINES_PROBABILITY;
     }
     prob
+}
+
+fn starts_with_superscript_footnote_marker(line: &TextLine) -> bool {
+    let mut non_ws = line.spans.iter().filter(|s| !s.is_whitespace_only());
+    let Some(first) = non_ws.next() else {
+        return false;
+    };
+    if first.format != crate::model::TextFormat::Superscript {
+        return false;
+    }
+    let marker = first.text.trim();
+    let is_marker = !marker.is_empty()
+        && marker.len() <= 3
+        && (marker.bytes().all(|b| b.is_ascii_digit())
+            || marker.chars().all(|c| matches!(c, '*' | '†' | '‡' | '§')));
+    is_marker && non_ws.any(|s| s.format != crate::model::TextFormat::Superscript)
+}
+
+fn is_new_footnote_entry_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool {
+    if !starts_with_superscript_footnote_marker(next.first_line()) {
+        return false;
+    }
+    if starts_with_superscript_footnote_marker(prev.first_line()) {
+        return true;
+    }
+    let prev_text = prev.last_line().text();
+    let trimmed = prev_text.trim_end();
+    trimmed.ends_with(['.', '!', '?', '。', '！', '？'])
 }
 
 fn is_footnote_superscript_continuation(prev: &TextLine, next: &TextLine) -> bool {

@@ -576,3 +576,54 @@ fn postext_batch3_systemic_regressions() {
         "2-word all-caps heading must not collapse inter-word space"
     );
 }
+
+#[test]
+fn postext_novel_footnotes_and_journal_maths_regressions() {
+    let Some(root) = postext_root() else {
+        return;
+    };
+
+    let novel_en = convert_postext_pdf(&root, "novel-footnotes-column-foot", "en");
+    assert!(
+        novel_en.contains("of a flour mill")
+            && novel_en.contains("of that river")
+            && novel_en.contains("of meat,")
+            && novel_en.contains("of the province of Avila")
+            && novel_en.contains("chief sources")
+            && novel_en.contains("of water"),
+        "tight-justified Garamond f-overhang pairs must preserve inter-word spaces"
+    );
+    assert!(
+        novel_en.contains("stable-boys")
+            && novel_en.contains("cross-questioned")
+            && !novel_en.contains("sta-ble-boys")
+            && !novel_en.contains("cross-ques-tioned"),
+        "compound words wrapped mid-syllable must dehyphenate cleanly"
+    );
+
+    let novel_es = convert_postext_pdf(&root, "novel-footnotes-column-foot", "es");
+    assert!(
+        !novel_es.contains("río. <sup>4</sup>")
+            && !novel_es.contains("carga. <sup>7</sup>")
+            && novel_es.contains("\n<sup>4</sup> Eufemismo")
+            && novel_es.contains("\n<sup>7</sup> Juego"),
+        "consecutive superscript-numbered footnotes must stay in separate paragraphs"
+    );
+
+    let journal = convert_postext_pdf(&root, "journal-article-with-maths", "en");
+    assert!(
+        journal.contains("JOURNAL OF EXPERIMENTAL PHYSICS") && !journal.contains("JO U RNAL"),
+        "tracked all-caps run inside mixed-case masthead line must not split letters"
+    );
+    assert!(
+        journal.contains("repeat")
+            && journal.contains("difference")
+            && !journal.contains("- peat")
+            && !journal.contains("- ence"),
+        "adjacent-column equation parenthesis must not turn hyphen continuations into bullets"
+    );
+    assert!(
+        journal.contains("#### 2.3 The series in the amplitude"),
+        "subsection 2.3 must be promoted to heading once bogus list is removed"
+    );
+}
