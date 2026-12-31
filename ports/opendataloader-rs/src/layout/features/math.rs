@@ -1,10 +1,10 @@
 use super::BaseLine;
 use crate::{
-    layout::{filter::FilteredPage, line::is_math_font_name},
+    layout::{filter::FilteredPage, line::is_math_font_name, text_utils::is_tall_math_delimiter},
     model::{BBox, LineOrientation, StyledSpan},
 };
 
-const MAX_EQUATION_HEIGHT_FACTOR: f32 = 7.5;
+const MAX_EQUATION_HEIGHT_FACTOR: f32 = 10.5;
 const BARRIER_OVERLAP_LIMIT: f32 = 0.05;
 
 pub(super) fn display_regions(
@@ -20,6 +20,10 @@ pub(super) fn display_regions(
     }
     let nonlinear_seeds = collect_nonlinear_math_seeds(page, lines, tables, protected_barriers);
     for seed in nonlinear_seeds {
+        push_or_merge_region(&mut regions, seed);
+    }
+    let tall_seeds = collect_tall_delimiter_math_seeds(page, lines, tables, protected_barriers);
+    for seed in tall_seeds {
         push_or_merge_region(&mut regions, seed);
     }
     regions
@@ -44,37 +48,38 @@ fn count_math_operator_chars(spans: &[StyledSpan]) -> usize {
 }
 
 fn is_explicit_math_operator(ch: char) -> bool {
-    matches!(
-        ch,
-        '∑' | '∏'
-            | '∫'
-            | '≤'
-            | '≥'
-            | '≠'
-            | '≈'
-            | '≡'
-            | '∈'
-            | '∉'
-            | '⊂'
-            | '⊆'
-            | '∪'
-            | '∩'
-            | '∀'
-            | '∃'
-            | '∂'
-            | '∇'
-            | '→'
-            | '⇒'
-            | '⇔'
-            | '∞'
-            | '√'
-            | '⎛'
-            | '⎜'
-            | '⎝'
-            | '⎞'
-            | '⎟'
-            | '⎠'
-    )
+    is_tall_math_delimiter(ch)
+        || matches!(
+            ch,
+            '∑' | '∏'
+                | '∫'
+                | '≤'
+                | '≥'
+                | '≠'
+                | '≈'
+                | '≡'
+                | '∈'
+                | '∉'
+                | '⊂'
+                | '⊆'
+                | '∪'
+                | '∩'
+                | '∀'
+                | '∃'
+                | '∂'
+                | '∇'
+                | '→'
+                | '⇒'
+                | '⇔'
+                | '∞'
+                | '√'
+                | '⃓'
+                | '≜'
+        )
+}
+
+fn is_tall_delimiter_piece(ch: char) -> bool {
+    is_tall_math_delimiter(ch) || matches!(ch, '⃓' | '︂' | '︃')
 }
 
 fn collect_vector_fraction_seeds(
@@ -201,14 +206,10 @@ fn has_wide_column_gap(boxes: &[BBox], fs: f32) -> bool {
 
 fn is_fraction_term_span(span: &StyledSpan) -> bool {
     let trimmed = span.text.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 28 {
+    if trimmed.is_empty() || trimmed.chars().count() > 42 {
         return false;
     }
-    let long_words = trimmed
-        .split_whitespace()
-        .filter(|w| w.chars().count() >= 5 && w.chars().all(char::is_alphabetic))
-        .count();
-    long_words < 2
+    !super::is_body_prose(trimmed) && !trimmed.ends_with(['.', '。', ';', '；', ':'])
 }
 
 fn collect_nonlinear_math_seeds(
@@ -248,6 +249,68 @@ fn collect_nonlinear_math_seeds(
             continue;
         }
         if is_valid_equation_box(expanded, line.font_size, tables, barriers) {
+            seeds.push(expanded);
+        }
+    }
+    seeds
+}
+
+fn collect_tall_delimiter_math_seeds(
+    page: &FilteredPage,
+    lines: &[BaseLine],
+    tables: &[BBox],
+    barriers: &[BBox],
+) -> Vec<BBox> {
+    let pieces: Vec<(BBox, f32)> = page
+        .spans
+        .iter()
+        .filter(|s| {
+            !s.is_whitespace_only()
+                && s.text.chars().any(is_tall_delimiter_piece)
+                && !tables.iter().any(|&t| t.contains_center_of(s.bbox))
+                && !barriers
+                    .iter()
+                    .any(|&b| s.bbox.intersection_percent(b) > BARRIER_OVERLAP_LIMIT)
+        })
+        .map(|s| (s.bbox, s.font_size.0.max(7.0)))
+        .collect();
+    if pieces.len() < 2 {
+        return Vec::new();
+    }
+    let mut visited = vec![false; pieces.len()];
+    let mut seeds = Vec::new();
+    for start in 0..pieces.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        let mut queue = vec![start];
+        let mut cluster_box = pieces[start].0;
+        let mut host_fs = pieces[start].1;
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let cur = pieces[queue[cursor]].0;
+            cursor += 1;
+            let probe = BBox::new(
+                cur.left.0 - 48.0,
+                cur.bottom.0 - 20.0,
+                cur.right.0 + 48.0,
+                cur.top.0 + 20.0,
+            );
+            for (other, &(ob, ofs)) in pieces.iter().enumerate() {
+                if !visited[other] && probe.overlaps(ob) {
+                    visited[other] = true;
+                    cluster_box = cluster_box.union(ob);
+                    host_fs = host_fs.max(ofs);
+                    queue.push(other);
+                }
+            }
+        }
+        if queue.len() < 2 {
+            continue;
+        }
+        let expanded = expand_equation_box(page, lines, cluster_box, host_fs, tables, barriers);
+        if is_valid_equation_box(expanded, host_fs, tables, barriers) {
             seeds.push(expanded);
         }
     }
@@ -347,31 +410,10 @@ fn has_nonlinear_or_corrupted_math(page: &FilteredPage, bbox: BBox, host_fs: f32
         }
         fffd_count += span.text.chars().filter(|&c| c == '\u{FFFD}').count();
         if span.bbox.height().0 >= host_fs * 1.85
-            || span.text.chars().any(|c| {
-                matches!(
-                    c,
-                    '⎛' | '⎜'
-                        | '⎝'
-                        | '⎞'
-                        | '⎟'
-                        | '⎠'
-                        | '⎡'
-                        | '⎢'
-                        | '⎣'
-                        | '⎤'
-                        | '⎥'
-                        | '⎦'
-                        | '⎧'
-                        | '⎨'
-                        | '⎩'
-                        | '⎫'
-                        | '⎬'
-                        | '⎭'
-                        | '∑'
-                        | '∏'
-                        | '∫'
-                )
-            })
+            || span
+                .text
+                .chars()
+                .any(|c| is_tall_delimiter_piece(c) || matches!(c, '∑' | '∏' | '∫'))
         {
             return true;
         }
@@ -429,7 +471,7 @@ fn push_or_merge_region(regions: &mut Vec<BBox>, bbox: BBox) {
 }
 
 fn has_equation_relation(text: &str) -> bool {
-    text.contains(['=', '≤', '≥', '∈', '≈', '≡'])
+    text.contains(['=', '<', '>', '≤', '≥', '≠', '∈', '≈', '≡', '≜'])
 }
 
 fn is_in_prose_or_barrier(bbox: BBox, lines: &[BaseLine], barriers: &[BBox]) -> bool {

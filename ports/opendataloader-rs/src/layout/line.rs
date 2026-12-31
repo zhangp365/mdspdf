@@ -368,6 +368,7 @@ pub(crate) fn build_page_lines_with_context(
         config,
     );
     let nodes = interleave_images(filtered.page, lines, filtered.images);
+    let nodes = split_wide_two_column_page_lines(nodes, filtered.page_box, table_boxes);
     let nodes = split_two_column_blocks(nodes);
     interleave_line_arts(nodes, line_art_nodes)
 }
@@ -393,6 +394,7 @@ fn process_text_lines_with_usage(
     let mut lines = group_spans_into_lines(page, spans);
     super::math_scripts::attach(&mut lines);
     keep_labels_with_their_text(&mut lines);
+    merge_interleaved_same_baseline_lines(&mut lines);
     for line in &mut lines {
         sort_and_insert_spaces(line, config.space_ratio, has_ocr_text_layer);
     }
@@ -422,8 +424,14 @@ fn group_spans_into_lines(page: PageIndex, spans: Vec<StyledSpan>) -> Vec<TextLi
         let starts_new = match lines.last_mut() {
             None => true,
             Some(prev_line) => {
-                let prob = count_one_line_probability(prev_line, &mut span);
-                prob < TO_LINE_PROBABILITY_THRESHOLD || prev_line.is_hidden != span.is_hidden
+                if prev_line.is_hidden != span.is_hidden
+                    || has_stacked_horizontal_overlap(prev_line, &span)
+                {
+                    true
+                } else {
+                    let prob = count_one_line_probability(prev_line, &mut span);
+                    prob < TO_LINE_PROBABILITY_THRESHOLD
+                }
             }
         };
         if starts_new {
@@ -433,6 +441,98 @@ fn group_spans_into_lines(page: PageIndex, spans: Vec<StyledSpan>) -> Vec<TextLi
         }
     }
     lines
+}
+
+fn has_stacked_horizontal_overlap(line: &TextLine, span: &StyledSpan) -> bool {
+    if span.is_whitespace_only() {
+        return false;
+    }
+    let span_w = span.bbox.width().0;
+    if span_w <= 0.0 {
+        return false;
+    }
+    for existing in &line.spans {
+        if existing.is_whitespace_only() {
+            continue;
+        }
+        let min_fs = existing.font_size.0.min(span.font_size.0).max(4.0);
+        let max_fs = existing.font_size.0.max(span.font_size.0);
+        if max_fs > min_fs * 1.35 {
+            continue;
+        }
+        if (existing.baseline.0 - span.baseline.0).abs() <= min_fs * 0.45 {
+            continue;
+        }
+        let overlap = existing.bbox.horizontal_overlap(span.bbox);
+        let min_w = existing.bbox.width().0.min(span_w);
+        if overlap > 2.0 && min_w > 0.0 && overlap >= min_w * 0.25 {
+            return true;
+        }
+    }
+    false
+}
+
+fn merge_interleaved_same_baseline_lines(lines: &mut Vec<TextLine>) {
+    if lines.len() < 2 {
+        return;
+    }
+    let mut i = 0;
+    while i < lines.len() {
+        let mut j = i + 1;
+        while j < lines.len() {
+            if can_merge_interleaved_line(&lines[i], &lines[j]) {
+                let donor = lines.remove(j);
+                for span in donor.spans {
+                    if !span.is_empty() && !span.is_whitespace_only() {
+                        lines[i].push_span(span);
+                    }
+                }
+            } else {
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn can_merge_interleaved_line(host: &TextLine, donor: &TextLine) -> bool {
+    if host.is_hidden != donor.is_hidden
+        || host.rotation.0.to_radians().sin().abs() > 0.1
+        || donor.rotation.0.to_radians().sin().abs() > 0.1
+    {
+        return false;
+    }
+    let min_fs = host.font_size.0.min(donor.font_size.0).max(4.0);
+    let max_fs = host.font_size.0.max(donor.font_size.0);
+    if max_fs > min_fs * 1.65 || (host.baseline.0 - donor.baseline.0).abs() > min_fs * 0.28 {
+        return false;
+    }
+    let v_overlap = (host.bbox.top.0.min(donor.bbox.top.0)
+        - host.bbox.bottom.0.max(donor.bbox.bottom.0))
+    .max(0.0);
+    let min_h = host.bbox.height().0.min(donor.bbox.height().0).max(1.0);
+    if v_overlap / min_h < 0.55 {
+        return false;
+    }
+    let interleaved = host.bbox.horizontal_overlap(donor.bbox) > 0.0;
+    let gap = (donor.bbox.left.0 - host.bbox.right.0).max(host.bbox.left.0 - donor.bbox.right.0);
+    if !interleaved && gap > max_fs * 0.75 {
+        return false;
+    }
+    !spans_horizontally_collide(&host.spans, &donor.spans)
+}
+
+fn spans_horizontally_collide(a: &[StyledSpan], b: &[StyledSpan]) -> bool {
+    for sa in a.iter().filter(|s| !s.is_whitespace_only()) {
+        for sb in b.iter().filter(|s| !s.is_whitespace_only()) {
+            let overlap = sa.bbox.horizontal_overlap(sb.bbox);
+            let min_w = sa.bbox.width().0.min(sb.bbox.width().0);
+            if overlap > 1.0 && min_w > 0.0 && overlap >= min_w * 0.25 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn keep_labels_with_their_text(lines: &mut Vec<TextLine>) {
@@ -1745,6 +1845,184 @@ fn interleave_line_arts(mut nodes: Vec<LayoutNode>, mut arts: Vec<LineArtNode>) 
         nodes.insert(pos, LayoutNode::LineArt(art));
     }
     nodes
+}
+
+fn split_wide_two_column_page_lines(
+    nodes: Vec<LayoutNode>,
+    page_box: BBox,
+    table_boxes: &[BBox],
+) -> Vec<LayoutNode> {
+    let page_w = page_box.width().0;
+    if page_w <= 0.0 {
+        return nodes;
+    }
+    let candidates: Vec<(usize, f32, f32)> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| {
+            let LayoutNode::TextLine(line) = node else {
+                return None;
+            };
+            if table_boxes
+                .iter()
+                .any(|&tb| tb.contains_center_of(line.bbox))
+                || super::paragraph::is_toc_entry_line(line)
+            {
+                return None;
+            }
+            let (gl, gr) = find_central_two_col_gap(line, page_box)?;
+            Some((idx, gl, gr))
+        })
+        .collect();
+    let Some(split_x) = find_consistent_page_gutter(&candidates, &nodes, page_w) else {
+        return nodes;
+    };
+    let matching_indices: Vec<usize> = candidates
+        .iter()
+        .filter(|&&(_, gl, gr)| gl <= split_x && split_x <= gr)
+        .map(|&(idx, _, _)| idx)
+        .collect();
+    let (Some(&first_idx), Some(&last_idx)) = (matching_indices.first(), matching_indices.last())
+    else {
+        return nodes;
+    };
+    reorder_split_two_column_zone(nodes, &matching_indices, first_idx, last_idx, split_x)
+}
+
+fn reorder_split_two_column_zone(
+    nodes: Vec<LayoutNode>,
+    matching_indices: &[usize],
+    first_idx: usize,
+    last_idx: usize,
+    split_x: f32,
+) -> Vec<LayoutNode> {
+    let mut before = Vec::with_capacity(first_idx);
+    let mut left_col = Vec::new();
+    let mut right_col = Vec::new();
+    let mut after = Vec::new();
+    for (idx, node) in nodes.into_iter().enumerate() {
+        if idx < first_idx {
+            before.push(node);
+        } else if idx > last_idx {
+            after.push(node);
+        } else if matching_indices.binary_search(&idx).is_ok()
+            && let LayoutNode::TextLine(line) = &node
+            && let Some((left, right)) = split_line_at(line, split_x)
+        {
+            left_col.push(LayoutNode::TextLine(left));
+            right_col.push(LayoutNode::TextLine(right));
+        } else if node.bbox().right.0 <= split_x + 4.0 {
+            left_col.push(node);
+        } else if node.bbox().left.0 >= split_x - 4.0 {
+            right_col.push(node);
+        } else if node.bbox().center().0.0 < split_x {
+            left_col.push(node);
+        } else {
+            right_col.push(node);
+        }
+    }
+    before.extend(left_col);
+    before.extend(right_col);
+    before.extend(after);
+    before
+}
+
+fn find_central_two_col_gap(line: &TextLine, page_box: BBox) -> Option<(f32, f32)> {
+    let page_w = page_box.width().0;
+    let min_x = page_box.left.0 + page_w * 0.25;
+    let max_x = page_box.left.0 + page_w * 0.75;
+    let min_gap = (line.font_size.0 * 2.5).max(16.0);
+    let mut best: Option<(f32, f32)> = None;
+    let mut prev_right: Option<f32> = None;
+    for span in &line.spans {
+        if span.is_empty() || span.is_whitespace_only() {
+            continue;
+        }
+        if let Some(pr) = prev_right {
+            let gap_l = pr;
+            let gap_r = span.bbox.left.0;
+            let mid = 0.5 * (gap_l + gap_r);
+            if gap_r - gap_l >= min_gap
+                && mid >= min_x
+                && mid <= max_x
+                && best.is_none_or(|(bl, br)| gap_r - gap_l > br - bl)
+            {
+                best = Some((gap_l, gap_r));
+            }
+        }
+        prev_right = Some(span.bbox.right.0);
+    }
+    best
+}
+
+fn find_consistent_page_gutter(
+    candidates: &[(usize, f32, f32)],
+    nodes: &[LayoutNode],
+    page_w: f32,
+) -> Option<f32> {
+    if candidates.len() < 4 {
+        return None;
+    }
+    let min_col_w = page_w * 0.28;
+    let mut best_count = 0usize;
+    let mut best_x = 0.0_f32;
+    for &(_, gl, gr) in candidates {
+        let probe = 0.5 * (gl + gr);
+        let matching: Vec<usize> = candidates
+            .iter()
+            .filter(|&&(_, a, b)| a <= probe && probe <= b)
+            .map(|&(idx, _, _)| idx)
+            .collect();
+        if matching.len() < 4 || matching.len() <= best_count {
+            continue;
+        }
+        if is_two_column_prose_split(&matching, nodes, probe, min_col_w) {
+            best_count = matching.len();
+            best_x = probe;
+        }
+    }
+    (best_count >= 4).then_some(best_x)
+}
+
+fn is_two_column_prose_split(
+    matching: &[usize],
+    nodes: &[LayoutNode],
+    probe: f32,
+    min_col_w: f32,
+) -> bool {
+    let (mut lw_sum, mut rw_sum, mut l_multi, mut r_multi) = (0usize, 0usize, 0usize, 0usize);
+    let (mut l_min, mut l_max, mut r_min, mut r_max) = (
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for &idx in matching {
+        let LayoutNode::TextLine(line) = &nodes[idx] else {
+            continue;
+        };
+        let Some((left, right)) = split_line_at(line, probe) else {
+            continue;
+        };
+        l_min = l_min.min(left.bbox.left.0);
+        l_max = l_max.max(left.bbox.right.0);
+        r_min = r_min.min(right.bbox.left.0);
+        r_max = r_max.max(right.bbox.right.0);
+        let lw = left.text().split_whitespace().count();
+        let rw = right.text().split_whitespace().count();
+        lw_sum += lw;
+        rw_sum += rw;
+        l_multi += usize::from(lw >= 4);
+        r_multi += usize::from(rw >= 4);
+    }
+    let left_w = (l_max - l_min).max(0.0);
+    let right_w = (r_max - r_min).max(0.0);
+    left_w >= min_col_w
+        && right_w >= min_col_w
+        && l_multi >= 3
+        && r_multi >= 3
+        && lw_sum >= matching.len() * 3
+        && rw_sum >= matching.len() * 3
 }
 
 pub fn split_two_column_blocks(nodes: Vec<LayoutNode>) -> Vec<LayoutNode> {

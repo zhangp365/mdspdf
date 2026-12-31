@@ -369,12 +369,14 @@ pub fn process_headings_with_stats(
                 line.rotation.0.rem_euclid(180.0) > 10.0
                     && line.rotation.0.rem_euclid(180.0) < 170.0
             })
-            || is_long_cjk_narrative_sentence(para)
+            || is_cjk_narrative_sentence(para, stats)
             || (!should_add_numbered_heading_bonus(para)
                 && is_narrative_prose_not_heading(para, stats))
         {
             continue;
         }
+        let explicit_ieee = is_ieee_roman_section_heading(para, stats)
+            || is_ieee_letter_subsection_heading(para, next, stats);
         let mut prob = heading_probability(para, prev, next);
         prob += stats.font_size_rarity_boost_readonly(f64::from(para.font_size().0)) as f32;
         prob += stats.font_weight_rarity_boost_readonly(f64::from(para.font_weight())) as f32;
@@ -384,7 +386,7 @@ pub fn process_headings_with_stats(
         if should_add_numbered_heading_bonus(para) {
             prob += NUMBERED_HEADING_BONUS;
         }
-        if prob > HEADING_PROBABILITY {
+        if explicit_ieee || prob > HEADING_PROBABILITY {
             candidates[idx].is_heading = true;
             match candidates[idx].source {
                 CandidateSource::Paragraph(content_idx) => promote_paragraphs.push(content_idx),
@@ -440,13 +442,16 @@ fn is_non_heading_artifact(para: &Paragraph) -> bool {
     }
     let text = para.text();
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
         return true;
     }
     if trimmed.contains(".....")
         || trimmed.contains(". . . .")
         || caption::is_source_or_note_line(trimmed)
+        || is_callout_label(trimmed)
         || is_subfigure_caption_prefix(trimmed)
+        || is_single_scripted_symbol(para, trimmed)
+        || is_condition_note_line(trimmed)
     {
         return true;
     }
@@ -463,6 +468,36 @@ fn is_non_heading_artifact(para: &Paragraph) -> bool {
     false
 }
 
+fn is_callout_label(trimmed: &str) -> bool {
+    let clean = trimmed.trim_end_matches(':').trim();
+    matches!(
+        clean.to_ascii_uppercase().as_str(),
+        "NOTE" | "NOTES" | "CAUTION" | "WARNING" | "IMPORTANT" | "NOTICE" | "TIP" | "LEGEND"
+    )
+}
+
+fn is_single_scripted_symbol(para: &Paragraph, trimmed: &str) -> bool {
+    if para.lines.len() != 1 || trimmed.chars().count() > 5 || trimmed.contains(' ') {
+        return false;
+    }
+    let has_script = para.lines[0].spans.iter().any(|s| {
+        matches!(
+            s.format,
+            crate::model::TextFormat::Subscript | crate::model::TextFormat::Superscript
+        )
+    });
+    has_script && trimmed.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn is_condition_note_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let starts_cond = lower.starts_with("at ")
+        || lower.starts_with("atta=")
+        || lower.starts_with("for ")
+        || lower.starts_with("where ");
+    starts_cond && (trimmed.contains('=') || trimmed.contains('±') || trimmed.contains("°C"))
+}
+
 fn is_subfigure_caption_prefix(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     bytes.len() >= 4
@@ -473,7 +508,7 @@ fn is_subfigure_caption_prefix(trimmed: &str) -> bool {
 }
 
 fn looks_like_formula_fragment(trimmed: &str) -> bool {
-    let has_rel = trimmed.contains(['=', '≤', '≥', '≠', '≈', '≡', '∈', '∑', '∫', '∏']);
+    let has_rel = trimmed.contains(['=', '<', '>', '≤', '≥', '≠', '≈', '≡', '∈', '∑', '∫', '∏']);
     if !has_rel {
         return false;
     }
@@ -487,7 +522,10 @@ fn looks_like_formula_fragment(trimmed: &str) -> bool {
         .filter(|c| {
             matches!(
                 c,
-                '=' | '+'
+                '=' | '<'
+                    | '>'
+                    | '|'
+                    | '+'
                     | '-'
                     | '−'
                     | '×'
@@ -511,23 +549,107 @@ fn looks_like_formula_fragment(trimmed: &str) -> bool {
                     | 'Ω'
                     | 'µ'
                     | 'μ'
+                    | '±'
+                    | '°'
             )
         })
         .count();
-    math_ops * 5 >= non_ws || trimmed.chars().count() <= 24
+    math_ops * 5 >= non_ws
+        || trimmed.chars().count() <= 24
+        || (trimmed.contains(" = ") && trimmed.contains(['×', '÷', '≤', '≥', '±']))
 }
 
-fn is_long_cjk_narrative_sentence(para: &Paragraph) -> bool {
+fn is_cjk_narrative_sentence(para: &Paragraph, stats: &TextNodeStatistics) -> bool {
     let text = para.text();
     let trimmed = text.trim();
-    if !trimmed.ends_with(['。', '！', '？', '；']) {
+    if is_heading_numbering_prefix(trimmed) || detect_heading_number_info(trimmed).is_some() {
         return false;
     }
     let cjk_count = trimmed
         .chars()
         .filter(|&c| matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF))
         .count();
-    cjk_count >= 32 && trimmed.contains(['，', '、'])
+    if trimmed.ends_with(['。', '！', '？', '；']) && cjk_count >= 6 {
+        return true;
+    }
+    let dominant = stats.dominant_font_size() as f32;
+    let not_larger = dominant <= 0.0 || para.font_size().0 < dominant * 1.15;
+    not_larger && cjk_count >= 22 && trimmed.contains(['，', '、'])
+}
+
+fn is_ieee_roman_section_heading(para: &Paragraph, stats: &TextNodeStatistics) -> bool {
+    if para.lines.len() != 1 {
+        return false;
+    }
+    let text = para.text();
+    let trimmed = text.trim();
+    let len = trimmed.chars().count();
+    if !(5..=80).contains(&len) || trimmed.ends_with(['.', ',', ';', ':']) {
+        return false;
+    }
+    let dominant = stats.dominant_font_size() as f32;
+    if dominant > 0.0 && para.font_size().0 < dominant * 0.72 {
+        return false;
+    }
+    parse_ieee_roman_prefix(trimmed).is_some_and(|rest| {
+        let upper = rest.chars().filter(|c| c.is_ascii_uppercase()).count();
+        let lower = rest.chars().filter(|c| c.is_ascii_lowercase()).count();
+        upper >= 3 && lower == 0
+    })
+}
+
+fn is_ieee_letter_subsection_heading(
+    para: &Paragraph,
+    next: Option<&Paragraph>,
+    stats: &TextNodeStatistics,
+) -> bool {
+    if para.lines.len() != 1 {
+        return false;
+    }
+    let text = para.text();
+    let trimmed = text.trim();
+    let len = trimmed.chars().count();
+    if !(5..=90).contains(&len) || trimmed.ends_with(['.', ',', ';', ':']) {
+        return false;
+    }
+    let Some(rest) = parse_ieee_letter_prefix(trimmed) else {
+        return false;
+    };
+    let all_italic = para.lines[0]
+        .spans
+        .iter()
+        .filter(|s| !s.is_whitespace_only())
+        .all(|s| s.is_italic);
+    let dominant = stats.dominant_font_size() as f32;
+    let body_sized = dominant <= 0.0 || para.font_size().0 >= dominant * 0.85;
+    let followed_by_body = next.is_some_and(|n| {
+        n.lines.first().is_some_and(|l| {
+            l.spans
+                .iter()
+                .any(|s| !s.is_whitespace_only() && !s.is_italic)
+        })
+    });
+    all_italic
+        && body_sized
+        && followed_by_body
+        && rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+fn parse_ieee_roman_prefix(trimmed: &str) -> Option<&str> {
+    let (prefix, rest) = trimmed.split_once(char::is_whitespace)?;
+    let roman = prefix.strip_suffix('.')?;
+    let valid = matches!(
+        roman,
+        "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX" | "X" | "XI" | "XII"
+    );
+    valid.then(|| rest.trim_start())
+}
+
+fn parse_ieee_letter_prefix(trimmed: &str) -> Option<&str> {
+    let (prefix, rest) = trimmed.split_once(char::is_whitespace)?;
+    let bytes = prefix.as_bytes();
+    (bytes.len() == 2 && bytes[0].is_ascii_uppercase() && bytes[1] == b'.')
+        .then(|| rest.trim_start())
 }
 
 fn is_narrative_prose_not_heading(para: &Paragraph, stats: &TextNodeStatistics) -> bool {
@@ -868,6 +990,7 @@ enum NumberingFamily {
     DottedNumeric,
     ChineseHierarchy,
     EnglishNamed,
+    RomanSection,
 }
 
 #[derive(Clone, Debug)]
@@ -886,6 +1009,20 @@ fn detect_heading_number_info(text: &str) -> Option<HeadingNumberInfo> {
         return Some(HeadingNumberInfo {
             family: NumberingFamily::ChineseHierarchy,
             rank,
+            numeric_prefix: Vec::new(),
+        });
+    }
+    if parse_ieee_roman_prefix(trimmed).is_some() {
+        return Some(HeadingNumberInfo {
+            family: NumberingFamily::RomanSection,
+            rank: 1,
+            numeric_prefix: Vec::new(),
+        });
+    }
+    if parse_ieee_letter_prefix(trimmed).is_some() {
+        return Some(HeadingNumberInfo {
+            family: NumberingFamily::RomanSection,
+            rank: 2,
             numeric_prefix: Vec::new(),
         });
     }

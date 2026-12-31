@@ -158,11 +158,11 @@ fn is_bare_decimal_metric(prefix: &str, number: &str, tail: &str) -> bool {
 }
 
 fn has_english_caption_delimiter(tail_raw: &str) -> bool {
-    if let Some(after) = tail_raw.strip_prefix([':', '.', '：', '-', '–', '—']) {
+    if let Some(after) = tail_raw.strip_prefix([':', '.', '：', '-', '–', '—', '|']) {
         return after.is_empty() || after.starts_with(char::is_whitespace);
     }
     let trimmed = tail_raw.trim_start();
-    if let Some(after) = trimmed.strip_prefix([':', '：', '-', '–', '—']) {
+    if let Some(after) = trimmed.strip_prefix([':', '：', '-', '–', '—', '|']) {
         return after.is_empty() || after.starts_with(char::is_whitespace);
     }
     false

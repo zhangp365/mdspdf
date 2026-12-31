@@ -49,7 +49,10 @@ pub(super) fn passes_table_guardrails(
     if looks_like_multi_col_prose(bands, cols, page_width, has_horizontal_rules) {
         return false;
     }
-    if looks_like_toc_leader_block(bands) {
+    if looks_like_toc_leader_block(bands)
+        || has_math_matrix_delimiters(bands)
+        || looks_like_bullet_column_layout(bands, cols)
+    {
         return false;
     }
     if all_bands_numeric(bands) && (bands.len() <= 2 || !has_column_alignment(bands, cols)) {
@@ -75,6 +78,56 @@ pub(super) fn passes_table_guardrails(
         return false;
     }
     true
+}
+
+pub(super) fn has_math_matrix_delimiters(bands: &[RowBand]) -> bool {
+    let mut hits = 0usize;
+    for band in bands {
+        for run in &band.runs {
+            hits += run
+                .text
+                .chars()
+                .filter(|&c| crate::layout::text_utils::is_tall_math_delimiter(c))
+                .count();
+            if hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn looks_like_bullet_column_layout(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if cols.len() < 3 || bands.len() < 6 || cols[0].width() < 120.0 {
+        return false;
+    }
+    let mut col0_rows = 0usize;
+    let mut bullet_rows = 0usize;
+    for band in bands {
+        let Some(first) = band
+            .runs
+            .iter()
+            .find(|r| r.bbox.center().0.0 <= cols[0].right + 2.0 && !r.text.trim().is_empty())
+        else {
+            continue;
+        };
+        col0_rows += 1;
+        let t = first.text.trim_start();
+        if t.starts_with(['•', '▪', '◦', '‣', '–', '-'])
+            && t.chars().nth(1).is_some_and(char::is_whitespace)
+        {
+            bullet_rows += 1;
+        }
+    }
+    if col0_rows < 6 || bullet_rows < 4 || bullet_rows * 10 < col0_rows * 3 {
+        return false;
+    }
+    let right_numeric_cols = cols[1..]
+        .iter()
+        .filter(|&&c| column_is_numeric(bands, c))
+        .count();
+    let narrow_right_cols = cols[1..].iter().filter(|c| c.width() < 35.0).count();
+    right_numeric_cols == 0 || (narrow_right_cols >= 2 && cell_fill_ratio(bands, cols) < 0.72)
 }
 
 pub(super) fn looks_like_toc_leader_block(bands: &[RowBand]) -> bool {

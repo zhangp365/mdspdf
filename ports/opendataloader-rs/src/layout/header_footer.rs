@@ -236,6 +236,8 @@ fn is_display_heading_node(node: &LayoutNode, doc_body_fs: Option<f32>) -> bool 
     fs >= threshold
 }
 
+type MarginGroupMap = HashMap<(bool, bool, bool, String), Vec<Vec<MarginOccurrence>>>;
+
 fn find_repeated_margin_nodes(
     pages: &[Vec<LayoutNode>],
     page_boxes: &[Option<BBox>],
@@ -247,12 +249,41 @@ fn find_repeated_margin_nodes(
     if pages.len() < 3 {
         return result;
     }
-    let mut groups: HashMap<(bool, bool, String), Vec<Vec<MarginOccurrence>>> = HashMap::new();
+    let groups = collect_repeated_margin_groups(pages, page_boxes, doc_body_fs);
+    let total_pages = pages.len();
+    for ((header, is_table, is_display, _), by_position) in groups {
+        for group in by_position.into_iter().filter(|group| {
+            group.len() >= 3
+                && (!is_display || (group.len() >= 4 && group.len() * 10 >= total_pages * 3))
+        }) {
+            for occurrence in group.into_iter().skip(usize::from(is_table)) {
+                let page = &mut result[occurrence.slot];
+                if header {
+                    page.headers.push(occurrence.index);
+                } else {
+                    page.footers.push(occurrence.index);
+                }
+            }
+        }
+    }
+    collect_url_anchored_margin_nodes(pages, page_boxes, doc_body_fs, &mut result);
+    collect_repeated_margin_page_numbers(pages, page_boxes, &mut result);
+    result
+}
+
+fn collect_repeated_margin_groups(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+    doc_body_fs: Option<f32>,
+) -> MarginGroupMap {
+    let mut groups: MarginGroupMap = HashMap::new();
     for (slot, nodes) in pages.iter().enumerate() {
         let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
             continue;
         };
         let margin = page_box.height().0 * REPEATED_MARGIN_RATIO;
+        let display_margin = page_box.height().0 * 0.095;
+        let page_w = page_box.width().0;
         for (index, node) in nodes.iter().enumerate() {
             let bbox = node.bbox();
             let header = bbox.bottom.0 >= page_box.top.0 - margin;
@@ -260,26 +291,34 @@ fn find_repeated_margin_nodes(
             if !header && !footer {
                 continue;
             }
-            let (is_table, text) = match node {
+            let (is_table, is_display, text) = match node {
                 LayoutNode::Table(table) if table.row_count() <= 3 => {
-                    (true, margin_table_text(table))
+                    (true, false, margin_table_text(table))
                 }
-                LayoutNode::TextLine(line) if !is_display_heading_node(node, doc_body_fs) => {
-                    (false, normalize_repeated_margin_text(&line.text()))
+                LayoutNode::TextLine(line) => {
+                    let is_disp = is_display_heading_node(node, doc_body_fs);
+                    if is_disp {
+                        let in_outer = (header && bbox.bottom.0 >= page_box.top.0 - display_margin)
+                            || (footer && bbox.top.0 <= page_box.bottom.0 + display_margin);
+                        let raw = line.text();
+                        let trimmed = raw.trim();
+                        if !in_outer || line.font_size.0 > 28.0 || trimmed.chars().count() > 40 {
+                            continue;
+                        }
+                        (false, true, trimmed.to_owned())
+                    } else {
+                        (false, false, normalize_repeated_margin_text(&line.text()))
+                    }
                 }
                 _ => continue,
             };
             if text.trim().is_empty() {
                 continue;
             }
-            let page_w = page_box.width().0;
-            let relative = BBox::new(
-                bbox.left.0 - page_box.left.0,
-                bbox.bottom.0 - page_box.bottom.0,
-                bbox.right.0 - page_box.left.0,
-                bbox.top.0 - page_box.bottom.0,
-            );
-            let by_position = groups.entry((header, is_table, text)).or_default();
+            let relative = relative_margin_box(bbox, page_box);
+            let by_position = groups
+                .entry((header, is_table, is_display, text))
+                .or_default();
             let occurrence = MarginOccurrence {
                 slot,
                 index,
@@ -297,20 +336,110 @@ fn find_repeated_margin_nodes(
             }
         }
     }
-    for ((header, is_table, _), by_position) in groups {
-        for group in by_position.into_iter().filter(|group| group.len() >= 3) {
-            for occurrence in group.into_iter().skip(usize::from(is_table)) {
-                let page = &mut result[occurrence.slot];
+    groups
+}
+
+fn relative_margin_box(bbox: BBox, page_box: BBox) -> BBox {
+    BBox::new(
+        bbox.left.0 - page_box.left.0,
+        bbox.bottom.0 - page_box.bottom.0,
+        bbox.right.0 - page_box.left.0,
+        bbox.top.0 - page_box.bottom.0,
+    )
+}
+
+struct MarginPageNumHit {
+    slot: usize,
+    index: usize,
+    num: u32,
+    bbox: BBox,
+}
+
+fn collect_repeated_margin_page_numbers(
+    pages: &[Vec<LayoutNode>],
+    page_boxes: &[Option<BBox>],
+    result: &mut [RepeatedMarginNodes],
+) {
+    let mut groups: HashMap<bool, Vec<Vec<MarginPageNumHit>>> = HashMap::new();
+    for (slot, nodes) in pages.iter().enumerate() {
+        let Some(page_box) = page_boxes.get(slot).copied().flatten() else {
+            continue;
+        };
+        let margin = page_box.height().0 * 0.12;
+        let page_w = page_box.width().0;
+        for (index, node) in nodes.iter().enumerate() {
+            let Some(num) = standalone_margin_digits(node) else {
+                continue;
+            };
+            let bbox = node.bbox();
+            let header = bbox.bottom.0 >= page_box.top.0 - margin;
+            let footer = bbox.top.0 <= page_box.bottom.0 + margin;
+            if !header && !footer {
+                continue;
+            }
+            let relative = relative_margin_box(bbox, page_box);
+            let hit = MarginPageNumHit {
+                slot,
+                index,
+                num,
+                bbox: relative,
+            };
+            let by_pos = groups.entry(header).or_default();
+            if let Some(group) = by_pos
+                .iter_mut()
+                .find(|g| is_same_or_mirrored_margin_box(g[0].bbox, relative, page_w))
+            {
+                if group.last().is_some_and(|prev| prev.slot != slot) {
+                    group.push(hit);
+                }
+            } else {
+                by_pos.push(vec![hit]);
+            }
+        }
+    }
+    for (header, by_pos) in groups {
+        for group in by_pos
+            .into_iter()
+            .filter(|g| is_monotonic_page_number_group(g))
+        {
+            for hit in group {
+                let page = &mut result[hit.slot];
                 if header {
-                    page.headers.push(occurrence.index);
+                    page.headers.push(hit.index);
                 } else {
-                    page.footers.push(occurrence.index);
+                    page.footers.push(hit.index);
                 }
             }
         }
     }
-    collect_url_anchored_margin_nodes(pages, page_boxes, doc_body_fs, &mut result);
-    result
+}
+
+fn standalone_margin_digits(node: &LayoutNode) -> Option<u32> {
+    let LayoutNode::TextLine(line) = node else {
+        return None;
+    };
+    let text = line.text();
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 4 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<u32>().ok()
+}
+
+fn is_monotonic_page_number_group(group: &[MarginPageNumHit]) -> bool {
+    if group.len() < 3 {
+        return false;
+    }
+    let pairs = group.len() - 1;
+    let matched = group
+        .windows(2)
+        .filter(|w| {
+            let slot_diff = (w[1].slot as i64) - (w[0].slot as i64);
+            let num_diff = (w[1].num as i64) - (w[0].num as i64);
+            num_diff > 0 && (num_diff - slot_diff).abs() <= 1
+        })
+        .count();
+    matched * 10 >= pairs * 6
 }
 
 struct UrlMarginHit {
@@ -416,10 +545,7 @@ fn normalize_repeated_margin_text(raw: &str) -> String {
             && (idx == 0
                 || idx + 1 == tokens.len()
                 || tokens.get(idx.wrapping_sub(1)).is_some_and(|prev| {
-                    prev.eq_ignore_ascii_case("page")
-                        || *prev == "|"
-                        || *prev == "–"
-                        || *prev == "-"
+                    is_page_prefix_token(prev) || *prev == "|" || *prev == "–" || *prev == "-"
                 }));
         if is_page_num {
             normalized.push('#');
@@ -428,6 +554,15 @@ fn normalize_repeated_margin_text(raw: &str) -> String {
         }
     }
     normalized
+}
+
+fn is_page_prefix_token(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower == "page"
+        || lower == "p."
+        || lower.ends_with("-page")
+        || lower.ends_with("_page")
+        || lower.ends_with("-p.")
 }
 
 fn is_same_or_mirrored_margin_box(a: BBox, b: BBox, page_w: f32) -> bool {

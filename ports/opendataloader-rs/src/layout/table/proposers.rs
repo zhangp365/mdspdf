@@ -229,7 +229,7 @@ fn extract_new_proposals(
             &filtered.rects,
             &features.coalesced_rects,
             &filtered.chart_line_arts,
-        );
+        ) || table_has_math_matrix_delimiters(&entry.table, &filtered.spans);
         if is_chart {
             continue;
         }
@@ -242,6 +242,24 @@ fn extract_new_proposals(
         ));
     }
     proposals
+}
+
+fn table_has_math_matrix_delimiters(table: &Table, spans: &[crate::model::StyledSpan]) -> bool {
+    let mut hits = 0usize;
+    for span in spans {
+        if span.is_whitespace_only() || !table.bbox.contains_center_of(span.bbox) {
+            continue;
+        }
+        hits += span
+            .text
+            .chars()
+            .filter(|&c| crate::layout::text_utils::is_tall_math_delimiter(c))
+            .count();
+        if hits >= 2 {
+            return true;
+        }
+    }
+    false
 }
 
 fn build_entry_proposal(

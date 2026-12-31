@@ -680,6 +680,11 @@ fn cluster_and_verify_cores(
             || (wide_line_art_count >= 1
                 && grid_line_count >= 3
                 && (has_ticks || dashed_grid_count >= 2))
+            || (wide_line_art_count >= 1
+                && bbox.width().0 >= 100.0
+                && bbox.height().0 >= 60.0
+                && has_ticks
+                && text_area_ratio(bbox, all_spans) < 0.35)
             || (colored_rect_count >= 2 && has_ticks)
             || (grid_line_count >= 5 && has_ticks)
             || (line_art_count >= 6 && text_area_ratio(bbox, all_spans) < 0.35);
@@ -724,7 +729,8 @@ fn cluster_seeds(seeds: &[PlotSeed], pad: f32, prose: &[BBox]) -> Vec<Vec<usize>
 
 fn has_nearby_axis_ticks(core: BBox, spans: &[StyledSpan]) -> bool {
     let mut x_ticks = 0usize;
-    let mut y_ticks = 0usize;
+    let mut y_ticks_left = 0usize;
+    let mut y_ticks_right = 0usize;
     for span in spans {
         let trimmed = span.text.trim();
         if trimmed.is_empty()
@@ -737,7 +743,7 @@ fn has_nearby_axis_ticks(core: BBox, spans: &[StyledSpan]) -> bool {
         if cy.0 <= core.bottom.0 + 6.0
             && cy.0 >= core.bottom.0 - 26.0
             && cx.0 >= core.left.0 - 12.0
-            && cx.0 <= core.right.0 + 12.0
+            && cx.0 <= core.right.0 + 18.0
         {
             x_ticks += 1;
         }
@@ -746,9 +752,16 @@ fn has_nearby_axis_ticks(core: BBox, spans: &[StyledSpan]) -> bool {
             && cy.0 >= core.bottom.0 - 10.0
             && cy.0 <= core.top.0 + 10.0
         {
-            y_ticks += 1;
+            y_ticks_left += 1;
         }
-        if x_ticks >= 3 || y_ticks >= 3 {
+        if span.bbox.left.0 >= core.right.0 - 6.0
+            && cx.0 <= core.right.0 + 52.0
+            && cy.0 >= core.bottom.0 - 10.0
+            && cy.0 <= core.top.0 + 10.0
+        {
+            y_ticks_right += 1;
+        }
+        if x_ticks >= 3 || y_ticks_left >= 3 || y_ticks_right >= 3 {
             return true;
         }
     }
@@ -1105,7 +1118,7 @@ fn absorb_axis_and_legend_labels(
         }
         let (_, cy) = seg_box.center();
         let right_legend = seg_box.left.0 >= core.right.0 - 8.0
-            && seg_box.left.0 - right_anchor <= 45.0
+            && seg_box.left.0 - right_anchor <= 52.0
             && seg_box.width().0 <= 210.0
             && cy.0 >= core.bottom.0 - 14.0
             && cy.0 <= core.top.0 + 14.0;

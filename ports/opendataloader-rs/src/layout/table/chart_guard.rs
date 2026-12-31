@@ -47,7 +47,9 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return false;
     }
 
-    if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile) {
+    if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile)
+        || has_internal_chart_axis_profile(table, spans, &profile)
+    {
         return true;
     }
     if has_axis_ticks
@@ -68,6 +70,117 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return true;
     }
     has_bars_or_area && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+fn has_internal_chart_axis_profile(
+    table: &Table,
+    spans: &[StyledSpan],
+    profile: &GridContentProfile,
+) -> bool {
+    if table.row_count() < 5 || table.col_count() < 2 || profile.occupied_ratio >= 0.72 {
+        return false;
+    }
+    let has_tick_col =
+        (0..table.col_count()).any(|col| column_has_monotonic_axis_ticks(table, col, spans));
+    if !has_tick_col {
+        return false;
+    }
+    let has_bottom_ticks = bottom_row_has_axis_ticks(table, spans);
+    has_bottom_ticks
+        || profile.inside_line_arts >= 1
+        || (table.is_borderless && profile.occupied_ratio < 0.58)
+}
+
+fn column_has_monotonic_axis_ticks(table: &Table, col: usize, spans: &[StyledSpan]) -> bool {
+    if col + 1 >= table.x_coords.len() {
+        return false;
+    }
+    let col_left = table.x_coords[col];
+    let col_right = table.x_coords[col + 1];
+    let mut ticks: Vec<(f32, f64)> = Vec::new();
+    for span in spans {
+        let trimmed = span.text.trim();
+        if trimmed.is_empty() || trimmed.len() > 10 {
+            continue;
+        }
+        let (cx, cy) = span.bbox.center();
+        if cx.0 < col_left - 2.0
+            || cx.0 > col_right + 2.0
+            || cy.0 < table.bbox.bottom.0 - 2.0
+            || cy.0 > table.bbox.top.0 + 2.0
+        {
+            continue;
+        }
+        let clean: String = trimmed
+            .chars()
+            .filter_map(|c| match c {
+                ',' | '%' | '$' | '_' => None,
+                '−' => Some('-'),
+                other => Some(other),
+            })
+            .collect();
+        if let Ok(val) = clean.parse::<f64>()
+            && val.is_finite()
+        {
+            ticks.push((cy.0, val));
+        }
+    }
+    if ticks.len() < 4 {
+        return false;
+    }
+    ticks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let indexed: Vec<(usize, f64)> = ticks
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, v))| (i, v))
+        .collect();
+    has_regular_monotonic_run(&indexed)
+}
+
+fn has_regular_monotonic_run(values: &[(usize, f64)]) -> bool {
+    let mut best_run = 1usize;
+    let mut cur_run = 1usize;
+    let mut prev_step: Option<f64> = None;
+    for pair in values.windows(2) {
+        let diff = pair[1].1 - pair[0].1;
+        if diff.abs() < 1e-6 {
+            continue;
+        }
+        let consistent = prev_step.is_none_or(|step| {
+            diff.signum() == step.signum()
+                && ((diff - step).abs() <= step.abs() * 0.15 + 1e-4
+                    || (diff - step * 2.0).abs() <= step.abs() * 0.15 + 1e-4)
+        });
+        if consistent {
+            cur_run += 1;
+            best_run = best_run.max(cur_run);
+            if prev_step.is_none() {
+                prev_step = Some(diff);
+            }
+        } else {
+            cur_run = 2;
+            prev_step = Some(diff);
+        }
+    }
+    best_run >= 4
+}
+
+fn bottom_row_has_axis_ticks(table: &Table, spans: &[StyledSpan]) -> bool {
+    let start = table.rows.len().saturating_sub(3);
+    table.rows[start..].iter().any(|row| {
+        let mut tick_tokens = 0usize;
+        for span in spans {
+            if span.is_whitespace_only() || !row.bbox.contains_center_of(span.bbox) {
+                continue;
+            }
+            for tok in span.text.split_whitespace() {
+                if looks_like_tick_token(tok) {
+                    tick_tokens += 1;
+                }
+            }
+        }
+        tick_tokens >= 4
+    })
 }
 
 fn looks_like_framed_plot_panel_grid(

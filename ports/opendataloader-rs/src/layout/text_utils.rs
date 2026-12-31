@@ -1531,6 +1531,29 @@ fn escape_commonmark_block_marker(text: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn is_tall_math_delimiter(ch: char) -> bool {
+    matches!(
+        ch,
+        '⎛' | '⎜'
+            | '⎝'
+            | '⎞'
+            | '⎟'
+            | '⎠'
+            | '⎡'
+            | '⎢'
+            | '⎣'
+            | '⎤'
+            | '⎥'
+            | '⎦'
+            | '⎧'
+            | '⎨'
+            | '⎩'
+            | '⎫'
+            | '⎬'
+            | '⎭'
+    )
+}
+
 pub fn alpha_blend_over(fg: Rgba, bg: Rgba) -> Rgba {
     if fg.a == 255 {
         return fg;

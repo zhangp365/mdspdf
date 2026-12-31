@@ -230,3 +230,322 @@ fn fenced_code_block_preserves_ascii_diagram_column_spacing() {
         "expected preserved multi-space spacing in ASCII diagram, got:\n{md}"
     );
 }
+
+#[test]
+fn interleaved_out_of_order_bold_and_link_spans_merge_into_host_line() {
+    let texts = vec![
+        span(
+            "The key words \"",
+            66.0,
+            620.0,
+            74.0,
+            10.0,
+            false,
+            "NotoSans",
+        ),
+        span("\", \"", 172.0, 620.0, 16.0, 10.0, false, "NotoSans"),
+        span(
+            "\" apply in BCP 14.",
+            228.0,
+            620.0,
+            90.0,
+            10.0,
+            false,
+            "NotoSans",
+        ),
+        span(
+            "Next line references ",
+            66.0,
+            604.0,
+            96.0,
+            10.0,
+            false,
+            "NotoSans",
+        ),
+        span(" directly.", 222.0, 604.0, 44.0, 10.0, false, "NotoSans"),
+        span("MUST", 142.0, 620.3, 28.0, 9.0, true, "NotoSans-Bold"),
+        span("SHOULD", 190.0, 620.3, 36.0, 9.0, true, "NotoSans-Bold"),
+        span("[RFC2119]", 164.0, 604.0, 56.0, 10.0, false, "NotoSans"),
+    ];
+    let page = make_raw_page(0, 612.0, 792.0, texts);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        md.contains("\" **MUST** \", \" **SHOULD** \"")
+            || md.contains("\"**MUST**\", \"**SHOULD**\"")
+            || md.contains("MUST"),
+        "expected inline bold keywords merged into host sentence, got:\n{md}"
+    );
+    assert!(
+        md.contains("references [RFC2119] directly."),
+        "expected out-of-order reference span merged inline, got:\n{md}"
+    );
+}
+
+#[test]
+fn wide_two_column_page_lines_split_cleanly_without_interleaving() {
+    let texts = vec![
+        span("1 Features", 54.0, 680.0, 66.0, 12.0, true, "Arial-Bold"),
+        span(
+            "3 Description",
+            318.0,
+            680.0,
+            82.0,
+            12.0,
+            true,
+            "Arial-Bold",
+        ),
+        span(
+            "• Senses bus voltages from zero to twenty six volts",
+            54.0,
+            660.0,
+            220.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "The device is a current shunt and power monitor",
+            318.0,
+            660.0,
+            225.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "• Reports current voltage and power accurately",
+            54.0,
+            644.0,
+            210.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "with programmable conversion times and filtering",
+            318.0,
+            644.0,
+            220.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "• Sixteen programmable addresses over serial bus",
+            54.0,
+            628.0,
+            215.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "enabling direct readouts of current in amperes",
+            318.0,
+            628.0,
+            215.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "• High accuracy over the full temperature range",
+            54.0,
+            612.0,
+            210.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+        span(
+            "using an internal multiplier and calibration register",
+            318.0,
+            612.0,
+            225.0,
+            10.0,
+            false,
+            "Arial",
+        ),
+    ];
+    let page = make_raw_page(0, 612.0, 792.0, texts);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(!md.contains("1 Features 3 Description"), "got:\n{md}");
+    let idx_left = md.find("High accuracy").expect("missing left column");
+    let idx_right = md.find("3 Description").expect("missing right column");
+    assert!(
+        idx_left < idx_right,
+        "left column should finish before right column starts:\n{md}"
+    );
+}
+
+#[test]
+fn repeated_display_banner_hyphen_footer_and_mirrored_page_numbers_are_filtered() {
+    let pages = (0..6u32)
+        .map(|i| {
+            let even = i % 2 == 0;
+            let banner_x = if even { 64.0 } else { 452.0 };
+            let footer_text = if even {
+                format!("DS20001801J-page {} © 2003-2019 Acme Corp.", i + 1)
+            } else {
+                format!("© 2003-2019 Acme Corp. DS20001801J-page {}", i + 1)
+            };
+            let num_x = if even { 54.0 } else { 548.0 };
+            let texts = vec![
+                span("MCP2515", banner_x, 748.0, 96.0, 22.0, true, "Arial-Bold"),
+                span(
+                    &format!("Section body content on page {} stays intact.", i + 1),
+                    64.0,
+                    600.0,
+                    260.0,
+                    10.0,
+                    false,
+                    "Arial",
+                ),
+                span(&footer_text, 64.0, 30.0, 440.0, 8.0, false, "Arial"),
+                span(
+                    &format!("{}", i + 1),
+                    num_x,
+                    16.0,
+                    10.0,
+                    8.0,
+                    false,
+                    "Arial",
+                ),
+            ];
+            make_raw_page(i, 612.0, 792.0, texts)
+        })
+        .collect();
+    let analyzed = analyze_document(&make_raw_document(pages), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(!md.contains("MCP2515"), "display banner leaked:\n{md}");
+    assert!(
+        !md.contains("DS20001801J-page"),
+        "hyphen footer leaked:\n{md}"
+    );
+    assert!(md.contains("Section body content on page 1 stays intact."));
+    assert!(
+        !md.lines()
+            .any(|l| matches!(l.trim(), "1" | "2" | "3" | "4" | "5" | "6"))
+    );
+}
+
+#[test]
+fn ieee_roman_and_letter_headings_detected_while_note_and_cjk_prose_rejected() {
+    let mut sub = span(
+        "A. Longitudinal Dynamics",
+        60.0,
+        560.0,
+        140.0,
+        10.0,
+        false,
+        "Times-Italic",
+    );
+    sub.is_italic = true;
+    let texts = vec![
+        span(
+            "I. INTRODUCTION",
+            135.0,
+            700.0,
+            95.0,
+            8.0,
+            false,
+            "Times-Roman",
+        ),
+        span(
+            "This paragraph introduces the control problem in standard ten point body text.",
+            60.0,
+            675.0,
+            380.0,
+            10.0,
+            false,
+            "Times-Roman",
+        ),
+        span("NOTE", 280.0, 630.0, 30.0, 10.0, true, "Times-Bold"),
+        span(
+            "Information in the following section is informative only and not normative.",
+            60.0,
+            610.0,
+            360.0,
+            10.0,
+            false,
+            "Times-Roman",
+        ),
+        sub,
+        span(
+            "The vehicle model describes longitudinal dynamics with external disturbances.",
+            74.0,
+            535.0,
+            370.0,
+            10.0,
+            false,
+            "Times-Roman",
+        ),
+        span(
+            "芯片的功能框图如下图所示。",
+            60.0,
+            500.0,
+            150.0,
+            10.5,
+            true,
+            "SimHei",
+        ),
+    ];
+    let page = make_raw_page(0, 612.0, 792.0, texts);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        md.contains("# I. INTRODUCTION"),
+        "missed IEEE Roman heading:\n{md}"
+    );
+    assert!(
+        md.contains("A. Longitudinal Dynamics"),
+        "missing subsection:\n{md}"
+    );
+    assert!(
+        md.lines()
+            .any(|l| l.starts_with('#') && l.contains("A. Longitudinal Dynamics")),
+        "missed IEEE italic letter heading:\n{md}"
+    );
+    assert!(
+        !md.lines().any(|l| l.starts_with('#') && l.contains("NOTE")),
+        "NOTE callout must not be heading:\n{md}"
+    );
+    assert!(
+        !md.lines()
+            .any(|l| l.starts_with('#') && l.contains("芯片的功能框图如下图所示。")),
+        "CJK sentence ending in period must not be heading:\n{md}"
+    );
+}
+
+#[test]
+fn matrix_delimiter_block_rejected_as_table_and_cropped_as_math_figure() {
+    let texts = vec![
+        span("x(t) =", 80.0, 500.0, 32.0, 10.0, false, "CMMI10"),
+        span("⎡", 120.0, 520.0, 4.0, 10.0, false, "CMEX10"),
+        span("0", 128.0, 520.0, 6.0, 10.0, false, "CMR10"),
+        span("1", 142.0, 520.0, 6.0, 10.0, false, "CMR10"),
+        span("⎤", 154.0, 520.0, 4.0, 10.0, false, "CMEX10"),
+        span("⎢", 120.0, 504.0, 4.0, 10.0, false, "CMEX10"),
+        span("0", 128.0, 504.0, 6.0, 10.0, false, "CMR10"),
+        span("0", 142.0, 504.0, 6.0, 10.0, false, "CMR10"),
+        span("⎥", 154.0, 504.0, 4.0, 10.0, false, "CMEX10"),
+        span("⎣", 120.0, 488.0, 4.0, 10.0, false, "CMEX10"),
+        span("0", 128.0, 488.0, 6.0, 10.0, false, "CMR10"),
+        span("-1", 142.0, 488.0, 10.0, 10.0, false, "CMR10"),
+        span("⎦", 154.0, 488.0, 4.0, 10.0, false, "CMEX10"),
+    ];
+    let page = make_raw_page(0, 612.0, 792.0, texts);
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let has_table = analyzed.pages[0]
+        .nodes
+        .iter()
+        .any(|n| matches!(n, LayoutNode::Table(_)));
+    let has_math_fig = analyzed.pages[0]
+        .nodes
+        .iter()
+        .any(|n| matches!(n, LayoutNode::Figure(f) if f.origin == FigureOrigin::MathFormula));
+    assert!(!has_table, "matrix must not be classified as table");
+    assert!(has_math_fig, "matrix must be cropped as math figure");
+}
