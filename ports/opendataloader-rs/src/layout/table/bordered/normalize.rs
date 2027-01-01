@@ -95,7 +95,9 @@ pub(super) fn normalize_table_structure_with_buckets(
     );
     let (table, orig_buckets) =
         bordered_refine::subdivide_coarse_columns(table, orig_buckets, allow_col_subdivide);
-    if refinement == TableRefinement::Columns {
+    if refinement == TableRefinement::Columns
+        && !has_undersegmented_record_band(&table, &orig_buckets)
+    {
         return (table, orig_buckets);
     }
     if table.col_count() < MIN_UNDERSEGMENTED_COLUMNS {
@@ -836,4 +838,91 @@ fn build_remapped_rows(
         });
     }
     Some(new_rows)
+}
+
+/// A bordered physical row whose subdivided columns contain two or more
+/// distinct baseline bands each occupying >= 3 columns (>= 2 numeric) holds
+/// multiple unruled data records rather than wrapped prose, so row subdivision
+/// must proceed.
+fn has_undersegmented_record_band(table: &Table, buckets: &[Vec<TableInputItem>]) -> bool {
+    let cols = table.col_count();
+    if cols < 3 || table.row_count() < 2 {
+        return false;
+    }
+    for row in 1..table.row_count() {
+        let mut items: Vec<(f32, f32, usize, bool)> = Vec::new();
+        for (cell_idx, cell) in table.cells.iter().enumerate() {
+            if cell.row != row {
+                continue;
+            }
+            let col = cell.col;
+            let Some(bucket) = buckets.get(cell_idx) else {
+                continue;
+            };
+            for item in bucket {
+                match item {
+                    TableInputItem::TextLine(line) => {
+                        let text = line.text();
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            items.push((
+                                line.baseline.0,
+                                line.font_size.0,
+                                col,
+                                super::is_numeric_value(trimmed),
+                            ));
+                        }
+                    }
+                    TableInputItem::Span(span) => {
+                        let trimmed = span.text.trim();
+                        if !trimmed.is_empty() {
+                            items.push((
+                                span.baseline.0,
+                                span.font_size.0,
+                                col,
+                                super::is_numeric_value(trimmed),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if items.len() < cols {
+            continue;
+        }
+        items.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut bands: Vec<(f32, Vec<(usize, bool)>)> = Vec::new();
+        for (baseline, fs, col, is_num) in items {
+            let tol = (fs * 0.45).max(2.5);
+            if let Some(last) = bands.last_mut()
+                && (last.0 - baseline).abs() <= tol
+            {
+                last.1.push((col, is_num));
+            } else {
+                bands.push((baseline, vec![(col, is_num)]));
+            }
+        }
+        let record_bands = bands
+            .iter()
+            .filter(|(_, entries)| {
+                let mut occupied = vec![false; cols];
+                let mut numeric_cols = 0usize;
+                for &(col, is_num) in entries {
+                    if !occupied[col] {
+                        occupied[col] = true;
+                        if is_num {
+                            numeric_cols += 1;
+                        }
+                    }
+                }
+                let occ_count = occupied.iter().filter(|&&b| b).count();
+                occ_count >= 3 && numeric_cols >= 2
+            })
+            .count();
+        if record_bands >= 2 {
+            return true;
+        }
+    }
+    false
 }

@@ -576,21 +576,24 @@ fn can_merge_close(first: &StyledSpan, second: &StyledSpan) -> bool {
     let fs = first.font_size.0.max(0.0);
     let has_distinct_loose =
         first.loose_bbox.inner() != first.bbox || second.loose_bbox.inner() != second.bbox;
-    if fs > 0.0 && has_distinct_loose {
+    if fs > 0.0
+        && has_distinct_loose
+        && !(first.render_mode.is_invisible() && second.render_mode.is_invisible())
+    {
         let tight_gap = second.bbox.left.0 - first.bbox.right.0;
         let loose_gap = first.loose_bbox.horizontal_gap_to(second.loose_bbox);
-        let left_alpha = first
+        let left_is_f = first
             .text
             .chars()
             .rev()
             .find(|c| !c.is_whitespace())
-            .is_some_and(char::is_alphabetic);
+            .is_some_and(|c| c == 'f');
         let right_alpha = second
             .text
             .chars()
             .find(|c| !c.is_whitespace())
             .is_some_and(char::is_alphabetic);
-        if left_alpha && right_alpha && loose_gap >= fs * 0.030 && tight_gap >= fs * 0.030 {
+        if left_is_f && right_alpha && loose_gap >= fs * 0.030 && tight_gap >= fs * 0.030 {
             return false;
         }
     }

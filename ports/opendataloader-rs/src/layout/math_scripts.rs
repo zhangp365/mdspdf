@@ -5,6 +5,9 @@ use crate::model::{TextFormat, TextLine};
 pub(super) fn attach(lines: &mut Vec<TextLine>) {
     let mut attachments = Vec::new();
     for (index, candidate) in lines.iter().enumerate() {
+        if candidate.spans.iter().any(|s| s.render_mode.is_invisible()) {
+            continue;
+        }
         if candidate
             .spans
             .iter()
@@ -25,6 +28,9 @@ pub(super) fn attach(lines: &mut Vec<TextLine>) {
                 continue;
             }
             for span in &line.spans {
+                if span.render_mode.is_invisible() {
+                    continue;
+                }
                 let math = super::line::is_math_font_name(&span.font_name)
                     || span.format != TextFormat::Normal;
                 if !math

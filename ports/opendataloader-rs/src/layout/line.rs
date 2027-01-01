@@ -424,9 +424,7 @@ fn process_text_lines_with_usage(
     has_ocr_text_layer: bool,
 ) -> (Vec<TextLine>, Vec<bool>) {
     let mut lines = group_spans_into_lines(page, spans, has_ocr_text_layer);
-    if !has_ocr_text_layer {
-        super::math_scripts::attach(&mut lines);
-    }
+    super::math_scripts::attach(&mut lines);
     keep_labels_with_their_text(&mut lines);
     merge_interleaved_same_baseline_lines(&mut lines);
     for line in &mut lines {

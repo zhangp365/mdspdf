@@ -157,6 +157,14 @@ fn has_internal_chart_axis_profile(
     spans: &[StyledSpan],
     profile: &GridContentProfile,
 ) -> bool {
+    if table.row_count() >= 5
+        && (2..=4).contains(&table.col_count())
+        && (0..table.col_count()).all(|col| column_has_monotonic_axis_ticks(table, col, spans))
+        && (has_nearby_figure_caption(table.bbox, spans)
+            || table_top_row_has_figure_caption(table, spans))
+    {
+        return true;
+    }
     if table.row_count() < 5
         || table.col_count() < 2
         || profile.occupied_ratio >= 0.72
@@ -959,6 +967,28 @@ fn mark_hit_cells(
     }
 }
 
+fn table_top_row_has_figure_caption(table: &Table, spans: &[StyledSpan]) -> bool {
+    let Some(top_row) = table.rows.first() else {
+        return false;
+    };
+    let mut row_spans: Vec<&StyledSpan> = spans
+        .iter()
+        .filter(|sp| !sp.is_whitespace_only() && top_row.bbox.contains_center_of(sp.bbox))
+        .collect();
+    row_spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    let mut combined = String::new();
+    for sp in &row_spans {
+        if crate::layout::caption::is_figure_caption_text(sp.text.trim()) {
+            return true;
+        }
+        if !combined.is_empty() {
+            combined.push(' ');
+        }
+        combined.push_str(sp.text.trim());
+    }
+    crate::layout::caption::is_figure_caption_text(&combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,5 +1089,93 @@ mod tests {
             mk("7.4", 428.0, 436.0, 400.0),
         ];
         assert!(!has_x_axis_ticks(&table, &spans));
+    }
+
+    #[test]
+    fn dual_axis_monotonic_tick_grid_under_top_row_figure_caption_is_rejected() {
+        use crate::model::{
+            FontSize, LooseBBox, PageIndex, Pt, RotationDeg, TableCell, TableCellKind, TextFormat,
+            TextRenderMode,
+        };
+        let page = PageIndex::from_zero_based(0);
+        let xs = [50.0, 220.0, 390.0, 560.0];
+        let ys = [700.0, 680.0, 660.0, 640.0, 620.0, 600.0, 580.0];
+        let mut cells = Vec::new();
+        for r in 0..6 {
+            for c in 0..3 {
+                cells.push(TableCell {
+                    id: None,
+                    page,
+                    bbox: BBox::new(xs[c], ys[r + 1], xs[c + 1], ys[r]),
+                    row: r,
+                    col: c,
+                    row_span: 1,
+                    col_span: 1,
+                    kind: TableCellKind::Data,
+                    contents: Vec::new(),
+                });
+            }
+        }
+        let table = Table::from_cells(page, 6, 3, cells).unwrap();
+        let mk = |text: &str, l: f32, r: f32, y: f32| {
+            let bbox = BBox::new(l, y - 4.0, r, y + 4.0);
+            StyledSpan {
+                text: text.to_string(),
+                bbox,
+                loose_bbox: LooseBBox::new(bbox),
+                origin_x: Pt(l),
+                baseline: Pt(y),
+                font_name: "SimSun".to_string(),
+                font_size: FontSize(8.0),
+                font_weight: 400.0,
+                is_bold: false,
+                is_italic: false,
+                is_monospace: false,
+                rotation: RotationDeg(0.0),
+                fill_color: Rgba::BLACK,
+                stroke_color: None,
+                render_mode: TextRenderMode::Fill,
+                paint_order: PaintOrder::new(0),
+                format: TextFormat::Normal,
+                is_strikethrough: false,
+                is_underlined: false,
+                is_hidden: false,
+                uri: None,
+                symbol_ends: Vec::new(),
+                glyph_boxes: Vec::new(),
+                preceded_by_space: false,
+                followed_by_space: false,
+                ends_with_pdf_hyphen: false,
+            }
+        };
+        let mut spans = vec![
+            mk("图 12：主图标题", 60.0, 180.0, 690.0),
+            mk("图 13：副图标题", 240.0, 360.0, 690.0),
+        ];
+        for (i, (v0, v1, v2)) in [
+            ("3.30", "100", "50%"),
+            ("3.20", "80", "40%"),
+            ("3.10", "60", "30%"),
+            ("3.00", "40", "20%"),
+            ("2.90", "20", "10%"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 670.0 - i as f32 * 20.0;
+            spans.push(mk(v0, 60.0, 85.0, y));
+            spans.push(mk(v1, 230.0, 255.0, y));
+            spans.push(mk(v2, 400.0, 425.0, y));
+        }
+        let profile = GridContentProfile {
+            occupied_ratio: 0.78,
+            empty_cols: 0,
+            empty_rows: 0,
+            split_ratio: 0.0,
+            text_area_ratio: 0.25,
+            inside_line_arts: 0,
+            all_numeric: false,
+        };
+        assert!(has_internal_chart_axis_profile(&table, &spans, &profile));
     }
 }

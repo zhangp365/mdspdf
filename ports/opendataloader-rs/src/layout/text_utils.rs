@@ -425,7 +425,7 @@ fn has_typographic_word_advance_gap(
         return false;
     }
     let loose_gap = prev.loose_bbox.horizontal_gap_to(next.loose_bbox);
-    if left.is_alphabetic() && right.is_alphabetic() {
+    if left == 'f' && right.is_alphabetic() {
         loose_gap >= font_size * 0.030 && tight_gap >= font_size * 0.030
     } else {
         loose_gap >= font_size * 0.095 && tight_gap >= font_size * 0.07
@@ -452,7 +452,11 @@ fn is_tightly_adjacent_by_advance(
     if is_numeric_pair(prev, left, right) {
         return loose_gap <= font_size * 0.08;
     }
-    is_narrow_word_pair(left, right) && loose_gap <= font_size * 0.025
+    if left == 'f' {
+        is_narrow_word_pair(left, right) && loose_gap <= font_size * 0.025
+    } else {
+        is_narrow_word_pair(left, right) && loose_gap <= font_size * 0.08
+    }
 }
 
 fn is_numeric_glue(
@@ -873,7 +877,11 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
     if let Some((prob, format)) =
         best_script_match(baseline_diff, font_size_diff, true, normal_prob)
         && can_be_inline_script_span(next_span)
-        && can_anchor_inline_script(reference, next_span)
+        && (can_anchor_inline_script(reference, next_span)
+            || prev_line
+                .spans
+                .iter()
+                .any(|host| can_anchor_inline_script(host, next_span)))
     {
         next_span.format = format;
         return prob;
@@ -884,7 +892,10 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
             .spans
             .last()
             .is_some_and(can_be_inline_script_span)
-        && can_anchor_inline_script(next_span, last)
+        && (can_anchor_inline_script(next_span, last)
+            || prev_line.spans.iter().any(|script| {
+                can_be_inline_script_span(script) && can_anchor_inline_script(next_span, script)
+            }))
     {
         if let Some(last_mut) = prev_line.spans.last_mut() {
             last_mut.format = format;

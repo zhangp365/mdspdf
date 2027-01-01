@@ -1,11 +1,11 @@
 mod support;
 
 use opendataloader_rs::{
-    layout::{header_footer, heading, paragraph, table::split},
+    layout::{header_footer, heading, paragraph, table::split, text_utils},
     markdown::{MarkdownConfig, TableRenderMode, render_nodes, render_table},
     model::{
-        BBox, LayoutNode, PageIndex, Paragraph, Table, TableCell, TableCellKind, TextFormat,
-        TextLine,
+        BBox, LayoutNode, LooseBBox, PageIndex, Paragraph, Table, TableCell, TableCellKind,
+        TextFormat, TextLine,
     },
 };
 use support::mock_page::{make_bold_span, make_styled_span};
@@ -289,4 +289,29 @@ fn folded_booktabs_lookup_and_multi_panel_tables_are_not_split() {
     );
     let split_panel = split::split_finalized_table(panel);
     assert_eq!(split_panel.len(), 1);
+}
+
+#[test]
+fn all_caps_tight_kerning_does_not_split_mid_word() {
+    let mut left = make_styled_span("V", 100.0, 500.0, 108.0, 512.0, 12.0, 502.0);
+    left.loose_bbox = LooseBBox::new(BBox::new(100.0, 500.0, 108.2, 512.0));
+    let mut right = make_styled_span("ORTEX", 108.7, 500.0, 145.0, 512.0, 12.0, 502.0);
+    right.loose_bbox = LooseBBox::new(BBox::new(108.7, 500.0, 145.0, 512.0));
+    let line = TextLine::from_spans(PageIndex::from_zero_based(0), vec![left, right]).unwrap();
+    assert_eq!(line.text(), "VORTEX");
+}
+
+#[test]
+fn out_of_order_inline_subscript_anchors_to_matching_host_span() {
+    let page = PageIndex::from_zero_based(0);
+    let host = make_styled_span("Z", 100.0, 500.0, 107.0, 510.0, 10.0, 502.0);
+    let eq = make_styled_span("=", 120.0, 500.0, 127.0, 510.0, 10.0, 502.0);
+    let mut line = TextLine::from_spans(page, vec![host, eq]).unwrap();
+    let mut sub = make_styled_span("01", 107.2, 497.5, 114.0, 504.0, 6.5, 499.0);
+    let prob = text_utils::count_one_line_probability(&mut line, &mut sub);
+    assert!(
+        prob > 0.5,
+        "expected subscript to attach to host Z, got prob={prob}"
+    );
+    assert_eq!(sub.format, TextFormat::Subscript);
 }

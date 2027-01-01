@@ -102,7 +102,7 @@ pub(super) fn extract_ruled_columns(
         return None;
     }
     refine_cols_with_header_runs(&mut cols, raw_header, sub_rules);
-    refine_cols_with_compact_header_groups(&mut cols, raw_header, raw_body);
+    refine_cols_with_compact_header_groups(&mut cols, raw_header, raw_body, sub_rules);
     insert_missing_header_cols(&mut cols, raw_header, sub_rules);
     if !cols_have_valid_gaps(bands, &cols, true)
         && let [header] = raw_header

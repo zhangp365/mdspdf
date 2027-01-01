@@ -633,10 +633,20 @@ pub(super) fn looks_like_chart_candidate(
     {
         return true;
     }
-    if chart_guard::has_nearby_figure_caption(bbox, page_spans) {
+    let has_fig_caption = chart_guard::has_nearby_figure_caption(bbox, page_spans)
+        || bands.first().is_some_and(|b| {
+            b.runs
+                .iter()
+                .any(|r| crate::layout::caption::is_figure_caption_text(r.text.trim()))
+        });
+    if has_fig_caption {
         let all_num = all_bands_numeric(bands);
         let fill_ratio = cell_fill_ratio(bands, cols);
-        if all_num || fill_ratio < 0.6 || !has_column_alignment(bands, cols) {
+        if all_num
+            || fill_ratio < 0.6
+            || !has_column_alignment(bands, cols)
+            || has_monotonic_axis_tick_columns(bands, cols)
+        {
             return true;
         }
     }
@@ -1037,6 +1047,7 @@ pub(super) fn refine_cols_with_compact_header_groups(
     cols: &mut [ColInterval],
     header: &[RowBand],
     body: &[RowBand],
+    sub_rules: &[HorizontalRule],
 ) {
     if cols.len() < 6
         || header.len() < 2
@@ -1060,6 +1071,15 @@ pub(super) fn refine_cols_with_compact_header_groups(
             }
         }
         for group in groups {
+            let center = group.center().0.0;
+            if sub_rules.iter().any(|sr| {
+                center >= sr.left - 4.0
+                    && center <= sr.right + 4.0
+                    && sr.y < group.bottom.0 + 2.0
+                    && sr.y > group.bottom.0 - band.font_size * 2.5
+            }) {
+                continue;
+            }
             if cols
                 .iter()
                 .filter(|c| c.center() >= group.left.0 && c.center() <= group.right.0)
@@ -1068,7 +1088,6 @@ pub(super) fn refine_cols_with_compact_header_groups(
             {
                 continue;
             }
-            let center = group.center().0.0;
             let Some((index, _)) = cols.iter().enumerate().min_by(|(_, a), (_, b)| {
                 (a.center() - center)
                     .abs()
@@ -1130,4 +1149,45 @@ pub(super) fn merge_x_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<ColInterv
         }
     }
     cols
+}
+
+/// Dual-axis or single-axis plot frames under a figure caption can align evenly
+/// spaced monotonic numeric Y-axis ticks (e.g. 3.30, 3.20, ..., 2.70) below
+/// legend text lines. Reject such 1-4 column tick stacks as chart candidates.
+fn has_monotonic_axis_tick_columns(bands: &[RowBand], cols: &[ColInterval]) -> bool {
+    if cols.is_empty() || cols.len() > 4 || bands.len() < 4 {
+        return false;
+    }
+    let mut tick_cols = 0usize;
+    for col in cols {
+        let mut vals: Vec<f64> = Vec::new();
+        for band in bands {
+            let mut tokens = band.raw_tokens.iter().filter(|t| {
+                let cx = t.bbox.center().0.0;
+                cx >= col.left - 2.0 && cx <= col.right + 2.0
+            });
+            let Some(first) = tokens.next() else {
+                continue;
+            };
+            if tokens.next().is_some() {
+                continue;
+            }
+            let cleaned = first.text.trim().trim_end_matches('%').replace(',', "");
+            if let Ok(v) = cleaned.parse::<f64>() {
+                vals.push(v);
+            }
+        }
+        if vals.len() >= 4 {
+            let diffs: Vec<f64> = vals.windows(2).map(|w| w[1] - w[0]).collect();
+            let first_step = diffs[0];
+            if first_step < -1e-6
+                && diffs
+                    .iter()
+                    .all(|&d| d < -1e-6 && (d - first_step).abs() <= first_step.abs() * 0.15 + 1e-4)
+            {
+                tick_cols += 1;
+            }
+        }
+    }
+    tick_cols >= 1 && tick_cols == cols.len()
 }
