@@ -17,6 +17,66 @@ use std::collections::HashMap;
 
 const LINE_ART_PERCENT: f32 = 0.9;
 
+/// A multirow label can be centered just below a page's clipped table frame.
+/// An explicit footer beside it and an empty label cell identify its owner.
+pub(super) fn recover_continuation_labels(
+    collection: &TableBordersCollection,
+    remaining: &mut Vec<TableInputItem>,
+    buckets: &mut [Vec<Vec<TableInputItem>>],
+    raw_items: &mut [Vec<TableInputItem>],
+) {
+    for (index, entry) in collection.entries().iter().enumerate() {
+        let table = &entry.table;
+        if table.col_count() < 3 || table.row_count() < 2 || table.x_coords.len() < 2 {
+            continue;
+        }
+        let last = table.row_count() - 1;
+        let Some(cell) = table.cell_id_at(last, 0) else {
+            continue;
+        };
+        if !buckets[index][cell.index()].is_empty()
+            || !(1..table.col_count()).any(|col| {
+                table.cell_id_at(last, col).is_some_and(|id| {
+                    buckets[index][id.index()]
+                        .iter()
+                        .any(TableInputItem::is_meaningful)
+                })
+            })
+        {
+            continue;
+        }
+        let footer = remaining.iter().find_map(|item| {
+            let TableInputItem::Span(span) = item else {
+                return None;
+            };
+            let text = span.text.trim();
+            ((text == "见下页" || text.eq_ignore_ascii_case("continued on next page"))
+                && span.bbox.center().0.0 > table.bbox.left.0 + table.bbox.width().0 * 0.75
+                && (span.bbox.center().1.0 - table.bbox.bottom.0).abs() < span.font_size.0 * 1.5)
+                .then_some((span.baseline.0, span.font_size.0))
+        });
+        let Some((baseline, font)) = footer else {
+            continue;
+        };
+        let label = remaining.iter().position(|item| {
+            let TableInputItem::Span(span) = item else {
+                return false;
+            };
+            span.text.chars().any(char::is_alphabetic)
+                && span.text.chars().count() <= 32
+                && span.bbox.left.0 >= table.x_coords[0]
+                && span.bbox.right.0 <= table.x_coords[1]
+                && span.bbox.top.0 < table.bbox.bottom.0 + font * 0.5
+                && (span.baseline.0 - baseline).abs() < font * 0.75
+        });
+        if let Some(label) = label {
+            let item = remaining.remove(label);
+            raw_items[index].push(item.clone());
+            buckets[index][cell.index()].push(item);
+        }
+    }
+}
+
 pub(super) fn dispatch_item_to_tables(
     item: TableInputItem,
     collection: &TableBordersCollection,
@@ -195,7 +255,7 @@ pub(super) struct ExtractedTableData {
     pub(super) table: Table,
     pub(super) double_rule_ys: Vec<f32>,
     pub(super) used_line_indices: Vec<usize>,
-    pub(super) allow_col_subdivide: bool,
+    pub(super) refinement: super::super::TableRefinement,
     pub(super) buckets: Vec<Vec<TableInputItem>>,
     pub(super) raw_items: Vec<TableInputItem>,
 }
@@ -227,7 +287,7 @@ pub(super) fn extract_touched_entries(
                 table: entry.table,
                 double_rule_ys: entry.double_rule_ys,
                 used_line_indices: entry.used_line_indices,
-                allow_col_subdivide: entry.allow_col_subdivide,
+                refinement: entry.refinement,
                 buckets,
                 raw_items,
             });
@@ -240,7 +300,7 @@ pub(super) fn extract_touched_entries(
 pub(super) fn finalize_single_table(
     mut table: Table,
     double_rule_ys: &[f32],
-    allow_col_subdivide: bool,
+    refinement: super::super::TableRefinement,
     buckets: Vec<Vec<TableInputItem>>,
     raw_items: &[TableInputItem],
     collection: &mut TableBordersCollection,
@@ -248,13 +308,8 @@ pub(super) fn finalize_single_table(
     depth: usize,
     consumed_line_indices: &mut Vec<usize>,
 ) -> Table {
-    let (normalized, cell_items) = normalize_table_structure_with_buckets(
-        raw_items,
-        table,
-        buckets,
-        ctx.config,
-        allow_col_subdivide,
-    );
+    let (normalized, cell_items) =
+        normalize_table_structure_with_buckets(raw_items, table, buckets, ctx.config, refinement);
     table = normalized;
     if depth == 0
         && table.is_one_cell_table()
@@ -279,6 +334,7 @@ pub(super) fn finalize_single_table(
             );
         }
     }
+    super::normalize::prune_empty_margin_column(&mut table);
     if (table.is_one_cell_table() && table.cell_at(0, 0).is_some_and(|c| !c.contents.is_empty()))
         || is_single_column_prose_frame(&table)
     {

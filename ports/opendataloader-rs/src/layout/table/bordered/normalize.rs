@@ -4,7 +4,7 @@ use super::{
 };
 use crate::layout::{
     line,
-    table::{TableBordersCollection, bordered_refine},
+    table::{TableBordersCollection, TableRefinement, bordered_refine},
 };
 use crate::model::{
     BBox, CellId, LayoutConfig, LayoutNode, PageIndex, Table, TableCell, TableRow, TextLine,
@@ -38,14 +38,13 @@ pub fn normalize_table_structure(
                 .collect()
         })
         .collect();
-    let allow_col_subdivide = !table.is_borderless;
-    let (mut rebuilt, rebuilt_buckets) = normalize_table_structure_with_buckets(
-        raw_page_items,
-        table,
-        buckets,
-        config,
-        allow_col_subdivide,
-    );
+    let refinement = if table.is_borderless {
+        TableRefinement::Rows
+    } else {
+        TableRefinement::RowsAndColumns
+    };
+    let (mut rebuilt, rebuilt_buckets) =
+        normalize_table_structure_with_buckets(raw_page_items, table, buckets, config, refinement);
     if rebuilt.row_count() != orig_rows || rebuilt.col_count() != orig_cols {
         let mut empty_col = TableBordersCollection::new();
         let mut consumed = Vec::new();
@@ -81,13 +80,24 @@ pub(super) fn normalize_table_structure_with_buckets(
     table: Table,
     orig_buckets: Vec<Vec<TableInputItem>>,
     config: &LayoutConfig,
-    allow_col_subdivide: bool,
+    refinement: TableRefinement,
 ) -> (Table, Vec<Vec<TableInputItem>>) {
-    if raw_items.is_empty() || table.is_text_block() || table.is_one_cell_table() {
+    if raw_items.is_empty()
+        || table.is_text_block()
+        || table.is_one_cell_table()
+        || refinement == TableRefinement::Preserve
+    {
         return (table, orig_buckets);
     }
+    let allow_col_subdivide = matches!(
+        refinement,
+        TableRefinement::Columns | TableRefinement::RowsAndColumns
+    );
     let (table, orig_buckets) =
         bordered_refine::subdivide_coarse_columns(table, orig_buckets, allow_col_subdivide);
+    if refinement == TableRefinement::Columns {
+        return (table, orig_buckets);
+    }
     if table.col_count() < MIN_UNDERSEGMENTED_COLUMNS {
         return (table, orig_buckets);
     }
@@ -577,7 +587,13 @@ pub(super) fn prune_phantom_empty_rows(table: &mut Table) {
             .iter()
             .any(|c| c.row < r && c.row + c.row_span > r);
         let is_phantom_header = table.rows[r].is_header_row && header_non_empty_rows >= 1;
-        if is_phantom_header || has_spanning_above {
+        let stripped_leading_header = r == 0
+            && table
+                .cells
+                .iter()
+                .filter(|c| c.row == 0)
+                .all(|c| c.row_span == 1);
+        if is_phantom_header || has_spanning_above || stripped_leading_header {
             *slot = true;
             dropped += 1;
         }
@@ -590,6 +606,56 @@ pub(super) fn prune_phantom_empty_rows(table: &mut Table) {
     {
         *table = rebuilt;
     }
+}
+
+pub(super) fn prune_empty_margin_column(table: &mut Table) {
+    if table.col_count() < 3 || table.x_coords.len() != table.col_count() + 1 {
+        return;
+    }
+    let width = table.x_coords[1] - table.x_coords[0];
+    let font = table
+        .cells
+        .iter()
+        .flat_map(|c| &c.contents)
+        .filter_map(LayoutNode::font_size)
+        .map(|s| s.0)
+        .fold(0.0_f32, f32::max);
+    if width > font * 1.5
+        || width * 3.0 > table.x_coords[2] - table.x_coords[1]
+        || table
+            .cells
+            .iter()
+            .filter(|c| c.col == 0)
+            .any(|c| c.col_span != 1 || !cell_is_empty(c))
+    {
+        return;
+    }
+    let cells = table
+        .cells
+        .iter()
+        .filter(|c| c.col != 0)
+        .cloned()
+        .map(|mut c| {
+            c.col -= 1;
+            c
+        })
+        .collect();
+    let Some(mut rebuilt) =
+        Table::from_cells(table.page, table.row_count(), table.col_count() - 1, cells)
+    else {
+        return;
+    };
+    rebuilt.id = table.id;
+    rebuilt.is_borderless = table.is_borderless;
+    rebuilt.level = table.level;
+    rebuilt.x_coords = table.x_coords[1..].to_vec();
+    rebuilt.x_widths = table.x_widths[1..].to_vec();
+    rebuilt.y_coords.clone_from(&table.y_coords);
+    rebuilt.y_widths.clone_from(&table.y_widths);
+    for (new, old) in rebuilt.rows.iter_mut().zip(&table.rows) {
+        new.is_header_row = old.is_header_row;
+    }
+    *table = rebuilt;
 }
 
 fn collapse_phantom_leading_header_row(table: &mut Table) {

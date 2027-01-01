@@ -276,7 +276,7 @@ mod tests {
                         table,
                         double_rule_ys: Vec::new(),
                         used_line_indices: Vec::new(),
-                        allow_col_subdivide: false,
+                        refinement: crate::layout::table::TableRefinement::Rows,
                     }),
                     rotated: None,
                     is_one_cell: false,

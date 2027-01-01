@@ -810,7 +810,13 @@ fn measure_gutter_neighbors(
                         .all(|ch| matches!(ch, '=' | '<' | '>' | '≤' | '≥' | '≠' | '≈'))
             });
             formula_splits += usize::from(
-                cuts_relation || looks_like_formula_or_bracket_split(line, mid, lt, rt),
+                cuts_relation
+                    || lt
+                        .text
+                        .trim()
+                        .chars()
+                        .all(|c| matches!(c, '•' | '▪' | '◦' | '‣'))
+                    || looks_like_formula_or_bracket_split(line, mid, lt, rt),
             );
             cjk_pairs += usize::from(contains_cjk(&lt.text) || contains_cjk(&rt.text));
             right_paren_pairs += usize::from(rt.text.trim_start().starts_with(['(', '[']));

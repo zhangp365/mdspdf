@@ -4,6 +4,21 @@
 
 use super::*;
 
+pub(super) fn has_dense_numeric_records(bands: &[RowBand], columns: usize) -> bool {
+    columns >= 6
+        && bands
+            .iter()
+            .filter(|band| {
+                band.raw_tokens
+                    .iter()
+                    .filter(|token| looks_numeric_or_quantity_cell(token.text.trim()))
+                    .count()
+                    >= columns - 2
+            })
+            .count()
+            >= 3
+}
+
 pub(super) fn passes_table_guardrails(
     bands: &[RowBand],
     cols: &[ColInterval],

@@ -45,6 +45,15 @@ pub(super) fn build_table_from_bands(
         &mut grid,
     );
     if is_borderless {
+        populate_shared_parameter_values(
+            page,
+            bands,
+            header_rows,
+            &x_coords,
+            &y_coords,
+            &mut cells,
+            &mut grid,
+        );
         populate_spanning_body_cells(
             page,
             bands,
@@ -73,6 +82,57 @@ pub(super) fn build_table_from_bands(
         header_rows,
         is_borderless,
     )
+}
+
+fn populate_shared_parameter_values(
+    page: PageIndex,
+    bands: &[RowBand],
+    header_rows: usize,
+    xs: &[f32],
+    ys: &[f32],
+    cells: &mut Vec<TableCell>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let count = xs.len().saturating_sub(1);
+    if header_rows == 0 || !has_dense_numeric_records(&bands[header_rows..], count) {
+        return;
+    }
+    let (left, right) = (xs[2], xs[count]);
+    for (row, band) in bands.iter().enumerate().skip(header_rows) {
+        let labelled = band.raw_tokens.iter().any(|t| {
+            let x = t.bbox.center().0.0;
+            x >= xs[0] && x < left && t.text.chars().any(char::is_alphabetic)
+        });
+        if !labelled || grid[row][2..].iter().any(Option::is_some) {
+            continue;
+        }
+        let mut value: Option<BBox> = None;
+        for token in band
+            .raw_tokens
+            .iter()
+            .filter(|t| t.bbox.center().0.0 >= left)
+        {
+            value = Some(value.map_or(token.bbox, |b| b.union(token.bbox)));
+        }
+        let Some(value) = value else {
+            continue;
+        };
+        if value.width().0 > (right - left) * 0.65
+            || (value.center().0.0 - (left + right) * 0.5).abs() > band.font_size * 1.5
+        {
+            continue;
+        }
+        let id = CellId::new(cells.len());
+        cells.push(TableCell::new(
+            page,
+            row,
+            2,
+            1,
+            count - 2,
+            BBox::new(left, ys[row + 1], right, ys[row]),
+        ));
+        grid[row][2..].fill(Some(id));
+    }
 }
 
 pub(super) fn populate_group_row_spans(
@@ -349,7 +409,25 @@ fn populate_spanning_header_cells(
         let sub_runs: Vec<TokenRun> = band
             .runs
             .iter()
-            .flat_map(|run| split_run_at_x_boundaries(run, &band.raw_tokens, inner_xs))
+            .flat_map(|run| {
+                let centered_parent = r == 0
+                    && sub_rules.iter().any(|rule| {
+                        rule.y < run.bbox.bottom.0 + 2.0
+                            && rule.y > run.bbox.bottom.0 - run.font_size * 2.0
+                            && (run.bbox.center().0.0 - (rule.left + rule.right) * 0.5).abs()
+                                < run.font_size * 2.0
+                            && cols
+                                .iter()
+                                .filter(|c| c.center() >= rule.left && c.center() <= rule.right)
+                                .count()
+                                >= 2
+                    });
+                if centered_parent {
+                    vec![run.clone()]
+                } else {
+                    split_run_at_x_boundaries(run, &band.raw_tokens, inner_xs)
+                }
+            })
             .collect();
         if r == 0
             && header_bands.len() >= 2
@@ -641,7 +719,7 @@ pub(super) fn partition_shared_sub_rule_span(
 }
 
 pub(super) fn band_has_run_in_col(band: &RowBand, left: f32, right: f32) -> bool {
-    band.runs.iter().any(|r| {
+    band.raw_tokens.iter().any(|r| {
         let cx = r.bbox.center().0.0;
         cx >= left && cx <= right
     })

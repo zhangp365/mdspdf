@@ -151,6 +151,95 @@ pub(super) fn propose_caption_figures(features: &PageFeatures<'_>) -> Vec<BBox> 
     figures
 }
 
+/// Repeated image columns in a captioned ruled table need one regional crop to
+/// retain the relationship between pictures, waveforms, glyphs and text cells.
+pub(super) fn propose_image_table_regions(features: &PageFeatures<'_>) -> Vec<BBox> {
+    let mut found = Vec::new();
+    for caption in features
+        .caption_anchors
+        .iter()
+        .filter(|c| c.kind == caption::CaptionKind::Table)
+    {
+        let rules: Vec<_> = features
+            .filtered
+            .lines
+            .iter()
+            .filter(|l| {
+                l.orientation == crate::model::LineOrientation::Horizontal
+                    && l.bbox().width().0 >= features.page_box.width().0 * 0.5
+                    && l.bbox().center().1.0 > caption.bbox.top.0
+            })
+            .collect();
+        let bottom = rules
+            .iter()
+            .filter(|r| r.bbox().center().1.0 - caption.bbox.top.0 < 40.0)
+            .min_by(|a, b| a.bbox().center().1.0.total_cmp(&b.bbox().center().1.0));
+        let Some(bottom) = bottom else {
+            continue;
+        };
+        let bb = bottom.bbox();
+        let top = rules
+            .iter()
+            .filter(|r| {
+                let b = r.bbox();
+                (b.left.0 - bb.left.0).abs() < 4.0
+                    && (b.right.0 - bb.right.0).abs() < 4.0
+                    && !features
+                        .caption_anchors
+                        .iter()
+                        .any(|c| c.bbox.top.0 < b.center().1.0 && c.bbox.bottom.0 > bb.center().1.0)
+            })
+            .max_by(|a, b| a.bbox().center().1.0.total_cmp(&b.bbox().center().1.0));
+        let Some(top) = top else {
+            continue;
+        };
+        let region = BBox::new(
+            bb.left.0,
+            bb.center().1.0,
+            bb.right.0,
+            top.bbox().center().1.0,
+        );
+        let images: Vec<_> = features
+            .filtered
+            .images
+            .iter()
+            .filter(|image| {
+                region.contains_box(image.bbox)
+                    && image.bbox.width().0 >= 24.0
+                    && image.bbox.height().0 >= 12.0
+            })
+            .collect();
+        if images.len() < 6 {
+            continue;
+        }
+        let mut xs: Vec<_> = images.iter().map(|i| i.bbox.center().0.0).collect();
+        xs.sort_by(f32::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 12.0);
+        if !(2..=4).contains(&xs.len()) {
+            continue;
+        }
+        let rows = images
+            .iter()
+            .filter(|i| (i.bbox.center().0.0 - xs[0]).abs() < 12.0)
+            .count();
+        if rows < 3
+            || xs.iter().any(|&x| {
+                images
+                    .iter()
+                    .filter(|i| (i.bbox.center().0.0 - x).abs() < 12.0)
+                    .count()
+                    != rows
+            })
+        {
+            continue;
+        }
+        if !found.iter().any(|b: &BBox| b.is_close_to(region, 2.0)) {
+            found.push(region);
+        }
+    }
+    found
+}
+
 fn is_graphic_annotation(line: &BaseLine, caption: &CaptionAnchor, graphics: &[Graphic]) -> bool {
     if line.font_size >= caption.font_size * 0.99 {
         return false;

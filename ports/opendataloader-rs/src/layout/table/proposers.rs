@@ -50,10 +50,11 @@ impl RegionProposer for BorderedGridTableProposer {
             &empty,
         );
         vertical.retain(|candidate| {
-            !features.detected_grids.iter().any(|grid| {
-                candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
-                    && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
-            })
+            !is_drawing_fragment(features, &candidate.table)
+                && !features.detected_grids.iter().any(|grid| {
+                    candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
+                        && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
+                })
         });
         let mut proposals = Vec::new();
         let mut next_id = 1u32;
@@ -63,7 +64,7 @@ impl RegionProposer for BorderedGridTableProposer {
                 table: grid.table.clone(),
                 double_rule_ys: grid.double_rule_ys.clone(),
                 used_line_indices: grid.used_line_indices.clone(),
-                allow_col_subdivide: true,
+                refinement: grid.refinement,
             };
             let confidence = if is_one_cell {
                 Confidence::new(600)
@@ -83,7 +84,7 @@ impl RegionProposer for BorderedGridTableProposer {
                 table: item.table,
                 double_rule_ys: item.double_rule_ys,
                 used_line_indices: item.used_line_indices,
-                allow_col_subdivide: true,
+                refinement: super::TableRefinement::RowsAndColumns,
             };
             proposals.push(build_entry_proposal(
                 &mut next_id,
@@ -106,10 +107,34 @@ impl RegionProposer for RuledAndShadedTableProposer {
 
     fn propose(&self, features: &PageFeatures<'_>, _config: &LayoutConfig) -> Vec<RegionProposal> {
         if features.is_cad_blueprint {
-            return Vec::new();
+            let mut isolated = TableBordersCollection::new();
+            for item in cluster::detect_captioned_dense_page_tables(features) {
+                isolated.push_non_overlapping_entry(TableBorderEntry {
+                    table: item.table,
+                    double_rule_ys: item.double_rule_ys,
+                    used_line_indices: item.used_line_indices,
+                    refinement: super::TableRefinement::Rows,
+                });
+            }
+            return extract_new_proposals(
+                features,
+                &isolated,
+                &[],
+                TableProposalSource::RuledOrShaded,
+                Confidence::new(820),
+            );
         }
         let mut base = build_multi_cell_grid_collection(features);
         let existing_boxes: Vec<BBox> = base.entries().iter().map(|e| e.table.bbox).collect();
+        let captioned = cluster::detect_captioned_text_tables(features, &base);
+        for item in captioned {
+            base.push_non_overlapping_entry(TableBorderEntry {
+                table: item.table,
+                double_rule_ys: item.double_rule_ys,
+                used_line_indices: item.used_line_indices,
+                refinement: super::TableRefinement::Preserve,
+            });
+        }
         collect_ruled_and_shaded_tables(features.filtered, &features.used_lines, &mut base);
         extract_new_proposals(
             features,
@@ -175,17 +200,18 @@ fn build_multi_cell_grid_collection(features: &PageFeatures<'_>) -> TableBorders
         &empty,
     );
     vertical.retain(|candidate| {
-        !features.detected_grids.iter().any(|grid| {
-            candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
-                && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
-        })
+        !is_drawing_fragment(features, &candidate.table)
+            && !features.detected_grids.iter().any(|grid| {
+                candidate.table.bbox.intersection_percent(grid.table.bbox) > 0.95
+                    && candidate.table.bbox.area() < grid.table.bbox.area() * 0.9
+            })
     });
     for item in vertical {
         col.push_non_overlapping_entry(TableBorderEntry {
             table: item.table,
             double_rule_ys: item.double_rule_ys,
             used_line_indices: item.used_line_indices,
-            allow_col_subdivide: true,
+            refinement: super::TableRefinement::RowsAndColumns,
         });
     }
     for grid in &features.detected_grids {
@@ -194,11 +220,21 @@ fn build_multi_cell_grid_collection(features: &PageFeatures<'_>) -> TableBorders
                 table: grid.table.clone(),
                 double_rule_ys: grid.double_rule_ys.clone(),
                 used_line_indices: grid.used_line_indices.clone(),
-                allow_col_subdivide: true,
+                refinement: grid.refinement,
             });
         }
     }
     col
+}
+
+fn is_drawing_fragment(features: &PageFeatures<'_>, table: &Table) -> bool {
+    chart_guard::looks_like_chart_plot_grid_with_coalesced(
+        table,
+        &features.filtered.spans,
+        &features.filtered.rects,
+        &features.coalesced_rects,
+        &features.filtered.chart_line_arts,
+    )
 }
 
 fn extract_new_proposals(

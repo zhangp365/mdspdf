@@ -23,6 +23,18 @@ pub const TABLE_BORDER_EPSILON: f32 = 0.6;
 pub const MIN_CELL_CONTENT_INTERSECTION_PERCENT: f32 = 0.6;
 pub const TABLE_OVERLAP_THRESHOLD: f32 = 0.01;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableRefinement {
+    /// The proposer has established explicit row and column boundaries.
+    Preserve,
+    /// Keep ruled rows while inferring columns inside coarse cells.
+    Columns,
+    /// Infer wrapped records while retaining the proposed columns.
+    Rows,
+    /// Infer both records and additional columns inside coarse cells.
+    RowsAndColumns,
+}
+
 pub(crate) fn is_diagonal_text_rotation(rotation: RotationDeg) -> bool {
     let rem = rotation.value() % 90.0;
     rem > 10.0 && rem < 80.0
@@ -96,7 +108,7 @@ pub struct TableBorderEntry {
     pub table: Table,
     pub double_rule_ys: Vec<f32>,
     pub used_line_indices: Vec<usize>,
-    pub allow_col_subdivide: bool,
+    pub refinement: TableRefinement,
 }
 
 impl TableBordersCollection {
@@ -113,29 +125,37 @@ impl TableBordersCollection {
                 table: g.table,
                 double_rule_ys: g.double_rule_ys,
                 used_line_indices: g.used_line_indices,
-                allow_col_subdivide: true,
+                refinement: TableRefinement::RowsAndColumns,
             });
         }
         col
     }
 
     pub fn push_table(&mut self, table: Table) {
-        let allow_col_subdivide = !table.is_borderless;
+        let refinement = if table.is_borderless {
+            TableRefinement::Rows
+        } else {
+            TableRefinement::RowsAndColumns
+        };
         self.push_entry(TableBorderEntry {
             table,
             double_rule_ys: Vec::new(),
             used_line_indices: Vec::new(),
-            allow_col_subdivide,
+            refinement,
         });
     }
 
     pub fn push_non_overlapping(&mut self, table: Table, double_rule_ys: Vec<f32>) -> bool {
-        let allow_col_subdivide = !table.is_borderless;
+        let refinement = if table.is_borderless {
+            TableRefinement::Rows
+        } else {
+            TableRefinement::RowsAndColumns
+        };
         self.push_non_overlapping_entry(TableBorderEntry {
             table,
             double_rule_ys,
             used_line_indices: Vec::new(),
-            allow_col_subdivide,
+            refinement,
         })
     }
 
@@ -433,7 +453,7 @@ fn push_detected_grid(collection: &mut TableBordersCollection, grid: grid::Detec
         table: grid.table,
         double_rule_ys: grid.double_rule_ys,
         used_line_indices: grid.used_line_indices,
-        allow_col_subdivide: true,
+        refinement: TableRefinement::RowsAndColumns,
     });
 }
 
@@ -668,7 +688,11 @@ fn push_cluster_tables(
             table: item.table,
             double_rule_ys: item.double_rule_ys,
             used_line_indices: item.used_line_indices,
-            allow_col_subdivide,
+            refinement: if allow_col_subdivide {
+                TableRefinement::RowsAndColumns
+            } else {
+                TableRefinement::Rows
+            },
         });
     }
 }

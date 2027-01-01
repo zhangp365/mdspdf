@@ -156,7 +156,9 @@ impl RegionProposer for CaptionedFigureProposer {
         if !config.detect_figures() {
             return Vec::new();
         }
-        caption_region::propose_caption_figures(features)
+        let mut regions = caption_region::propose_caption_figures(features);
+        regions.extend(caption_region::propose_image_table_regions(features));
+        regions
             .into_iter()
             .enumerate()
             .map(|(i, bbox)| RegionProposal {

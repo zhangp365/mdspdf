@@ -114,7 +114,7 @@ pub(crate) fn prepare_page_decorations_and_grids(
             .iter()
             .any(|&idx| used_lines.get(idx).copied().unwrap_or(false))
     });
-    let raw_grids = if grids_affected {
+    let mut raw_grids = if grids_affected {
         grid::detect_page_grids_with_spans(
             filtered.page,
             filtered.page_box,
@@ -126,8 +126,10 @@ pub(crate) fn prepare_page_decorations_and_grids(
     } else {
         initial_raw
     };
-    let (detected_grids, rejected_chart_grids, one_cell_frames) =
+    grid::complete_shaded_grids(filtered, &coalesced_rects, &mut raw_grids);
+    let (mut detected_grids, rejected_chart_grids, one_cell_frames) =
         partition_detected_grids(filtered, raw_grids, &coalesced_rects);
+    grid::refine_cell_geometry(&mut detected_grids, &coalesced_rects, &filtered.spans);
     let framed_chart_boxes = collect_framed_chart_boxes(filtered, &one_cell_frames, &rect_frames);
     PreparedPageGrid {
         used_lines,
@@ -177,7 +179,7 @@ fn derive_protected_form_rules(
             && r.bbox.width().0 >= 40.0
             && r.bbox.height().0 >= 40.0
     });
-    if !has_outline || raw_grids.is_empty() {
+    if raw_grids.is_empty() {
         return Vec::new();
     }
     let mut protected = vec![false; filtered.lines.len()];
@@ -193,13 +195,26 @@ fn derive_protected_form_rules(
         {
             continue;
         }
-        let matches_outline = filtered.rects.iter().any(|r| {
-            matches!(r.geometry, FillGeometry::OpaqueApprox)
-                && g.table.bbox.intersection_percent(r.bbox) > 0.95
-                && r.bbox.area() < g.table.bbox.area() * 1.25
-        });
-        if matches_outline {
-            for &idx in &g.used_line_indices {
+        let matches_outline = has_outline
+            && filtered.rects.iter().any(|r| {
+                matches!(r.geometry, FillGeometry::OpaqueApprox)
+                    && g.table.bbox.intersection_percent(r.bbox) > 0.95
+                    && r.bbox.area() < g.table.bbox.area() * 1.25
+            });
+        for &idx in &g.used_line_indices {
+            let line = &filtered.lines[idx];
+            let bounds = line.bbox();
+            let is_cell_wall = g.table.row_count() >= 2
+                && g.table.col_count() >= 2
+                && line.orientation == crate::model::LineOrientation::Horizontal
+                && g.table
+                    .y_coords
+                    .iter()
+                    .any(|&y| (y - bounds.center().1.0).abs() <= 1.5)
+                && [bounds.left.0, bounds.right.0]
+                    .iter()
+                    .all(|&x| g.table.x_coords.iter().any(|&wall| (wall - x).abs() <= 1.5));
+            if matches_outline || is_cell_wall {
                 protected[idx] = true;
             }
         }

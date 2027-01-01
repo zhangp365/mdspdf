@@ -33,6 +33,9 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
     if is_checkmark_matrix(table, spans) {
         return false;
     }
+    if has_clipped_diagram_labels(table, spans) {
+        return true;
+    }
     let has_axis_ticks = has_x_axis_ticks(table, spans) || has_y_axis_ticks(table, spans);
     let has_fig_cap = has_nearby_figure_caption(table.bbox, spans);
     let profile = inspect_grid_content(table, spans, line_arts);
@@ -71,6 +74,37 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return true;
     }
     has_bars_or_area && (profile.occupied_ratio < 0.55 || profile.all_numeric)
+}
+
+/// Grid fragments in drawings often cut through nearby labels rather than
+/// enclosing records. Two alphabetic labels crossing the outer walls are strong
+/// evidence that those walls belong to a drawing, unless a table caption proves
+/// that this is a separately identified data region.
+fn has_clipped_diagram_labels(table: &Table, spans: &[StyledSpan]) -> bool {
+    if table.col_count() > 4 || has_nearby_table_caption(table.bbox, spans) {
+        return false;
+    }
+    let b = table.bbox;
+    let mut clipped = 0;
+    let mut has_word = false;
+    for s in spans {
+        let sb = s.bbox;
+        let y = sb.center().1.0;
+        if y >= b.bottom.0
+            && y <= b.top.0
+            && sb.right.0.min(b.right.0) - sb.left.0.max(b.left.0) > 1.5
+            && (sb.left.0 < b.left.0 - 1.5 || sb.right.0 > b.right.0 + 1.5)
+            && s.text.chars().filter(|c| c.is_alphanumeric()).count() >= 3
+            && s.text.chars().any(char::is_alphabetic)
+        {
+            clipped += 1;
+            has_word |= s.text.chars().filter(|c| c.is_alphabetic()).count() >= 3;
+            if clipped >= 2 && has_word {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn looks_like_ic_pinout_diagram(table: &Table, spans: &[StyledSpan]) -> bool {

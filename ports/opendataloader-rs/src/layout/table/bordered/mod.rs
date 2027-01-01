@@ -118,6 +118,12 @@ pub(super) fn process_table_borders_with_depth(
             &mut remaining_items,
         );
     }
+    cell_assign::recover_continuation_labels(
+        collection,
+        &mut remaining_items,
+        &mut cell_buckets,
+        &mut table_raw_items,
+    );
     if touched_order.is_empty() {
         return TableProcessOutput {
             emitted_nodes: Vec::new(),
@@ -153,7 +159,7 @@ fn finalize_extracted_tables(
         let finalized = cell_assign::finalize_single_table(
             entry.table,
             &entry.double_rule_ys,
-            entry.allow_col_subdivide,
+            entry.refinement,
             entry.buckets,
             &entry.raw_items,
             collection,

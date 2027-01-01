@@ -574,6 +574,35 @@ pub(super) fn looks_like_chart_candidate(
     page_spans: &[StyledSpan],
     rects: &[FilledRect],
 ) -> bool {
+    // A compact schema with several aligned numeric records is stronger evidence
+    // than cell background fills, which otherwise resemble horizontal bars.
+    let numeric_schema = cols.len() >= 3
+        && bands.iter().take(2).any(|band| {
+            band.raw_tokens
+                .iter()
+                .filter(|token| {
+                    token.is_bold && token.text.chars().filter(|c| c.is_alphabetic()).count() >= 3
+                })
+                .count()
+                >= 3
+        })
+        && bands
+            .iter()
+            .skip(1)
+            .filter(|band| {
+                band.raw_tokens
+                    .iter()
+                    .filter(|token| looks_numeric_or_quantity_cell(token.text.trim()))
+                    .count()
+                    >= 3
+            })
+            .count()
+            >= 3
+        && cell_fill_ratio(bands, cols) >= 0.7
+        && has_column_alignment(bands, cols);
+    if numeric_schema {
+        return false;
+    }
     // Header/bottom shading can resemble three horizontal bars, especially on
     // sparse comparison matrices. Repeated check cells with labelled rows are
     // stronger table evidence than those fills.
@@ -623,6 +652,7 @@ pub(super) fn expand_spans_by_wide_gaps(
     for span in spans {
         if span.is_empty()
             || span.is_whitespace_only()
+            || (10.0..170.0).contains(&span.rotation.value().rem_euclid(180.0))
             || is_background_overlay_span(span, spans, median_h)
             || overlaps_collection(span.bbox, existing)
         {
@@ -995,6 +1025,62 @@ pub(super) fn refine_cols_with_header_runs(
             if clear_left && clear_right {
                 cols[best_idx].left = cols[best_idx].left.min(run.bbox.left.0);
                 cols[best_idx].right = cols[best_idx].right.max(run.bbox.right.0);
+            }
+        }
+    }
+}
+
+/// Body values may be narrower than their leaf headers. Use ordinary word gaps
+/// to recover those labels before locating the final gutters. Spanning parent
+/// labels cover several body-column centers and do not constrain leaf columns.
+pub(super) fn refine_cols_with_compact_header_groups(
+    cols: &mut [ColInterval],
+    header: &[RowBand],
+    body: &[RowBand],
+) {
+    if cols.len() < 6
+        || header.len() < 2
+        || body
+            .iter()
+            .filter(|b| count_occupied_cols(b, cols) + 1 >= cols.len())
+            .count()
+            < 3
+    {
+        return;
+    }
+    for band in header {
+        let mut groups: Vec<BBox> = Vec::new();
+        for token in &band.raw_tokens {
+            if let Some(last) = groups.last_mut()
+                && token.bbox.left.0 - last.right.0 <= band.font_size * 0.5
+            {
+                *last = last.union(token.bbox);
+            } else {
+                groups.push(token.bbox);
+            }
+        }
+        for group in groups {
+            if cols
+                .iter()
+                .filter(|c| c.center() >= group.left.0 && c.center() <= group.right.0)
+                .count()
+                >= 2
+            {
+                continue;
+            }
+            let center = group.center().0.0;
+            let Some((index, _)) = cols.iter().enumerate().min_by(|(_, a), (_, b)| {
+                (a.center() - center)
+                    .abs()
+                    .total_cmp(&(b.center() - center).abs())
+            }) else {
+                continue;
+            };
+            if (index == 0 || group.left.0 > cols[index - 1].right + 1.5)
+                && (index + 1 == cols.len() || group.right.0 < cols[index + 1].left - 1.5)
+            {
+                cols[index].left = cols[index].left.min(group.left.0);
+                cols[index].right = cols[index].right.max(group.right.0);
             }
         }
     }

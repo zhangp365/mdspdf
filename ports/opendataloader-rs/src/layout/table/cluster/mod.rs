@@ -14,6 +14,8 @@ use crate::model::{
 
 mod assemble;
 mod borderless;
+mod captioned_cells;
+mod captioned_ruled;
 mod columns;
 mod compact;
 mod multirow;
@@ -34,6 +36,8 @@ use ruled_rules::*;
 use validation::*;
 
 pub(super) use borderless::looks_numeric_or_quantity_cell;
+pub(crate) use captioned_cells::detect_dense as detect_captioned_dense_page_tables;
+pub(crate) use captioned_ruled::detect_captioned_text_tables;
 pub(super) use columns::split_span_by_wide_gaps;
 pub(super) use validation::best_alignment_ratio;
 

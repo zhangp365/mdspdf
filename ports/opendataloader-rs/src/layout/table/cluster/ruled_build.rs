@@ -102,7 +102,51 @@ pub(super) fn extract_ruled_columns(
         return None;
     }
     refine_cols_with_header_runs(&mut cols, raw_header, sub_rules);
+    refine_cols_with_compact_header_groups(&mut cols, raw_header, raw_body);
     insert_missing_header_cols(&mut cols, raw_header, sub_rules);
+    if !cols_have_valid_gaps(bands, &cols, true)
+        && let [header] = raw_header
+        && header.raw_tokens.iter().all(|token| {
+            let text = token.text.trim();
+            text.chars().count() <= 24 && text.chars().filter(|c| c.is_alphabetic()).count() >= 2
+        })
+        && raw_body
+            .iter()
+            .filter(|band| {
+                band.raw_tokens
+                    .iter()
+                    .filter(|token| looks_numeric_or_quantity_cell(token.text.trim()))
+                    .count()
+                    >= 3
+            })
+            .count()
+            >= 3
+    {
+        let mut schema = merge_x_intervals(
+            header
+                .raw_tokens
+                .iter()
+                .map(|token| (token.bbox.left.0, token.bbox.right.0))
+                .collect(),
+        );
+        for run in raw_body.iter().flat_map(|band| &band.runs) {
+            if looks_numeric_or_quantity_cell(run.text.trim()) {
+                continue;
+            }
+            if let Some((index, _)) = schema.iter().enumerate().min_by(|(_, a), (_, b)| {
+                (a.center() - run.bbox.center().0.0)
+                    .abs()
+                    .total_cmp(&(b.center() - run.bbox.center().0.0).abs())
+            }) && index < 2
+            {
+                schema[index].left = schema[index].left.min(run.bbox.left.0);
+                schema[index].right = schema[index].right.max(run.bbox.right.0);
+            }
+        }
+        if (4..=16).contains(&schema.len()) && cols_have_valid_gaps(bands, &schema, true) {
+            cols = schema;
+        }
+    }
     Some(cols)
 }
 
@@ -828,6 +872,7 @@ pub(super) fn group_bands_by_rules(
     let mut group_spans: Vec<GroupRowSpan> = Vec::new();
     let mut header_rows = 1usize;
     let mut non_empty_slots = 0usize;
+    let parameter_rows = has_dense_numeric_records(bands, cols.len());
 
     for pair in segment.windows(2) {
         let upper_y = pair[0].y;
@@ -868,6 +913,7 @@ pub(super) fn group_bands_by_rules(
             &mut grouped,
             &mut y_coords,
             &mut group_spans,
+            parameter_rows,
         );
     }
     (grouped, y_coords, header_rows, group_spans)
@@ -914,7 +960,23 @@ fn append_body_rule_slot(
     grouped: &mut Vec<RowBand>,
     y_coords: &mut Vec<f32>,
     group_spans: &mut Vec<GroupRowSpan>,
+    parameter_rows: bool,
 ) {
+    if parameter_rows
+        && slot_bands.len() >= 2
+        && slot_bands
+            .iter()
+            .all(|band| is_shared_parameter_record(band, cols))
+    {
+        append_owned_slot_records(
+            slot_bands.iter().map(|b| (*b).clone()).collect(),
+            upper_y,
+            lower_y,
+            grouped,
+            y_coords,
+        );
+        return;
+    }
     if slot_bands.len() >= 2 && should_split_slot_into_records(slot_bands, cols) {
         let start_row = grouped.len();
         let (mut records, spans_in_slot) =
@@ -928,6 +990,25 @@ fn append_body_rule_slot(
         grouped.push(merge_row_band_slice(slot_bands));
         y_coords.push(lower_y);
     }
+}
+
+fn is_shared_parameter_record(band: &RowBand, cols: &[ColInterval]) -> bool {
+    let left = (cols[1].right + cols[2].left) * 0.5;
+    let right = cols.last().unwrap().right;
+    let mut label_chars = 0;
+    let mut value: Option<BBox> = None;
+    for token in &band.raw_tokens {
+        if token.bbox.center().0.0 < left {
+            label_chars += token.text.chars().filter(|c| c.is_alphabetic()).count();
+        } else {
+            value = Some(value.map_or(token.bbox, |b| b.union(token.bbox)));
+        }
+    }
+    (2..=48).contains(&label_chars)
+        && value.is_some_and(|b| {
+            b.width().0 < (right - left) * 0.65
+                && (b.center().0.0 - (left + right) * 0.5).abs() <= band.font_size * 1.5
+        })
 }
 
 pub(super) fn should_split_slot_into_records(
@@ -972,7 +1053,24 @@ pub(super) fn should_split_slot_into_records(
 pub(super) fn occupied_col_indices(band: &RowBand, cols: &[ColInterval]) -> Vec<usize> {
     cols.iter()
         .enumerate()
-        .filter_map(|(idx, &col)| band_occupies_col(band, col).then_some(idx))
+        .filter_map(|(idx, col)| {
+            // Header text extents leave gutters inside real cells. A centered
+            // shared value in such a gutter is still a value-bearing record.
+            let left = if idx == 0 {
+                col.left
+            } else {
+                (cols[idx - 1].right + col.left) * 0.5
+            };
+            let right = if idx + 1 == cols.len() {
+                col.right
+            } else {
+                (col.right + cols[idx + 1].left) * 0.5
+            };
+            band.runs
+                .iter()
+                .any(|r| r.bbox.right.0 > left + 1.0 && r.bbox.left.0 < right - 1.0)
+                .then_some(idx)
+        })
         .collect()
 }
 

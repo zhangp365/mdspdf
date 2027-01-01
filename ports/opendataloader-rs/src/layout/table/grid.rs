@@ -5,6 +5,8 @@
 use crate::model::{
     BBox, CellId, LineOrientation, PageIndex, StyledSpan, Table, TableCell, TableRow, VectorLine,
 };
+mod shaded_columns;
+pub(crate) use shaded_columns::{complete_shaded_grids, refine_cell_geometry};
 
 const MAX_LINE_WIDTH: f32 = 5.0;
 const MIN_GRID_LINE_LENGTH: f32 = 1.0;
@@ -34,6 +36,7 @@ pub struct DetectedGrid {
     pub table: Table,
     pub double_rule_ys: Vec<f32>,
     pub used_line_indices: Vec<usize>,
+    pub refinement: super::TableRefinement,
 }
 
 #[derive(Clone, Debug)]
@@ -202,7 +205,8 @@ pub fn detect_page_grids_with_spans(
     let merged_h = merge_collinear_segments(raw_h);
     let merged_v = merge_collinear_segments(raw_v);
     let (h_lines, double_rules) = collapse_double_rules(merged_h, true);
-    let (v_lines, _) = collapse_double_rules(merged_v, false);
+    let (mut v_lines, _) = collapse_double_rules(merged_v, false);
+    discard_padding_stubs(&mut v_lines, spans);
     let components = build_connected_components(h_lines, v_lines, spans);
 
     let mut grids = Vec::new();
@@ -220,6 +224,41 @@ pub fn detect_page_grids_with_spans(
     }
     sort_detected_grids(&mut grids);
     PageGridResult { grids, used_lines }
+}
+
+/// Filled paragraph padding can be emitted as short, thick vertical rules next
+/// to a real cell wall. They must not introduce a column through wrapped cells.
+fn discard_padding_stubs(vertical: &mut Vec<AxisSegment>, spans: &[StyledSpan]) {
+    if spans.is_empty() {
+        return;
+    }
+    let keep: Vec<bool> = vertical
+        .iter()
+        .map(|stub| {
+            !vertical.iter().any(|wall| {
+                let gap = (stub.axis - wall.axis).abs();
+                gap > COORD_SNAP_TOL
+                    && gap <= 8.0
+                    && wall.len() >= stub.len() * 5.0
+                    && wall.lo <= stub.lo + 1.0
+                    && wall.hi >= stub.hi - 1.0
+                    && !spans.iter().any(|s| {
+                        let (x, y) = s.bbox.center();
+                        !s.is_whitespace_only()
+                            && x.0 > stub.axis.min(wall.axis)
+                            && x.0 < stub.axis.max(wall.axis)
+                            && y.0 >= stub.lo
+                            && y.0 <= stub.hi
+                    })
+            })
+        })
+        .collect();
+    let mut index = 0;
+    vertical.retain(|_| {
+        let retained = keep[index];
+        index += 1;
+        retained
+    });
 }
 
 fn recover_open_grid(
@@ -1075,6 +1114,7 @@ fn build_detected_grid_with_axes(
         table,
         double_rule_ys,
         used_line_indices,
+        refinement: super::TableRefinement::RowsAndColumns,
     })
 }
 

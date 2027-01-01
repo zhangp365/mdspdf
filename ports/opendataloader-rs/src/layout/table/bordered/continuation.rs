@@ -1,9 +1,29 @@
 use super::header_detect::is_numeric_value;
+use crate::layout::caption::{self, CaptionKind};
 use crate::model::{
     BBox, CellId, LayoutNode, LineArtNode, NodeId, PageIndex, Table, TableCell, TableCellKind,
     TablePageSegment,
 };
 use std::collections::HashMap;
+
+#[derive(PartialEq, Eq)]
+struct TableNumber(String);
+
+fn linked_table_numbers(pages: &[Vec<LayoutNode>]) -> HashMap<NodeId, TableNumber> {
+    pages
+        .iter()
+        .flatten()
+        .filter_map(|node| {
+            let LayoutNode::Caption(caption) = node else {
+                return None;
+            };
+            let id = caption.linked_content_id?;
+            let text = caption.paragraph.text();
+            let label = caption::parse_caption_label(&text)?;
+            (label.kind == CaptionKind::Table).then(|| (id, TableNumber(label.number.to_owned())))
+        })
+        .collect()
+}
 
 const NEIGHBOUR_TABLE_WIDTH_EPS: f32 = 6.0;
 const NEIGHBOUR_TABLE_WIDTH_RATIO: f32 = 0.025;
@@ -20,6 +40,7 @@ pub fn check_neighbor_tables_with_page_boxes(
     page_boxes: &[Option<BBox>],
 ) {
     clear_table_neighbor_links(pages);
+    let table_numbers = linked_table_numbers(pages);
     let mut prev_pos: Option<(usize, usize)> = None;
     let mut saw_continuation_marker = false;
     for page_idx in 0..pages.len() {
@@ -32,13 +53,20 @@ pub fn check_neighbor_tables_with_page_boxes(
                     {
                         let prev_box = page_boxes.get(pp).copied().flatten();
                         let curr_box = page_boxes.get(page_idx).copied().flatten();
-                        if is_continuation_table_pair(
-                            prev,
-                            curr,
-                            prev_box,
-                            curr_box,
-                            saw_continuation_marker,
-                        ) {
+                        let numbers_conflict = prev
+                            .id
+                            .and_then(|id| table_numbers.get(&id))
+                            .zip(curr.id.and_then(|id| table_numbers.get(&id)))
+                            .is_some_and(|(a, b)| a != b);
+                        if !numbers_conflict
+                            && is_continuation_table_pair(
+                                prev,
+                                curr,
+                                prev_box,
+                                curr_box,
+                                saw_continuation_marker,
+                            )
+                        {
                             let prev_id = prev.id;
                             let curr_id = curr.id;
                             if let LayoutNode::Table(prev_mut) = &mut pages[pp][pi] {
@@ -273,20 +301,30 @@ fn is_continuation_table_marker(node: &LayoutNode) -> bool {
         _ => return false,
     };
     let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+    if trimmed.is_empty() {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
+    let continued_caption = caption::parse_caption_label(trimmed)
+        .is_some_and(|label| label.kind == CaptionKind::Table)
+        && (lower.contains("(continued)") || lower.contains("(cont.)"));
+    if trimmed.chars().count() > 40 {
+        return continued_caption;
+    }
     trimmed.starts_with("续表")
         || trimmed.starts_with("接上表")
+        || trimmed.contains("接上页")
+        || trimmed.ends_with("见下页")
         || trimmed.contains("（续）")
         || trimmed.contains("(续)")
         || lower.contains("(continued)")
         || lower.contains("(cont.)")
         || lower == "continued"
+        || lower == "continued on next page"
 }
 
 pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
+    let table_numbers = linked_table_numbers(pages);
     let mut head_locations: HashMap<NodeId, (usize, usize, NodeId)> = HashMap::new();
     let mut to_remove: Vec<Vec<usize>> = vec![Vec::new(); pages.len()];
     for page_idx in 0..pages.len() {
@@ -311,7 +349,11 @@ pub fn merge_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
                     unreachable!();
                 };
                 if let LayoutNode::Table(head_table) = &mut pages[head_page][head_idx] {
-                    append_continuation_table(head_table, curr_table);
+                    let same_number = table_numbers
+                        .get(&head_id)
+                        .zip(curr_id.and_then(|id| table_numbers.get(&id)))
+                        .is_some_and(|(a, b)| a == b);
+                    append_continuation_table(head_table, curr_table, same_number);
                 }
                 if let Some(cid) = curr_id {
                     head_locations.insert(cid, (head_page, head_idx, head_id));
@@ -351,7 +393,7 @@ fn dummy_empty_node(page: PageIndex) -> LayoutNode {
     })
 }
 
-fn append_continuation_table(head: &mut Table, mut curr: Table) {
+fn append_continuation_table(head: &mut Table, mut curr: Table, same_number: bool) {
     let refines_header = header_refines_to(head, &curr);
     refine_continuation_header(head, &curr);
     ensure_table_coords(head);
@@ -360,7 +402,9 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
         head.page_segments.push(head.to_single_page_segment());
     }
     let mut skip_rows = repeated_header_prefix_rows(head, &curr);
-    if skip_rows == 0 && try_merge_split_first_row(head, &mut curr) {
+    if same_number && skip_rows > 0 && try_merge_captioned_text_row(head, &mut curr, skip_rows) {
+        skip_rows += 1;
+    } else if skip_rows == 0 && try_merge_split_first_row(head, &mut curr) {
         skip_rows = 1;
     }
     let body_has_row_headers = head_body_has_row_headers(head);
@@ -381,9 +425,15 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     }
     let curr_segments = extract_kept_segments(&curr, skip_rows, row_offset);
     let mut old_to_new_cell: HashMap<usize, CellId> = HashMap::new();
+    if skip_rows > 0 || (!curr.rows[0].is_header_row && head.cells.iter().any(|c| c.row_span > 1)) {
+        carry_continuing_row_labels(head, &curr, skip_rows, same_number, &mut old_to_new_cell);
+    }
 
     for (old_idx, mut cell) in curr.cells.into_iter().enumerate() {
         if cell.row < skip_rows {
+            continue;
+        }
+        if old_to_new_cell.contains_key(&old_idx) {
             continue;
         }
         if cell.row == 0
@@ -424,6 +474,63 @@ fn append_continuation_table(head: &mut Table, mut curr: Table) {
     }
     head.end_page = curr.end_page;
     head.next_table_id = curr.next_table_id;
+}
+
+fn carry_continuing_row_labels(
+    head: &mut Table,
+    curr: &Table,
+    first_row: usize,
+    same_number: bool,
+    mapping: &mut HashMap<usize, CellId>,
+) {
+    if head.col_count() < 3 || first_row >= curr.row_count() || head.rows.is_empty() {
+        return;
+    }
+    let last = head.row_count() - 1;
+    for col in 0..head.col_count() - 1 {
+        let (Some(before_id), Some(after_id)) =
+            (head.cell_id_at(last, col), curr.cell_id_at(first_row, col))
+        else {
+            continue;
+        };
+        let before = &head.cells[before_id.index()];
+        let after = &curr.cells[after_id.index()];
+        if before.col != col
+            || after.col != col
+            || after.row != first_row
+            || before.col_span != 1
+            || after.col_span != 1
+            || before.row + before.row_span != head.row_count()
+        {
+            continue;
+        }
+        let previous = before.text();
+        let incoming = after.text();
+        let previous = previous.trim();
+        let incoming = incoming.trim();
+        let continues = if incoming.is_empty() {
+            (before.row_span >= 2 && after.row_span >= 2) || (same_number && col == 0)
+        } else {
+            incoming.chars().next().is_some_and(char::is_lowercase)
+                && !previous.ends_with(['.', '。', ';', '；', ':', '：'])
+        };
+        let identified_label = same_number
+            && col == 0
+            && incoming.is_empty()
+            && previous.chars().any(char::is_alphabetic);
+        if !continues
+            || (!identified_label && previous.chars().count() < 24)
+            || is_numeric_value(previous)
+        {
+            continue;
+        }
+        head.cells[before_id.index()].row_span += after.row_span;
+        append_cell_contents(
+            &mut head.cells[before_id.index()].contents,
+            after.contents.clone(),
+        );
+        mapping.insert(after_id.index(), before_id);
+    }
 }
 
 fn header_refines_to(head: &Table, curr: &Table) -> bool {
@@ -493,6 +600,72 @@ fn ensure_table_coords(table: &mut Table) {
     {
         table.recalculate_coords_from_cells();
     }
+}
+
+fn try_merge_captioned_text_row(head: &mut Table, curr: &mut Table, row: usize) -> bool {
+    if head.col_count() != 2 || curr.col_count() != 2 || row >= curr.row_count() {
+        return false;
+    }
+    let last = head.row_count().saturating_sub(1);
+    if head.rows.get(last).is_none_or(|r| r.is_header_row) {
+        return false;
+    }
+    let Some(label) = curr.cell_at(row, 0) else {
+        return false;
+    };
+    let label_text = label.text();
+    if !label_text.trim().is_empty() {
+        let previous = head
+            .cell_at(last, 0)
+            .map(TableCell::text)
+            .unwrap_or_default();
+        if !label_text
+            .trim()
+            .chars()
+            .next()
+            .is_some_and(char::is_lowercase)
+            || previous.trim().is_empty()
+            || previous.trim().ends_with(['.', '。', ';', '；', ':', '：'])
+        {
+            return false;
+        }
+    }
+    for col in 0..2 {
+        let (Some(before), Some(after)) = (head.cell_at(last, col), curr.cell_at(row, col)) else {
+            return false;
+        };
+        if before.row != last
+            || after.row != row
+            || before.row_span != 1
+            || after.row_span != 1
+            || before.col_span != 1
+            || after.col_span != 1
+        {
+            return false;
+        }
+    }
+    let before_text = head
+        .cell_at(last, 1)
+        .map(TableCell::text)
+        .unwrap_or_default();
+    let after_text = curr
+        .cell_at(row, 1)
+        .map(TableCell::text)
+        .unwrap_or_default();
+    if before_text.chars().count() < 24
+        || after_text.chars().count() < 24
+        || is_numeric_value(before_text.trim())
+        || is_numeric_value(after_text.trim())
+    {
+        return false;
+    }
+    for col in 0..2 {
+        let from = curr.cell_id_at(row, col).unwrap();
+        let to = head.cell_id_at(last, col).unwrap();
+        let contents = std::mem::take(&mut curr.cells[from.index()].contents);
+        append_cell_contents(&mut head.cells[to.index()].contents, contents);
+    }
+    true
 }
 
 fn try_merge_split_first_row(head: &mut Table, curr: &mut Table) -> bool {
@@ -734,7 +907,8 @@ fn rows_match_header_block(
     if head_start + count > head.row_count() || curr_start + count > curr.row_count() {
         return false;
     }
-    let mut matched_non_empty = false;
+    let mut matched_non_empty = 0;
+    let mut has_missing_header = false;
     for offset in 0..count {
         let hr = head_start + offset;
         let cr = curr_start + offset;
@@ -754,15 +928,22 @@ fn rows_match_header_block(
                 let ht = normalize_cell_text(&hc.text());
                 let ct = normalize_cell_text(&cc.text());
                 if ht != ct {
-                    return false;
+                    if (ht.is_empty() || ct.is_empty())
+                        && head.rows[hr].is_header_row
+                        && curr.rows[cr].is_header_row
+                    {
+                        has_missing_header = true;
+                    } else {
+                        return false;
+                    }
                 }
-                if !ht.is_empty() {
-                    matched_non_empty = true;
+                if !ht.is_empty() && ht == ct {
+                    matched_non_empty += 1;
                 }
             }
         }
     }
-    matched_non_empty
+    matched_non_empty >= if has_missing_header { 2 } else { 1 }
 }
 
 fn any_rowspan_crosses(table: &Table, split_row: usize) -> bool {

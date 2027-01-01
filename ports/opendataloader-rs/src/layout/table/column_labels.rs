@@ -241,7 +241,7 @@ fn build_summary_row_proposal(
                 table,
                 double_rule_ys: Vec::new(),
                 used_line_indices: Vec::new(),
-                allow_col_subdivide: false,
+                refinement: super::TableRefinement::Rows,
             }),
             rotated: None,
             is_one_cell: false,

@@ -835,7 +835,11 @@ pub(super) fn split_grouped_slot_with_multirow(
             .filter(|b| band_occupies_col(b, col_interval))
             .count();
         let cand_hits = candidates.iter().filter(|(o, _)| o.contains(&col)).count();
-        if prim_hits == 0 && cand_hits == 1 {
+        let wrapped_label = col == 0
+            && prim_hits + cand_hits >= 1
+            && (prim_hits + cand_hits) * 2 <= primary.len()
+            && is_compact_group_label(slot_bands, col_interval);
+        if (prim_hits == 0 && cand_hits == 1) || wrapped_label {
             group_spans.push(GroupRowSpan {
                 start_row,
                 row_span: primary.len(),
@@ -861,6 +865,32 @@ pub(super) fn split_grouped_slot_with_multirow(
         }
     }
     (primary, group_spans)
+}
+
+fn is_compact_group_label(bands: &[&RowBand], column: ColInterval) -> bool {
+    let mut bounds: Option<BBox> = None;
+    let mut font = 0.0_f32;
+    for token in bands.iter().flat_map(|b| &b.raw_tokens).filter(|t| {
+        let x = t.bbox.center().0.0;
+        x >= column.left && x <= column.right
+    }) {
+        if looks_numeric_cell(token.text.trim()) {
+            return false;
+        }
+        bounds = Some(bounds.map_or(token.bbox, |b| b.union(token.bbox)));
+        font = font.max(token.font_size);
+    }
+    let top = bands
+        .iter()
+        .map(|b| b.top_y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = bands
+        .iter()
+        .map(|b| b.bottom_y)
+        .fold(f32::INFINITY, f32::min);
+    bounds.is_some_and(|b| {
+        b.height().0 <= font * 3.5 && (b.center().1.0 - (top + bottom) * 0.5).abs() <= font * 1.5
+    })
 }
 
 pub(super) fn merge_centered_body_sandwich_records(
@@ -947,6 +977,9 @@ pub(super) fn merge_bimodal_multiline_records(
         return;
     }
     let body = &bands[header_rows..];
+    if has_dense_numeric_records(body, cols.len()) {
+        return;
+    }
     let Some(limit) = compute_bimodal_wrap_gap_limit(body) else {
         return;
     };
