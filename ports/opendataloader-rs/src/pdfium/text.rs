@@ -46,6 +46,7 @@ struct OpenSpan {
     last_origin: (Pt, Pt),
     last_bbox: BBox,
     last_loose_bbox: BBox,
+    max_intra_loose_gap: f32,
     pending_spaces: usize,
     last_object: TextObjectId,
 }
@@ -171,6 +172,15 @@ impl SpanCollector {
         open.span.bbox = open.span.bbox.union(sample.bbox);
         open.span.loose_bbox = open.span.loose_bbox.union(sample.loose_bbox);
         open.span.char_count += 1;
+        if open.pending_spaces == 0 {
+            let angle = open.span.rotation.0.to_radians();
+            let (sin_a, cos_a) = angle.sin_cos();
+            let intra_loose =
+                directional_gap(open.last_loose_bbox, sample.loose_bbox, cos_a, sin_a);
+            if intra_loose > open.max_intra_loose_gap {
+                open.max_intra_loose_gap = intra_loose;
+            }
+        }
         open.span.ends_with_pdf_hyphen = sample.is_hyphen;
         open.last_origin = sample.origin;
         open.last_bbox = sample.bbox;
@@ -2172,6 +2182,7 @@ fn start_span(sample: CharSample, style: &CachedObjStyle) -> OpenSpan {
         last_origin: sample.origin,
         last_bbox: sample.bbox,
         last_loose_bbox: sample.loose_bbox,
+        max_intra_loose_gap: 0.0,
         pending_spaces: 0,
         last_object: TextObjectId(style.object as usize),
     }
@@ -2240,12 +2251,13 @@ fn can_append_to_span(open: &OpenSpan, sample: &CharSample, style: &CachedObjSty
         return along <= max_along;
     }
     let gap = directional_gap(open.last_bbox, sample.bbox, cos_a, sin_a);
-    if open.pending_spaces == 0 {
+    if open.pending_spaces == 0 && !style.render_mode.is_invisible() {
         let has_distinct_loose =
             open.last_loose_bbox != open.last_bbox || sample.loose_bbox != sample.bbox;
         if has_distinct_loose {
             let loose_gap = directional_gap(open.last_loose_bbox, sample.loose_bbox, cos_a, sin_a);
-            if loose_gap >= em * 0.095 && gap >= em * 0.07 {
+            let min_word_loose_gap = (open.max_intra_loose_gap * 1.5).max(em * 0.095);
+            if loose_gap >= min_word_loose_gap && gap >= em * 0.07 {
                 return false;
             }
         }

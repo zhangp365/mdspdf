@@ -128,11 +128,36 @@ pub fn sort_with_params(
     if headers.is_empty() && footers.is_empty() && footnotes.is_empty() {
         return sort_body(main_body, beta, density_threshold);
     }
+    let (main_body, trailing_bottom) = split_nodes_below_footnotes(main_body, &footnotes);
     let mut result = sort_nodes_by_y_then_x(headers);
     result.extend(sort_body(main_body, beta, density_threshold));
     result.extend(sort_body(footnotes, beta, density_threshold));
+    result.extend(sort_nodes_by_y_then_x(trailing_bottom));
     result.extend(sort_nodes_by_y_then_x(footers));
     result
+}
+
+fn split_nodes_below_footnotes(
+    main_body: Vec<LayoutNode>,
+    footnotes: &[LayoutNode],
+) -> (Vec<LayoutNode>, Vec<LayoutNode>) {
+    if footnotes.is_empty() {
+        return (main_body, Vec::new());
+    }
+    let min_fn_bottom = footnotes
+        .iter()
+        .map(|n| n.bbox().bottom.0)
+        .fold(f32::INFINITY, f32::min);
+    let mut above = Vec::with_capacity(main_body.len());
+    let mut below = Vec::new();
+    for node in main_body {
+        if node.bbox().top.0 <= min_fn_bottom + 2.0 {
+            below.push(node);
+        } else {
+            above.push(node);
+        }
+    }
+    (above, below)
 }
 
 fn partition_bottom_footnotes(body: Vec<LayoutNode>) -> (Vec<LayoutNode>, Vec<LayoutNode>) {

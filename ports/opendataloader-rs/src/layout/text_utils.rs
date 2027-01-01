@@ -396,10 +396,19 @@ fn has_typographic_word_advance_gap(
 ) -> bool {
     if space_ratio > 0.25
         || font_size <= 0.0
+        || prev.render_mode.is_invisible()
+        || next.render_mode.is_invisible()
         || !has_similar_font_size(prev, next, font_size)
         || matches!(right, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
         || matches!(left, '(' | '[' | '{')
     {
+        return false;
+    }
+    let prev_len = prev.text.trim().chars().count();
+    let next_len = next.text.trim().chars().count();
+    let is_single_nonword_frag =
+        |len: usize, ch: char| len == 1 && !matches!(ch, 'a' | 'A' | 'I') && !ch.is_ascii_digit();
+    if is_single_nonword_frag(prev_len, left) || is_single_nonword_frag(next_len, right) {
         return false;
     }
     let has_distinct_loose =

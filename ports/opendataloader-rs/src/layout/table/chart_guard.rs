@@ -123,7 +123,11 @@ fn has_internal_chart_axis_profile(
     spans: &[StyledSpan],
     profile: &GridContentProfile,
 ) -> bool {
-    if table.row_count() < 5 || table.col_count() < 2 || profile.occupied_ratio >= 0.72 {
+    if table.row_count() < 5
+        || table.col_count() < 2
+        || profile.occupied_ratio >= 0.72
+        || has_multi_column_text_header(table, spans)
+    {
         return false;
     }
     let has_tick_col =
@@ -135,6 +139,37 @@ fn has_internal_chart_axis_profile(
     has_bottom_ticks
         || profile.inside_line_arts >= 1
         || (table.is_borderless && profile.occupied_ratio < 0.58)
+}
+
+fn has_multi_column_text_header(table: &Table, spans: &[StyledSpan]) -> bool {
+    let header_rows = table.rows.len().min(2);
+    for row in &table.rows[..header_rows] {
+        let mut text_cols = 0usize;
+        for col in 0..table.col_count() {
+            if col + 1 >= table.x_coords.len() {
+                break;
+            }
+            let (cl, cr) = (table.x_coords[col], table.x_coords[col + 1]);
+            let has_header_word = spans.iter().any(|sp| {
+                if sp.is_whitespace_only() || !row.bbox.contains_center_of(sp.bbox) {
+                    return false;
+                }
+                let (cx, _) = sp.bbox.center();
+                if cx.0 < cl - 2.0 || cx.0 > cr + 2.0 {
+                    return false;
+                }
+                let alpha = sp.text.chars().filter(|c| c.is_alphabetic()).count();
+                alpha >= 3
+            });
+            if has_header_word {
+                text_cols += 1;
+            }
+        }
+        if text_cols >= 3 {
+            return true;
+        }
+    }
+    false
 }
 
 fn column_has_monotonic_axis_ticks(table: &Table, col: usize, spans: &[StyledSpan]) -> bool {
@@ -180,16 +215,21 @@ fn column_has_monotonic_axis_ticks(table: &Table, col: usize, spans: &[StyledSpa
         .enumerate()
         .map(|(i, (_, v))| (i, v))
         .collect();
-    has_regular_monotonic_run(&indexed)
+    has_regular_descending_run(&indexed)
 }
 
-fn has_regular_monotonic_run(values: &[(usize, f64)]) -> bool {
+/// Vertical chart Y-axis ticks decrease from top to bottom (higher values at top).
+/// Ascending top-to-bottom integer columns (1, 2, 3, ... or 0, 1, 2, ...) are table
+/// row indices or time-series columns, not chart axes.
+fn has_regular_descending_run(values: &[(usize, f64)]) -> bool {
     let mut best_run = 1usize;
     let mut cur_run = 1usize;
     let mut prev_step: Option<f64> = None;
     for pair in values.windows(2) {
         let diff = pair[1].1 - pair[0].1;
-        if diff.abs() < 1e-6 {
+        if diff >= -1e-6 {
+            cur_run = 1;
+            prev_step = None;
             continue;
         }
         let consistent = prev_step.is_none_or(|step| {

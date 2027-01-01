@@ -121,22 +121,83 @@ fn table_swallows_adjacent_prose_column(
     let col0_box = BBox::new(col0_left, table.bbox.bottom.0, col0_right, table.bbox.top.0);
     let lines =
         crate::layout::features::group_spans_into_column_lines(col0_box, &features.filtered.spans);
+    if other_columns_are_numeric_data(features, table) {
+        return false;
+    }
     let mut letters = 0usize;
     let mut sentences = 0usize;
     let mut long_lines = 0usize;
     for line in &lines {
         let alpha = line.text.chars().filter(|c| c.is_alphabetic()).count();
         letters += alpha;
-        sentences += line
-            .text
-            .chars()
-            .filter(|&c| matches!(c, '.' | '。'))
-            .count();
+        sentences += count_sentence_terminators(&line.text);
         if alpha >= 14 {
             long_lines += 1;
         }
     }
     letters >= 140 && long_lines >= 6 && sentences >= 3
+}
+
+fn count_sentence_terminators(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut count = 0usize;
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '。' {
+            count += 1;
+            continue;
+        }
+        if ch != '.' {
+            continue;
+        }
+        let prev = i.checked_sub(1).and_then(|j| chars.get(j).copied());
+        let prev2 = i.checked_sub(2).and_then(|j| chars.get(j).copied());
+        let next = chars.get(i + 1).copied();
+        // Skip decimals like "3.5"
+        if prev.is_some_and(|c| c.is_ascii_digit()) && next.is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        // Skip initialisms/abbreviations like "U.S." or "A.B."
+        let is_single_cap_initial = prev.is_some_and(|c| c.is_ascii_uppercase())
+            && prev2.is_none_or(|c| !c.is_alphabetic());
+        if is_single_cap_initial {
+            continue;
+        }
+        if next.is_none_or(|c| c.is_whitespace()) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn other_columns_are_numeric_data(
+    features: &PageFeatures<'_>,
+    table: &crate::model::Table,
+) -> bool {
+    if table.col_count() < 2 || table.x_coords.len() < 3 {
+        return false;
+    }
+    let data_box = BBox::new(
+        table.x_coords[1],
+        table.bbox.bottom.0,
+        *table.x_coords.last().unwrap(),
+        table.bbox.top.0,
+    );
+    let mut total_cells = 0usize;
+    let mut numeric_cells = 0usize;
+    for span in &features.filtered.spans {
+        if span.is_whitespace_only() || !data_box.contains_center_of(span.bbox) {
+            continue;
+        }
+        let t = span.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        total_cells += 1;
+        if t.chars().count() <= 18 && t.chars().any(|c| c.is_ascii_digit()) {
+            numeric_cells += 1;
+        }
+    }
+    numeric_cells >= 6 && numeric_cells * 10 >= total_cells * 6
 }
 
 fn has_independent_prose_columns(features: &PageFeatures<'_>, table: &crate::model::Table) -> bool {

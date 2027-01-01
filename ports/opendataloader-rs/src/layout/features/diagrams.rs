@@ -19,6 +19,9 @@ pub(super) fn framed_diagrams(
         let Some(caption) = matching_figure_caption(frame, captions, protected_boxes) else {
             continue;
         };
+        if matches_pure_axis_aligned_table(page, frame, table_boxes) {
+            continue;
+        }
         if !is_diagram_frame(page, frame, lines) {
             continue;
         }
@@ -204,6 +207,21 @@ fn merge_sibling_panel_frames(
     merged
 }
 
+fn matches_pure_axis_aligned_table(page: &FilteredPage, frame: BBox, table_boxes: &[BBox]) -> bool {
+    let Some(&table_box) = table_boxes
+        .iter()
+        .find(|&&tb| frame.intersection_percent(tb) > 0.75)
+    else {
+        return false;
+    };
+    let has_internal_vector_art = page
+        .chart_line_arts
+        .iter()
+        .chain(page.line_arts.iter())
+        .any(|&art| !art.is_close_to(table_box, 4.0) && table_box.contains_center_of(art));
+    !has_internal_vector_art
+}
+
 fn label_dominated_figures(
     page: &FilteredPage,
     lines: &[BaseLine],
@@ -216,7 +234,7 @@ fn label_dominated_figures(
         .iter()
         .copied()
         .filter(|&tb| {
-            tb.width().0 >= page_w * 0.55 || chart_guard::has_nearby_table_caption(tb, &page.spans)
+            tb.width().0 >= page_w * 0.28 || chart_guard::has_nearby_table_caption(tb, &page.spans)
         })
         .collect();
     let mut out = Vec::new();

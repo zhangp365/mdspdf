@@ -423,8 +423,10 @@ fn process_text_lines_with_usage(
     config: &LayoutConfig,
     has_ocr_text_layer: bool,
 ) -> (Vec<TextLine>, Vec<bool>) {
-    let mut lines = group_spans_into_lines(page, spans);
-    super::math_scripts::attach(&mut lines);
+    let mut lines = group_spans_into_lines(page, spans, has_ocr_text_layer);
+    if !has_ocr_text_layer {
+        super::math_scripts::attach(&mut lines);
+    }
     keep_labels_with_their_text(&mut lines);
     merge_interleaved_same_baseline_lines(&mut lines);
     for line in &mut lines {
@@ -437,7 +439,11 @@ fn process_text_lines_with_usage(
     (lines, used_arts)
 }
 
-fn group_spans_into_lines(page: PageIndex, spans: Vec<StyledSpan>) -> Vec<TextLine> {
+fn group_spans_into_lines(
+    page: PageIndex,
+    spans: Vec<StyledSpan>,
+    has_ocr_text_layer: bool,
+) -> Vec<TextLine> {
     let mut lines: Vec<TextLine> = Vec::new();
     let mut pending_whitespace = false;
     let mut prev_followed_by_space = false;
@@ -462,6 +468,28 @@ fn group_spans_into_lines(page: PageIndex, spans: Vec<StyledSpan>) -> Vec<TextLi
                     true
                 } else {
                     let prob = count_one_line_probability(prev_line, &mut span);
+                    if has_ocr_text_layer {
+                        if span.render_mode.is_invisible()
+                            && matches!(
+                                span.format,
+                                crate::model::TextFormat::Superscript
+                                    | crate::model::TextFormat::Subscript
+                            )
+                        {
+                            span.format = crate::model::TextFormat::Normal;
+                        }
+                        for existing in &mut prev_line.spans {
+                            if existing.render_mode.is_invisible()
+                                && matches!(
+                                    existing.format,
+                                    crate::model::TextFormat::Superscript
+                                        | crate::model::TextFormat::Subscript
+                                )
+                            {
+                                existing.format = crate::model::TextFormat::Normal;
+                            }
+                        }
+                    }
                     prob < TO_LINE_PROBABILITY_THRESHOLD
                 }
             }

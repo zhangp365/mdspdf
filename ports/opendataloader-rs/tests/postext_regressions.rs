@@ -627,3 +627,263 @@ fn postext_novel_footnotes_and_journal_maths_regressions() {
         "subsection 2.3 must be promoted to heading once bogus list is removed"
     );
 }
+
+#[test]
+fn ocr_invisible_layer_does_not_split_words_or_create_scripts() {
+    use opendataloader_rs::model::{ImageBox, ImageOrigin, ImageSlot};
+
+    let mut page = make_raw_page(0, 612.0, 792.0, Vec::new());
+    page.images.push(ImageBox {
+        bbox: BBox::new(0.0, 0.0, 612.0, 792.0),
+        pixel_width: 1700,
+        pixel_height: 2200,
+        area_ratio: 1.0,
+        has_transparency: false,
+        paint_order: PaintOrder(0),
+        object_slot: Some(ImageSlot(0)),
+        fingerprint: None,
+        origin: ImageOrigin::default(),
+    });
+
+    let make_ocr = |text: &str, left: f32, y: f32, width: f32, size: f32| {
+        let mut s = span(text, left, y, width, size, "Times-Roman");
+        s.render_mode = TextRenderMode::Invisible;
+        s
+    };
+
+    // Slightly jittered OCR baseline on an invisible OCR text layer.
+    page.texts.push(make_ocr("QUE", 50.0, 720.0, 28.0, 10.0));
+    page.texts.push(make_ocr("658", 90.0, 723.5, 15.0, 7.5));
+    page.texts.push(make_ocr("QUI", 118.0, 720.0, 28.0, 10.0));
+
+    // Isolated OCR letter fragments with a tiny advance gap must not insert spaces.
+    let mut o_span = make_ocr("o", 50.0, 680.0, 4.0, 10.0);
+    o_span.loose_bbox = BBox::new(50.0, 678.0, 55.2, 690.0);
+    let mut f_span = make_ocr("f", 56.4, 680.0, 3.1, 10.0);
+    f_span.loose_bbox = BBox::new(56.4, 678.0, 60.0, 690.0);
+    let thirty_span = make_ocr("30", 64.0, 680.0, 12.0, 10.0);
+    page.texts.push(o_span);
+    page.texts.push(f_span);
+    page.texts.push(thirty_span);
+
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        !md.contains("<sup>") && !md.contains("<sub>"),
+        "invisible OCR layer must not emit spurious sup/sub tags: {md}"
+    );
+    assert!(
+        !md.contains("o f 30"),
+        "invisible OCR layer must not split single-char fragments with spaces: {md}"
+    );
+}
+
+#[test]
+fn abbreviation_label_column_with_numeric_data_keeps_table() {
+    use opendataloader_rs::model::{LineOrientation, Pt, VectorLine};
+
+    let mut page = make_raw_page(0, 612.0, 792.0, Vec::new());
+    let cols = [54.0_f32, 320.0, 390.0, 460.0, 530.0];
+    let rows = [
+        ("U.S. energy market indicators", "2024", "2025", "2026"),
+        ("U.S. crude oil production (b/d)", "13.2", "13.5", "13.7"),
+        ("U.S. regular gasoline retail price", "3.30", "3.15", "3.10"),
+        ("U.S. Henry Hub natural gas spot", "2.19", "3.10", "4.00"),
+        (
+            "U.S. electricity consumption (BkWh)",
+            "4,086",
+            "4,160",
+            "4,230",
+        ),
+        ("U.S. coal production (MMst)", "512", "490", "465"),
+    ];
+    let top_y = 660.0_f32;
+    let row_h = 18.0_f32;
+
+    for r in 0..=rows.len() {
+        let y = top_y - r as f32 * row_h;
+        page.lines.push(VectorLine {
+            start: (Pt(cols[0]), Pt(y)),
+            end: (Pt(cols[4]), Pt(y)),
+            thickness: Pt(0.75),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::new(0, 0, 0, 255),
+            is_stroked: true,
+            is_dashed: false,
+        });
+    }
+    for (r, &(c0, c1, c2, c3)) in rows.iter().enumerate() {
+        let y = top_y - (r as f32 + 1.0) * row_h + 4.0;
+        let font = if r == 0 {
+            "Helvetica-Bold"
+        } else {
+            "Helvetica"
+        };
+        for (idx, text) in [c0, c1, c2, c3].into_iter().enumerate() {
+            let x = cols[idx] + 4.0;
+            let w = (text.len() as f32 * 4.6).min(cols[idx + 1] - cols[idx] - 6.0);
+            let mut s = span(text, x, y, w, 9.0, font);
+            s.is_bold = r == 0;
+            page.texts.push(s);
+        }
+    }
+
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        md.contains("| U.S. crude oil production") || md.contains("|U.S. crude oil production"),
+        "abbreviations like U.S. with numeric data columns must stay a table: {md}"
+    );
+}
+
+#[test]
+fn bordered_data_table_above_figure_caption_is_not_swallowed_by_diagram() {
+    use opendataloader_rs::model::{LineOrientation, Pt, VectorLine};
+
+    let mut page = make_raw_page(0, 612.0, 792.0, Vec::new());
+    let cols = [54.0_f32, 80.0, 120.0, 210.0, 340.0, 490.0];
+    let top_y = 738.0_f32;
+    let row_h = 20.0_f32;
+    let row_count = 10usize;
+    let bot_y = top_y - row_count as f32 * row_h;
+
+    for r in 0..=row_count {
+        let y = top_y - r as f32 * row_h;
+        page.lines.push(VectorLine {
+            start: (Pt(cols[0]), Pt(y)),
+            end: (Pt(*cols.last().unwrap()), Pt(y)),
+            thickness: Pt(0.75),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::new(0, 0, 0, 255),
+            is_stroked: true,
+            is_dashed: false,
+        });
+    }
+    for &x in &cols {
+        page.lines.push(VectorLine {
+            start: (Pt(x), Pt(bot_y)),
+            end: (Pt(x), Pt(top_y)),
+            thickness: Pt(0.75),
+            orientation: LineOrientation::Vertical,
+            color: Rgba::new(0, 0, 0, 255),
+            is_stroked: true,
+            is_dashed: false,
+        });
+    }
+
+    let headers = ["", "time", "observed", "Forecast", "Lower Bound"];
+    for (c, &h) in headers.iter().enumerate() {
+        if !h.is_empty() {
+            let x = cols[c] + 4.0;
+            page.texts.push(span(
+                h,
+                x,
+                top_y - row_h + 5.0,
+                h.len() as f32 * 5.0,
+                9.0,
+                "Helvetica",
+            ));
+        }
+    }
+    for r in 1..row_count {
+        let y = top_y - (r as f32 + 1.0) * row_h + 5.0;
+        let vals = [
+            format!("{r}"),
+            format!("{}", r - 1),
+            format!("{:.1}", 10.0 + r as f32 * 1.2),
+            format!("{:.2}", 10.5 + r as f32 * 1.3),
+            format!("{:.2}", 9.5 + r as f32 * 1.1),
+        ];
+        for (c, val) in vals.iter().enumerate() {
+            let x = cols[c] + 4.0;
+            page.texts
+                .push(span(val, x, y, val.len() as f32 * 5.0, 9.0, "Helvetica"));
+        }
+    }
+
+    let mut caption = span(
+        "Figure 13.3. Graph of Projection Estimates",
+        200.0,
+        bot_y - 50.0,
+        212.0,
+        10.0,
+        "Helvetica-Bold",
+    );
+    caption.is_bold = true;
+    page.texts.push(caption);
+
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    assert!(
+        md.contains("Forecast") && md.contains("|---"),
+        "pure axis-aligned bordered table above a Figure caption must remain a table: {md}"
+    );
+}
+
+#[test]
+fn superscript_footnotes_split_paragraphs_and_precede_bottom_footer() {
+    use opendataloader_rs::model::{LineOrientation, Pt, VectorLine};
+
+    let mut page = make_raw_page(0, 612.0, 792.0, Vec::new());
+    page.texts.push(span(
+        "Main body prose discussing the statutory standard in detail.",
+        72.0,
+        620.0,
+        408.0,
+        11.0,
+        "Times-Roman",
+    ));
+    page.lines.push(VectorLine {
+        start: (Pt(72.0), Pt(150.0)),
+        end: (Pt(210.0), Pt(150.0)),
+        thickness: Pt(0.5),
+        orientation: LineOrientation::Horizontal,
+        color: Rgba::new(0, 0, 0, 255),
+        is_stroked: true,
+        is_dashed: false,
+    });
+    page.texts
+        .push(span("56", 72.0, 134.0, 8.0, 6.5, "Times-Roman"));
+    page.texts.push(span(
+        "First footnote text explaining precedent.",
+        82.0,
+        130.0,
+        238.0,
+        9.0,
+        "Times-Roman",
+    ));
+    page.texts
+        .push(span("57", 72.0, 121.0, 8.0, 6.5, "Times-Roman"));
+    page.texts.push(span(
+        "Second footnote text citing the appendix.",
+        82.0,
+        117.0,
+        238.0,
+        9.0,
+        "Times-Roman",
+    ));
+    page.texts.push(span(
+        "Chapter 4 | Administrative Procedure",
+        72.0,
+        42.0,
+        168.0,
+        8.5,
+        "Times-Roman",
+    ));
+
+    let analyzed = analyze_document(&make_raw_document(vec![page]), &LayoutConfig::default());
+    let md = render_document(&analyzed, &MarkdownConfig::default()).combined_markdown();
+    let fn56 = md.find("First footnote text").expect("footnote 56 missing");
+    let fn57 = md
+        .find("Second footnote text")
+        .expect("footnote 57 missing");
+    let footer = md.find("Administrative Procedure").expect("footer missing");
+    assert!(
+        fn56 < fn57 && fn57 < footer,
+        "footnotes must precede bottom footer in reading order: {md}"
+    );
+    assert!(
+        md[fn56..fn57].contains("\n\n"),
+        "consecutive superscript footnotes must split into separate paragraphs: {md}"
+    );
+}
