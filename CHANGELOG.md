@@ -2,6 +2,13 @@
 
 **English** | [简体中文](CHANGELOG_ZH.md) · [Back to README](README.md)
 
+## 0.9.8 · 2027-01-01
+
+- **Higher table extraction accuracy and cross-page merging.** Add captioned ruled-table and alternating shaded-column detection, cross-page continuation merging with row-label preservation, multi-level header and coarse-row record subdivision, and stronger diagram/dual-axis chart guards while preventing false splits on wrapped-prose tables.
+- **Improved text fidelity, spacing, and math scripts.** Recover tight-justified and `f`-overhang word spaces without mid-word ALL-CAPS splits, restore `ActualText` and out-of-order inline sub/superscripts, filter invisible OCR spans per span, dehyphenate compound wraps, and improve multi-column reading order, code-fence filtering, and footnote separation.
+- **Faster image export and updated licensing.** Parallelize image encoding with SIMD JPEG and fast PNG output; relicense to Apache-2.0 with file-level MPL-2.0 notices and clean-room DOCX templates.
+- **CI, fuzzing, and regression hardening.** Add manual npm staging and clearer expired-publisher diagnostics, fix Windows fuzz execution and license verification, and expand automated regression coverage across 675-PDF benchmarks and the 20-PDF table acceptance corpus.
+
 ## [0.9.7](https://github.com/zhangp365/mdspdf/releases/tag/v0.9.7) · 2026-12-28
 
 - **More reliable figure and text layout.** Unify page feature computation and region arbitration, and complete figure merging and caption binding before reading-order sorting to reduce lost headings, swallowed prose, and multi-column ordering errors.
