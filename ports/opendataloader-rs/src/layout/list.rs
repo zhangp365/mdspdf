@@ -2012,9 +2012,7 @@ fn is_bare_roman_heading_interval(interval: &TextListInterval) -> bool {
         return false;
     }
     let has_punct_affix = interval.items.iter().any(|item| {
-        item.prefix
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty())
+        item.prefix.as_deref().is_some_and(|p| !p.trim().is_empty())
             || item
                 .suffix
                 .as_deref()
@@ -2077,6 +2075,9 @@ fn line_is_all_bold(line: &TextLine) -> bool {
 }
 
 fn is_heading_style_boundary(above: &TextLine, below: &TextLine) -> bool {
+    if paragraph::is_numbered_heading_body_boundary(above, below) {
+        return true;
+    }
     let above_bold = line_is_all_bold(above);
     let below_bold = line_is_all_bold(below);
     let size_drop = above.font_size.0 > below.font_size.0 + 0.5;

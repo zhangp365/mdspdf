@@ -762,6 +762,11 @@ fn is_standalone_heading_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool
     if prev_bold && !next_bold && prev_line.font_size.0 >= next_line.font_size.0 * 0.95 {
         return true;
     }
+    // Standards often use regular-weight, larger numbered section titles.
+    // Keep the following body line out of the title before heading inference.
+    if is_numbered_heading_body_boundary(prev_line, next_line) {
+        return true;
+    }
     let prev_caps = is_all_caps_heading_line(prev_line);
     let next_caps = is_all_caps_heading_line(next_line);
     let prev_max_fs = prev_line
@@ -773,6 +778,12 @@ fn is_standalone_heading_break(prev: &IndexedBlock, next: &IndexedBlock) -> bool
         && !next_caps
         && (prev_max_fs >= next_line.font_size.0 * 1.15
             || (prev_line.bbox.left.0 - next_line.bbox.left.0).abs() >= next_line.font_size.0 * 1.5)
+}
+
+pub(crate) fn is_numbered_heading_body_boundary(title: &TextLine, body: &TextLine) -> bool {
+    title.font_size.0 >= body.font_size.0 * 1.15
+        && is_short_heading_candidate_line(title)
+        && super::text_utils::is_heading_numbering_prefix(&title.text())
 }
 
 fn is_uniform_bold_line(line: &TextLine) -> bool {

@@ -283,7 +283,37 @@ fn header_anchored_numeric_subcols(lines: &[SubColLine]) -> Option<Vec<f32>> {
         }
     }
     let active_cols = col_hits.iter().filter(|&&c| c >= 1).count();
-    (numeric_rows >= 2 && active_cols >= 2).then_some(gutters)
+    // A limit column can be intentionally empty throughout a specification.
+    // Ordered MIN/TYP/MAX labels still define its position. Require a purely
+    // numeric body before accepting a schema with only one populated column.
+    let sparse_limit_schema = active_cols >= 1
+        && numeric_rows >= 1
+        && header
+            .tokens
+            .windows(2)
+            .all(|pair| param_subcol_rank(&pair[0].text) < param_subcol_rank(&pair[1].text))
+        && lines
+            .iter()
+            .filter(|line| line.row_idx > header.row_idx)
+            .flat_map(|line| &line.tokens)
+            .all(|token| {
+                is_subcol_numeric(&token.text) || matches!(token.text.trim(), "-" | "–" | "—")
+            });
+    ((numeric_rows >= 2 && active_cols >= 2) || sparse_limit_schema).then_some(gutters)
+}
+
+fn param_subcol_rank(text: &str) -> u8 {
+    match text
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "MIN" | "LOW" => 0,
+        "TYP" | "NOM" => 1,
+        "MAX" | "HIGH" => 2,
+        _ => u8::MAX,
+    }
 }
 
 fn is_param_subcol_header(text: &str) -> bool {
@@ -767,7 +797,21 @@ fn measure_gutter_neighbors(
             short_pairs +=
                 usize::from(lt.text.chars().count() <= 18 && rt.text.chars().count() <= 18);
             prose_connectors += usize::from(looks_like_prose_continuation(&lt.text, &rt.text));
-            formula_splits += usize::from(looks_like_formula_or_bracket_split(line, mid, lt, rt));
+            // A narrow relation glyph can straddle the proposed gutter and be
+            // skipped by both neighbor searches. It still belongs to the
+            // condition expression and must prevent a column split.
+            let cuts_relation = line.tokens.iter().any(|token| {
+                token.bbox.left.0 < mid
+                    && token.bbox.right.0 > mid
+                    && token
+                        .text
+                        .trim()
+                        .chars()
+                        .all(|ch| matches!(ch, '=' | '<' | '>' | '≤' | '≥' | '≠' | '≈'))
+            });
+            formula_splits += usize::from(
+                cuts_relation || looks_like_formula_or_bracket_split(line, mid, lt, rt),
+            );
             cjk_pairs += usize::from(contains_cjk(&lt.text) || contains_cjk(&rt.text));
             right_paren_pairs += usize::from(rt.text.trim_start().starts_with(['(', '[']));
         }

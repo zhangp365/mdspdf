@@ -174,11 +174,19 @@ impl HyphenationPolicy for DefaultHyphenationPolicy {
         if is_url || first_char.is_ascii_uppercase() || first_char.is_ascii_digit() {
             return HyphenAction::KeepHyphen;
         }
+        if matches!(lower_right.as_str(), "and" | "or") {
+            return HyphenAction::SpaceAfter;
+        }
         if left_stem.contains('-') || right_word.contains('-') {
             let left_piece = left_stem.rsplit('-').next().unwrap_or(left_stem);
             let right_piece = right_word.split('-').next().unwrap_or(right_word);
             let lower_lp = left_piece.to_ascii_lowercase();
             let lower_rp = right_piece.to_ascii_lowercase();
+            if matches!(lower_lp.as_str(), "to" | "of" | "the" | "and" | "in" | "on")
+                || is_likely_compound_pair(&lower_lp, &lower_rp)
+            {
+                return HyphenAction::KeepHyphen;
+            }
             if has_explicit_soft_hyphen
                 || (left_piece.len() >= 2
                     && left_piece.chars().all(|c| c.is_ascii_alphabetic())
@@ -701,7 +709,8 @@ fn looks_like_monospace_prose(lines: &[&TextLine]) -> bool {
 fn line_has_code_syntax(trimmed: &str) -> bool {
     let has_code_semicolon = trimmed.ends_with(';')
         || (trimmed.contains(';') && trimmed.contains(['=', '(', ')', '[', ']', '<', '>']));
-    if has_code_semicolon || trimmed.contains(['{', '}', '`', '\\'])
+    if has_code_semicolon
+        || trimmed.contains(['{', '}', '`', '\\'])
         || trimmed.contains("->")
         || trimmed.contains("=>")
         || trimmed.contains("::")
@@ -864,6 +873,7 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
     if let Some((prob, format)) =
         best_script_match(baseline_diff, font_size_diff, true, normal_prob)
         && can_be_inline_script_span(next_span)
+        && can_anchor_inline_script(reference, next_span)
     {
         next_span.format = format;
         return prob;
@@ -874,6 +884,7 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
             .spans
             .last()
             .is_some_and(can_be_inline_script_span)
+        && can_anchor_inline_script(next_span, last)
     {
         if let Some(last_mut) = prev_line.spans.last_mut() {
             last_mut.format = format;
@@ -882,6 +893,27 @@ pub fn count_one_line_probability(prev_line: &mut TextLine, next_span: &mut Styl
     }
     next_span.format = TextFormat::Normal;
     normal_prob
+}
+
+fn can_anchor_inline_script(host: &StyledSpan, script: &StyledSpan) -> bool {
+    let text = host.text.trim();
+    if text.is_empty()
+        || text.chars().all(|ch| POSSIBLE_BULLET_CHARS.contains(ch))
+        || host
+            .font_name
+            .as_bytes()
+            .windows(4)
+            .any(|name| name.eq_ignore_ascii_case(b"ding"))
+    {
+        return false;
+    }
+    let gap = if script.bbox.left.0 >= host.bbox.left.0 {
+        script.bbox.left.0 - host.bbox.right.0
+    } else {
+        host.bbox.left.0 - script.bbox.right.0
+    };
+    let size = host.font_size.0.max(script.font_size.0);
+    gap >= -size * 0.5 && gap <= size * 0.8
 }
 
 fn can_be_inline_script_span(span: &StyledSpan) -> bool {
