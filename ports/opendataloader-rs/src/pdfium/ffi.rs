@@ -257,11 +257,8 @@ unsafe extern "C" {
     pub fn FPDFTextObj_GetTextRenderMode(text_object: *mut c_void) -> c_int;
     pub fn FPDFTextObj_GetFont(text: *mut c_void) -> *mut c_void;
     pub fn FPDFTextObj_GetFontSize(text: *mut c_void, size: *mut f32) -> c_int;
-    pub fn FPDFFont_GetBaseFontName(
-        font: *mut c_void,
-        buffer: *mut c_char,
-        length: usize,
-    ) -> usize;
+    pub fn FPDFFont_GetBaseFontName(font: *mut c_void, buffer: *mut c_char, length: usize)
+    -> usize;
     pub fn FPDFFont_GetFlags(font: *mut c_void) -> c_int;
     pub fn FPDFFont_GetWeight(font: *mut c_void) -> c_int;
     pub fn FPDFPageObj_CountMarks(page_object: *mut c_void) -> c_int;

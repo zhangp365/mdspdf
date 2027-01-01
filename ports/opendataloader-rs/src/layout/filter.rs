@@ -800,10 +800,7 @@ fn is_page_wide_white_overprint_overlay(
     }
     let pw = page_box.width().0;
     let ph = page_box.height().0;
-    if pw <= 0.0
-        || ph <= 0.0
-        || rect.bbox.width().0 < pw * 0.85
-        || rect.bbox.height().0 < ph * 0.85
+    if pw <= 0.0 || ph <= 0.0 || rect.bbox.width().0 < pw * 0.85 || rect.bbox.height().0 < ph * 0.85
     {
         return false;
     }

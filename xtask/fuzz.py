@@ -1,12 +1,13 @@
 """准备 PDF 种子语料并运行 cargo-fuzz 模糊测试目标。"""
 import argparse
 import hashlib
+import os
 import shutil
 import subprocess
 import zlib
 from pathlib import Path
 
-from platforms import ensure_utf8_stdio
+from platforms import ensure_utf8_stdio, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 FUZZ_DIR = ROOT / "fuzz"
@@ -192,7 +193,64 @@ def seed_corpus(targets):
     return counts
 
 
+def windows_asan_dirs(compiler):
+    roots = list((ROOT / "target/tools").glob("msvc-*/VC/Tools/MSVC/*"))
+    if compiler:
+        roots.append(Path(compiler).parent.parent.parent.parent)
+    if lib_dir := os.environ.get("MDSPDF_MSVC_LIB_DIR"):
+        roots.append(Path(lib_dir).parent.parent)
+    candidates = []
+    for root in roots:
+        parts = root.name.split(".")
+        if not all(part.isdecimal() for part in parts):
+            continue
+        bin_dir = root / "bin/Hostx64/x64"
+        lib_dir = root / "lib/x64"
+        if (bin_dir / "clang_rt.asan_dynamic-x86_64.dll").is_file() and all(
+            (lib_dir / name).is_file()
+            for name in (
+                "clang_rt.asan_dynamic-x86_64.lib",
+                "clang_rt.asan_static_runtime_thunk-x86_64.lib",
+            )
+        ):
+            candidates.append((tuple(map(int, parts)), bin_dir, lib_dir))
+    if not candidates:
+        raise RuntimeError(
+            "请安装 Visual Studio 的 C++ AddressSanitizer 组件，"
+            "并从 x64 Native Tools 或 Developer PowerShell 运行 fuzz"
+        )
+    _, bin_dir, lib_dir = max(candidates)
+    return bin_dir, lib_dir
+
+
+def fuzz_environment(sanitizer):
+    if not host_platform().is_windows:
+        return None
+    if sanitizer != "address":
+        raise RuntimeError(
+            "Windows 的覆盖率边界符号由 AddressSanitizer 提供，请使用 --sanitizer address"
+        )
+
+    from native import ensure_msvc_env
+
+    ensure_msvc_env()
+    bin_dir, lib_dir = windows_asan_dirs(shutil.which("cl.exe"))
+    env = os.environ.copy()
+    # 配套选择运行库与链接库，也支持 target/tools 中的隔离工具集。
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env["LIB"] = str(lib_dir) + os.pathsep + env.get("LIB", "")
+    # cargo-fuzz 自行设置 RUSTFLAGS，会覆盖 .cargo/config.toml 中的静态 CRT 配置。
+    # Rust、libFuzzer 和预编译 qpdf/PDFium 必须使用相同的 CRT。
+    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -Ctarget-feature=+crt-static").strip()
+    # 预编译原生库未启用 MSVC STL 容器注解，libFuzzer/bridge 需保持一致。
+    env["CXXFLAGS"] = (
+        env.get("CXXFLAGS", "") + " /D_DISABLE_VECTOR_ANNOTATION /D_DISABLE_STRING_ANNOTATION"
+    ).strip()
+    return env
+
+
 def run_target(target, seconds, toolchain, sanitizer, max_len):
+    env = fuzz_environment(sanitizer)
     cmd = [
         "cargo",
         f"+{toolchain}",
@@ -209,7 +267,7 @@ def run_target(target, seconds, toolchain, sanitizer, max_len):
     ]
     if target in PDF_TARGETS:
         cmd.append(f"-dict={FUZZ_DIR / 'dictionaries/pdf.dict'}")
-    subprocess.run(cmd, cwd=ROOT, check=True)
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
 def main():

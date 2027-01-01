@@ -1,13 +1,15 @@
 mod support;
 
+#[cfg(feature = "pdfium")]
+use opendataloader_rs::pdfium::extract_file_with_config;
 use opendataloader_rs::{
     layout::analyze_document,
     markdown::{MarkdownConfig, render_document},
     model::{
         BBox, FillGeometry, FilledRect, LayoutConfig, PaintOrder, Rgba, TextRenderMode, TextSpan,
     },
-    pdfium::extract_file_with_config,
 };
+#[cfg(feature = "pdfium")]
 use std::path::PathBuf;
 use support::mock_page::{make_raw_document, make_raw_page, make_raw_span};
 
@@ -19,7 +21,14 @@ fn span(text: &str, left: f32, y: f32, width: f32, size: f32, font: &str) -> Tex
 
 #[test]
 fn visible_span_survives_invisible_duplicate_pass() {
-    let mut visible = span("Country sourdough, 800 g", 40.0, 300.0, 140.0, 10.0, "Serif");
+    let mut visible = span(
+        "Country sourdough, 800 g",
+        40.0,
+        300.0,
+        140.0,
+        10.0,
+        "Serif",
+    );
     visible.fill_color = Rgba::new(81, 44, 6, 255);
     visible.render_mode = TextRenderMode::Fill;
     visible.paint_order = PaintOrder(10);
@@ -137,7 +146,14 @@ fn drop_cap_handles_small_caps_and_duplicate_initial_letter() {
 #[test]
 fn narrow_column_monospace_prose_with_semicolon_is_not_code_block() {
     let lines = vec![
-        span("magma Molten rock below the", 40.0, 500.0, 130.0, 8.5, "Courier"),
+        span(
+            "magma Molten rock below the",
+            40.0,
+            500.0,
+            130.0,
+            8.5,
+            "Courier",
+        ),
         span(
             "surface, with dissolved gases and",
             40.0,
@@ -220,6 +236,7 @@ fn bottom_column_footnotes_defer_after_multi_column_body() {
     );
 }
 
+#[cfg(feature = "pdfium")]
 fn postext_root() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("MDSPDF_POSTEXT_ROOT") {
         let p = PathBuf::from(path);
@@ -231,6 +248,7 @@ fn postext_root() -> Option<PathBuf> {
     default.exists().then_some(default)
 }
 
+#[cfg(feature = "pdfium")]
 fn convert_postext_pdf(root: &std::path::Path, slug: &str, lang: &str) -> String {
     let pdf = root
         .join("apps/web/public/cookbook")
@@ -249,6 +267,7 @@ fn convert_postext_pdf(root: &std::path::Path, slug: &str, lang: &str) -> String
 }
 
 #[test]
+#[cfg(feature = "pdfium")]
 fn postext_cookbook_minimal_8_regression_suite() {
     let Some(root) = postext_root() else {
         eprintln!(
@@ -399,6 +418,7 @@ fn short_monospace_address_footer_without_code_syntax_is_not_code_block() {
 }
 
 #[test]
+#[cfg(feature = "pdfium")]
 fn postext_batch2_no_fake_code_fences_and_clean_short_doc_headers() {
     let Some(root) = postext_root() else {
         return;
@@ -508,6 +528,7 @@ fn grid_crosshair_guideline_does_not_trigger_strikethrough() {
 }
 
 #[test]
+#[cfg(feature = "pdfium")]
 fn postext_batch3_systemic_regressions() {
     let Some(root) = postext_root() else {
         return;
@@ -578,6 +599,7 @@ fn postext_batch3_systemic_regressions() {
 }
 
 #[test]
+#[cfg(feature = "pdfium")]
 fn postext_novel_footnotes_and_journal_maths_regressions() {
     let Some(root) = postext_root() else {
         return;

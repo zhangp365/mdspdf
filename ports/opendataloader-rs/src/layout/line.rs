@@ -821,7 +821,11 @@ fn sort_and_insert_spaces(line: &mut TextLine, space_ratio: f32, has_ocr_text_la
         let (effective_font_size, ratio, effective_had_space) =
             if fragmented && prev_ref.render_mode.is_invisible() && span.render_mode.is_invisible()
             {
-                (font_size, space_ratio.max(OCR_FRAGMENT_GAP_RATIO), had_space)
+                (
+                    font_size,
+                    space_ratio.max(OCR_FRAGMENT_GAP_RATIO),
+                    had_space,
+                )
             } else if let (Some((prev_run, tr, run_fs)), Some((cur_run, _, _))) =
                 (tracked_runs[prev_idx], tracked_runs[idx])
                 && prev_run == cur_run

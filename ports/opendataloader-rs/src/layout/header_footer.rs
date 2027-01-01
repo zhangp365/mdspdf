@@ -2383,7 +2383,10 @@ fn is_two_token_cjk_range_folio(text: &str) -> bool {
             .chars()
             .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
             .count();
-        cjk >= 2 && tok.chars().any(|c| matches!(c, '—' | '–' | '-' | '~' | '～'))
+        cjk >= 2
+            && tok
+                .chars()
+                .any(|c| matches!(c, '—' | '–' | '-' | '~' | '～'))
     };
     (is_short_page_int(a) && is_cjk_range(b)) || (is_cjk_range(a) && is_short_page_int(b))
 }

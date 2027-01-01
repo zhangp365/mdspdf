@@ -543,11 +543,7 @@ fn read_page_obj_bbox(obj: *mut c_void, geometry: &PageGeometry) -> Option<BBox>
     // SAFETY: obj 为有效的 FPDF_PAGEOBJECT。
     let ok =
         unsafe { ffi::FPDFPageObj_GetBounds(obj, &mut left, &mut bottom, &mut right, &mut top) };
-    if ok == 0
-        || !left.is_finite()
-        || !bottom.is_finite()
-        || !right.is_finite()
-        || !top.is_finite()
+    if ok == 0 || !left.is_finite() || !bottom.is_finite() || !right.is_finite() || !top.is_finite()
     {
         return None;
     }

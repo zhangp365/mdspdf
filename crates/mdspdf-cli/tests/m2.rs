@@ -1835,7 +1835,7 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
         &[
             "Apache-2.0 AND MPL-2.0",
             "Apache License",
-            "Mozilla Public License Version 2.0",
+            "Mozilla Public License, version 2.0",
             "PDFium",
             "qpdf",
             "opendataloader-pdf",
