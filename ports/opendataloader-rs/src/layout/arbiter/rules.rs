@@ -5,7 +5,10 @@ use crate::{
     layout::{
         color::is_near_white,
         features::PageFeatures,
-        table::{TABLE_OVERLAP_THRESHOLD, chart_guard},
+        table::{
+            TABLE_OVERLAP_THRESHOLD, chart_guard,
+            scoring::{QualityPoints, TableDetectorKind},
+        },
     },
     model::{BBox, FigureOrigin},
 };
@@ -548,9 +551,29 @@ fn resolve_table_to_table_overlaps(proposals: &mut [ProposalState]) {
     }
 }
 
-fn table_rank(state: &ProposalState) -> (u8, u8, TableProposalSource, u16, u64) {
+fn table_rank(
+    state: &ProposalState,
+) -> (
+    u8,
+    u8,
+    QualityPoints,
+    u16,
+    TableDetectorKind,
+    TableProposalSource,
+    u16,
+    u64,
+) {
     let ProposalKind::Table(t) = &state.proposal.kind else {
-        return (0, 0, TableProposalSource::BorderlessCluster, 0, 0);
+        return (
+            0,
+            0,
+            QualityPoints::default(),
+            0,
+            TableDetectorKind::SummaryRow,
+            TableProposalSource::BorderlessCluster,
+            0,
+            0,
+        );
     };
     let multi_cell = u8::from(!t.is_one_cell);
     let multi_row = u8::from(
@@ -558,10 +581,14 @@ fn table_rank(state: &ProposalState) -> (u8, u8, TableProposalSource, u16, u64) 
             .as_ref()
             .is_none_or(|entry| entry.table.row_count() >= 2),
     );
+    let competitive = t.quality.competitive_score(t.source, t.detector);
     let area = (state.proposal.bbox.area().max(0.0) * 10.0) as u64;
     (
         multi_cell,
         multi_row,
+        competitive,
+        t.quality.cleanliness,
+        t.detector,
         t.source,
         state.proposal.confidence.0,
         area,

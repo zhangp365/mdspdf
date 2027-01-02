@@ -10,6 +10,7 @@ pub(crate) mod column_labels;
 pub mod grid;
 pub(crate) mod proposers;
 mod rotated;
+pub(crate) mod scoring;
 pub mod split;
 
 use crate::layout::{features, filter::FilteredPage};
@@ -600,11 +601,18 @@ fn prune_chart_like_cluster_tables(
     }
 }
 
-fn collect_ruled_and_shaded_tables(
+pub(crate) struct ClusterTableCandidate {
+    pub item: cluster::DetectedClusterTable,
+    pub detector: scoring::TableDetectorKind,
+    pub refinement: TableRefinement,
+}
+
+pub(crate) fn collect_ruled_and_shaded_candidates(
     filtered: &FilteredPage,
     used_lines: &[bool],
-    collection: &mut TableBordersCollection,
-) {
+    occupied: &TableBordersCollection,
+) -> Vec<ClusterTableCandidate> {
+    let mut candidates = Vec::new();
     let ruled = cluster::detect_horizontal_rule_tables_with_rects(
         filtered.page,
         filtered.page_box,
@@ -612,37 +620,129 @@ fn collect_ruled_and_shaded_tables(
         &filtered.lines,
         &filtered.rects,
         used_lines,
-        collection,
+        occupied,
     );
-    push_cluster_tables(collection, ruled, false);
-    let shaded_headers = cluster::detect_shaded_header_tables(
-        filtered.page,
-        &filtered.spans,
-        &filtered.lines,
-        &filtered.rects,
-        used_lines,
-        collection,
+    for item in ruled {
+        let detector = if item.table.col_count() == 1 {
+            scoring::TableDetectorKind::SingleColumnRule
+        } else {
+            scoring::TableDetectorKind::HorizontalRule
+        };
+        candidates.push(ClusterTableCandidate {
+            item,
+            detector,
+            refinement: TableRefinement::Rows,
+        });
+    }
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_shaded_header_tables(
+            filtered.page,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        ),
+        scoring::TableDetectorKind::ShadedHeader,
+        TableRefinement::Rows,
     );
-    push_cluster_tables(collection, shaded_headers, false);
-    let crossed = cluster::detect_crossed_single_hrule_tables(
-        filtered.page,
-        &filtered.spans,
-        &filtered.lines,
-        &filtered.rects,
-        used_lines,
-        collection,
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_crossed_single_hrule_tables(
+            filtered.page,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        ),
+        scoring::TableDetectorKind::CrossedSingleRule,
+        TableRefinement::RowsAndColumns,
     );
-    push_cluster_tables(collection, crossed, true);
-    let single_hrule = cluster::detect_single_hrule_tables(
-        filtered.page,
-        filtered.page_box,
-        &filtered.spans,
-        &filtered.lines,
-        &filtered.rects,
-        used_lines,
-        collection,
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_single_hrule_tables(
+            filtered.page,
+            filtered.page_box,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        ),
+        scoring::TableDetectorKind::SingleHrule,
+        TableRefinement::Rows,
     );
-    push_cluster_tables(collection, single_hrule, false);
+    candidates
+}
+
+fn collect_ruled_and_shaded_tables(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    collection: &mut TableBordersCollection,
+) {
+    let candidates = collect_ruled_and_shaded_candidates(filtered, used_lines, collection);
+    push_cluster_candidates(collection, candidates);
+}
+
+pub(crate) fn collect_borderless_candidates(
+    filtered: &FilteredPage,
+    config: &LayoutConfig,
+    occupied: &TableBordersCollection,
+) -> Vec<ClusterTableCandidate> {
+    let precision = match config.table_method {
+        TableMethod::Cluster => cluster::BorderlessPrecision::Broad,
+        TableMethod::Default => cluster::BorderlessPrecision::HighPrecision,
+    };
+    let Some(scratch) = cluster::prepare_borderless_scratch(&filtered.spans, occupied) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_cluster_tables_from_scratch(
+            filtered.page,
+            filtered.page_box,
+            &scratch,
+            &filtered.rects,
+            occupied,
+            precision,
+        ),
+        scoring::TableDetectorKind::BorderlessCluster,
+        TableRefinement::Rows,
+    );
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_compact_schema_tables_from_scratch(filtered.page, &scratch, occupied),
+        scoring::TableDetectorKind::CompactSchema,
+        TableRefinement::Rows,
+    );
+    extend_cluster_candidates(
+        &mut candidates,
+        cluster::detect_text_grid_tables_from_scratch(
+            filtered.page,
+            &filtered.spans,
+            &scratch,
+            occupied,
+        ),
+        scoring::TableDetectorKind::TextGrid,
+        TableRefinement::Rows,
+    );
+    candidates
+}
+
+fn extend_cluster_candidates(
+    out: &mut Vec<ClusterTableCandidate>,
+    items: Vec<cluster::DetectedClusterTable>,
+    detector: scoring::TableDetectorKind,
+    refinement: TableRefinement,
+) {
+    out.extend(items.into_iter().map(|item| ClusterTableCandidate {
+        item,
+        detector,
+        refinement,
+    }));
 }
 
 fn collect_borderless_tables(
@@ -650,32 +750,22 @@ fn collect_borderless_tables(
     config: &LayoutConfig,
     collection: &mut TableBordersCollection,
 ) {
-    let precision = match config.table_method {
-        TableMethod::Cluster => cluster::BorderlessPrecision::Broad,
-        TableMethod::Default => cluster::BorderlessPrecision::HighPrecision,
-    };
-    let Some(scratch) = cluster::prepare_borderless_scratch(&filtered.spans, collection) else {
-        return;
-    };
-    let clustered = cluster::detect_cluster_tables_from_scratch(
-        filtered.page,
-        filtered.page_box,
-        &scratch,
-        &filtered.rects,
-        collection,
-        precision,
-    );
-    push_cluster_tables(collection, clustered, false);
-    let compact =
-        cluster::detect_compact_schema_tables_from_scratch(filtered.page, &scratch, collection);
-    push_cluster_tables(collection, compact, false);
-    let text_grids = cluster::detect_text_grid_tables_from_scratch(
-        filtered.page,
-        &filtered.spans,
-        &scratch,
-        collection,
-    );
-    push_cluster_tables(collection, text_grids, false);
+    let candidates = collect_borderless_candidates(filtered, config, collection);
+    push_cluster_candidates(collection, candidates);
+}
+
+fn push_cluster_candidates(
+    collection: &mut TableBordersCollection,
+    candidates: Vec<ClusterTableCandidate>,
+) {
+    for candidate in candidates {
+        collection.push_non_overlapping_entry(TableBorderEntry {
+            table: candidate.item.table,
+            double_rule_ys: candidate.item.double_rule_ys,
+            used_line_indices: candidate.item.used_line_indices,
+            refinement: candidate.refinement,
+        });
+    }
 }
 
 fn push_cluster_tables(

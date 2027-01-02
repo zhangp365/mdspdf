@@ -78,16 +78,32 @@ pub fn write_page_diagnostics(
                     "proposal\t{stage}\t{}\t{:?}\t{:?}\t{fig:?}",
                     state.proposal.id.0, state.proposal.bbox, state.status
                 ),
-                arbiter::ProposalKind::Table(table) => writeln!(
-                    out,
-                    "proposal\t{stage}\t{}\t{:?}\t{:?}\ttable {:?} one_cell={} chart={}",
-                    state.proposal.id.0,
-                    state.proposal.bbox,
-                    state.status,
-                    table.source,
-                    table.is_one_cell,
-                    table.is_chart_suspect
-                ),
+                arbiter::ProposalKind::Table(table) => {
+                    let (rows, cols) = table
+                        .entry
+                        .as_ref()
+                        .map_or((0, 0), |e| (e.table.row_count(), e.table.col_count()));
+                    let comp = table
+                        .quality
+                        .competitive_score(table.source, table.detector)
+                        .0;
+                    writeln!(
+                        out,
+                        "proposal\t{stage}\t{}\t{:?}\t{:?}\ttable {:?}/{:?} {}x{} conf={} comp={} {} one_cell={} chart={}",
+                        state.proposal.id.0,
+                        state.proposal.bbox,
+                        state.status,
+                        table.source,
+                        table.detector,
+                        rows,
+                        cols,
+                        state.proposal.confidence.0,
+                        comp,
+                        table.quality,
+                        table.is_one_cell,
+                        table.is_chart_suspect
+                    )
+                }
             };
             if let Err(e) = result {
                 error = Some(e);
@@ -99,4 +115,83 @@ pub fn write_page_diagnostics(
         return Err(error);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_page_diagnostics;
+    use crate::model::{
+        BBox, FontFlags, FontSize, LayoutConfig, LineOrientation, PageIndex, PageStats, PaintOrder,
+        Pt, RawPage, Rgba, RotationDeg, TextRenderMode, TextSpan, VectorLine,
+    };
+
+    fn make_raw_span(text: &str, bbox: BBox, bold: bool) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            bbox,
+            loose_bbox: bbox,
+            origin: (bbox.left, Pt(bbox.bottom.0 + 2.0)),
+            font_name: if bold { "Helvetica-Bold" } else { "Helvetica" }.to_string(),
+            raw_font_size: FontSize(10.0),
+            font_size: FontSize(10.0),
+            font_weight: Some(if bold { 700 } else { 400 }),
+            font_flags: FontFlags::default(),
+            is_bold: bold,
+            is_italic: false,
+            rotation: RotationDeg::ZERO,
+            fill_color: Rgba::BLACK,
+            stroke_color: None,
+            render_mode: TextRenderMode::Fill,
+            paint_order: PaintOrder::new(1),
+            has_unicode_map_error: false,
+            is_generated: false,
+            char_count: text.chars().count(),
+            symbol_ends: Vec::new(),
+            glyph_boxes: Vec::new(),
+            followed_by_space: false,
+            ends_with_pdf_hyphen: false,
+        }
+    }
+
+    #[test]
+    fn diagnostics_includes_table_detector_and_quality_breakdown() {
+        let hline = |y: f32| VectorLine {
+            start: (Pt(60.0), Pt(y)),
+            end: (Pt(260.0), Pt(y)),
+            thickness: Pt(0.8),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        };
+        let raw = RawPage {
+            index: PageIndex::from_zero_based(0),
+            media_box: BBox::new(0.0, 0.0, 600.0, 800.0),
+            crop_box: Some(BBox::new(0.0, 0.0, 600.0, 800.0)),
+            rotation: RotationDeg::ZERO,
+            texts: vec![
+                make_raw_span("Item", BBox::new(66.0, 725.0, 96.0, 735.0), true),
+                make_raw_span("Score", BBox::new(180.0, 725.0, 215.0, 735.0), true),
+                make_raw_span("Alpha", BBox::new(66.0, 705.0, 100.0, 715.0), false),
+                make_raw_span("0.91", BBox::new(180.0, 705.0, 205.0, 715.0), false),
+                make_raw_span("Beta", BBox::new(66.0, 685.0, 96.0, 695.0), false),
+                make_raw_span("0.88", BBox::new(180.0, 685.0, 205.0, 695.0), false),
+            ],
+            lines: vec![hline(742.0), hline(720.0), hline(678.0)],
+            rects: Vec::new(),
+            line_arts: Vec::new(),
+            images: Vec::new(),
+            raster_candidates: Vec::new(),
+            links: Vec::new(),
+            stats: PageStats::default(),
+        };
+        let mut out = Vec::new();
+        write_page_diagnostics(&raw, &LayoutConfig::default(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("HorizontalRule"));
+        assert!(text.contains("comp="));
+        assert!(text.contains("score="));
+        assert!(text.contains("vis="));
+        assert!(text.contains("clean="));
+    }
 }

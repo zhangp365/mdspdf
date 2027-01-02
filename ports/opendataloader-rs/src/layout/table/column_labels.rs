@@ -1,4 +1,8 @@
-use super::{TableBorderEntry, cluster::looks_numeric_or_quantity_cell};
+use super::{
+    TableBorderEntry,
+    cluster::looks_numeric_or_quantity_cell,
+    scoring::{TableDetectorKind, score_table_candidate},
+};
 use crate::{
     layout::{
         arbiter::{
@@ -79,6 +83,7 @@ fn recover_date_headers(
             recovered.x_coords.clone_from(&table.x_coords);
             recovered.x_widths.clone_from(&table.x_widths);
             entry.table = recovered;
+            candidate.quality = score_table_candidate(features, &entry.table);
             proposal.bbox = entry.table.bbox;
         }
     }
@@ -105,7 +110,9 @@ fn recover_summary_rows(
         }) {
             continue;
         }
-        if let Some(proposal) = build_summary_row_proposal(line, template, proposals, &summaries) {
+        if let Some(proposal) =
+            build_summary_row_proposal(features, line, template, proposals, &summaries)
+        {
             summaries.push(proposal);
         }
     }
@@ -189,6 +196,7 @@ fn local_line_box_in_table(features: &PageFeatures<'_>, line: &BaseLine, table: 
 }
 
 fn build_summary_row_proposal(
+    features: &PageFeatures<'_>,
     line: &BaseLine,
     template: &Table,
     proposals: &[RegionProposal],
@@ -232,11 +240,14 @@ fn build_summary_row_proposal(
         .collect();
     let mut table = Table::from_cells(template.page, 1, template.col_count(), cells)?;
     table.is_borderless = true;
+    let quality = score_table_candidate(features, &table);
     Some(RegionProposal {
         id: ProposalId(0),
         bbox: table.bbox,
         kind: ProposalKind::Table(Box::new(TableCandidate {
             source: TableProposalSource::BorderlessCluster,
+            detector: TableDetectorKind::SummaryRow,
+            quality,
             entry: Some(TableBorderEntry {
                 table,
                 double_rule_ys: Vec::new(),

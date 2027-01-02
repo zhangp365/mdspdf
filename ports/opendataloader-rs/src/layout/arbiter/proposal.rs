@@ -1,5 +1,11 @@
 use crate::{
-    layout::{features::PageFeatures, table::TableBorderEntry},
+    layout::{
+        features::PageFeatures,
+        table::{
+            TableBorderEntry,
+            scoring::{TableDetectorKind, TableQualityScore},
+        },
+    },
     model::{BBox, FigureOrigin, LayoutConfig, LayoutNode},
 };
 
@@ -67,6 +73,8 @@ pub(crate) struct RotatedTableBundle {
 #[derive(Clone, Debug)]
 pub(crate) struct TableCandidate {
     pub source: TableProposalSource,
+    pub detector: TableDetectorKind,
+    pub quality: TableQualityScore,
     pub entry: Option<TableBorderEntry>,
     pub rotated: Option<RotatedTableBundle>,
     pub is_one_cell: bool,

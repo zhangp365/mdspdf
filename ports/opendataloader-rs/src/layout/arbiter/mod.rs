@@ -55,10 +55,9 @@ fn collect_page_proposals(
     features: &PageFeatures<'_>,
     config: &LayoutConfig,
 ) -> Vec<RegionProposal> {
-    let primary_proposers: [&dyn RegionProposer; 8] = [
+    let grid_and_figure_proposers: [&dyn RegionProposer; 7] = [
         &RotatedTableProposer,
         &BorderedGridTableProposer,
-        &RuledAndShadedTableProposer,
         &CaptionedFigureProposer,
         &AnnotatedImageProposer,
         &VectorPlotProposer,
@@ -66,10 +65,13 @@ fn collect_page_proposals(
         &FramedDiagramProposer,
     ];
     let mut proposals = Vec::new();
-    for proposer in primary_proposers {
+    for proposer in grid_and_figure_proposers {
         let _ = proposer.name();
         proposals.extend(proposer.propose(features, config));
     }
+    let occupied_grids = collect_occupied_structured_tables(&proposals);
+    let ruled = RuledAndShadedTableProposer::new(&occupied_grids);
+    proposals.extend(ruled.propose(features, config));
     let occupied = collect_occupied_structured_tables(&proposals);
     let borderless = BorderlessClusterTableProposer::new(&occupied);
     proposals.extend(borderless.propose(features, config));
@@ -272,6 +274,8 @@ mod tests {
                 bbox: table.bbox,
                 kind: ProposalKind::Table(Box::new(TableCandidate {
                     source: TableProposalSource::BorderlessCluster,
+                    detector: crate::layout::table::scoring::TableDetectorKind::BorderlessCluster,
+                    quality: crate::layout::table::scoring::TableQualityScore::default(),
                     entry: Some(TableBorderEntry {
                         table,
                         double_rule_ys: Vec::new(),
@@ -405,5 +409,121 @@ mod tests {
         assert_eq!(tables.len(), 2);
         assert!(tables.iter().any(|b| b.top.0 > 700.0));
         assert!(tables.iter().any(|b| b.top.0 < 320.0));
+    }
+
+    fn make_table_proposal_state(
+        id: u32,
+        source: TableProposalSource,
+        detector: crate::layout::table::scoring::TableDetectorKind,
+        quality: crate::layout::table::scoring::TableQualityScore,
+        table: Table,
+        refinement: crate::layout::table::TableRefinement,
+        confidence: u16,
+    ) -> ProposalState {
+        ProposalState::new(RegionProposal {
+            id: ProposalId(id),
+            bbox: table.bbox,
+            kind: ProposalKind::Table(Box::new(TableCandidate {
+                source,
+                detector,
+                quality,
+                entry: Some(TableBorderEntry {
+                    table,
+                    double_rule_ys: Vec::new(),
+                    used_line_indices: Vec::new(),
+                    refinement,
+                }),
+                rotated: None,
+                is_one_cell: false,
+                is_chart_suspect: false,
+            })),
+            confidence: Confidence::new(confidence),
+        })
+    }
+
+    #[test]
+    fn quality_score_and_arbiter_prefer_clean_ruled_candidate_over_sliced_bordered_grid() {
+        let hline = |y: f32| VectorLine {
+            start: (Pt(60.0), Pt(y)),
+            end: (Pt(290.0), Pt(y)),
+            thickness: Pt(0.8),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        };
+        let mut filtered = make_filtered(vec![
+            make_span("Metric", BBox::new(66.0, 525.0, 110.0, 535.0), 10.0, true),
+            make_span("Value", BBox::new(220.0, 525.0, 260.0, 535.0), 10.0, true),
+            make_span("Latency", BBox::new(66.0, 495.0, 118.0, 505.0), 10.0, false),
+            make_span("12.4", BBox::new(220.0, 495.0, 248.0, 505.0), 10.0, false),
+            make_span(
+                "Throughput",
+                BBox::new(66.0, 465.0, 134.0, 475.0),
+                10.0,
+                false,
+            ),
+            make_span("980.0", BBox::new(220.0, 465.0, 252.0, 475.0), 10.0, false),
+        ]);
+        filtered.lines = vec![hline(542.0), hline(515.0), hline(455.0)];
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let page = PageIndex::from_zero_based(0);
+        let bad_grid = Table::from_cells(
+            page,
+            2,
+            2,
+            vec![
+                TableCell::new(page, 0, 0, 1, 1, BBox::new(60.0, 515.0, 95.0, 542.0)),
+                TableCell::new(page, 0, 1, 1, 1, BBox::new(95.0, 515.0, 290.0, 542.0)),
+                TableCell::new(page, 1, 0, 1, 1, BBox::new(60.0, 455.0, 95.0, 515.0)),
+                TableCell::new(page, 1, 1, 1, 1, BBox::new(95.0, 455.0, 290.0, 515.0)),
+            ],
+        )
+        .unwrap();
+        let good_ruled = Table::from_cells(
+            page,
+            3,
+            2,
+            vec![
+                TableCell::new(page, 0, 0, 1, 1, BBox::new(60.0, 515.0, 180.0, 542.0)),
+                TableCell::new(page, 0, 1, 1, 1, BBox::new(180.0, 515.0, 290.0, 542.0)),
+                TableCell::new(page, 1, 0, 1, 1, BBox::new(60.0, 485.0, 180.0, 515.0)),
+                TableCell::new(page, 1, 1, 1, 1, BBox::new(180.0, 485.0, 290.0, 515.0)),
+                TableCell::new(page, 2, 0, 1, 1, BBox::new(60.0, 455.0, 180.0, 485.0)),
+                TableCell::new(page, 2, 1, 1, 1, BBox::new(180.0, 455.0, 290.0, 485.0)),
+            ],
+        )
+        .unwrap();
+        let bad_score = crate::layout::table::scoring::score_table_candidate(&features, &bad_grid);
+        let good_score =
+            crate::layout::table::scoring::score_table_candidate(&features, &good_ruled);
+        assert!(good_score.cleanliness > bad_score.cleanliness);
+        assert!(good_score.total() > bad_score.total());
+
+        let mut states = vec![
+            make_table_proposal_state(
+                1,
+                TableProposalSource::BorderedGrid,
+                crate::layout::table::scoring::TableDetectorKind::BorderedGrid,
+                bad_score,
+                bad_grid,
+                crate::layout::table::TableRefinement::RowsAndColumns,
+                900,
+            ),
+            make_table_proposal_state(
+                2,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::HorizontalRule,
+                good_score,
+                good_ruled,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+        ];
+        run_arbitration_rules(&features, &mut states);
+        assert!(!states[0].is_active());
+        assert!(states[1].is_active());
     }
 }

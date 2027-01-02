@@ -1,5 +1,6 @@
 use super::{
     TableExtractionHints, extract_upright_page_tables_with_hints, mark_table_interior_lines,
+    scoring::{TableDetectorKind, score_rotated_bundle},
 };
 use crate::layout::{
     arbiter::{
@@ -109,7 +110,7 @@ pub(crate) fn propose_local_rotated_tables(
             continue;
         }
         collect_turn_proposals(
-            filtered,
+            features,
             &mut local_used_lines,
             config,
             turn,
@@ -125,7 +126,7 @@ pub(crate) fn propose_local_rotated_tables(
 
 #[allow(clippy::too_many_arguments)]
 fn collect_turn_proposals(
-    filtered: &FilteredPage,
+    features: &PageFeatures<'_>,
     used_lines: &mut [bool],
     config: &LayoutConfig,
     turn: RotatedQuarterTurn,
@@ -135,11 +136,12 @@ fn collect_turn_proposals(
     proposals: &mut Vec<RegionProposal>,
     next_id: &mut u32,
 ) {
+    let filtered = features.filtered;
     let frame = LocalRotatedFrame::new(turn, filtered.page_box);
     let clusters = find_rotated_span_clusters(filtered, used_lines, turn, consumed_spans);
     for cluster in clusters {
         if let Some(proposal) = try_build_rotated_proposal(
-            filtered,
+            features,
             used_lines,
             config,
             turn,
@@ -157,7 +159,7 @@ fn collect_turn_proposals(
 
 #[allow(clippy::too_many_arguments)]
 fn try_build_rotated_proposal(
-    filtered: &FilteredPage,
+    features: &PageFeatures<'_>,
     used_lines: &mut [bool],
     config: &LayoutConfig,
     turn: RotatedQuarterTurn,
@@ -168,6 +170,7 @@ fn try_build_rotated_proposal(
     consumed_line_arts: &mut [bool],
     next_id: &mut u32,
 ) -> Option<RegionProposal> {
+    let filtered = features.filtered;
     let cluster_bbox = union_span_boxes(&filtered.spans, &cluster)?;
     let fs = median_font_size(&filtered.spans, &cluster);
     if !cluster_passes_guardrails(
@@ -234,6 +237,14 @@ fn try_build_rotated_proposal(
         })
         .reduce(BBox::union)
         .unwrap_or(cluster_bbox);
+    let rotated = RotatedTableBundle {
+        nodes,
+        consumed_spans: cluster,
+        consumed_lines: proposal_lines,
+        consumed_images: proposal_images,
+        consumed_line_arts: proposal_arts,
+    };
+    let quality = score_rotated_bundle(features, &rotated);
     let id = ProposalId(*next_id);
     *next_id = next_id.saturating_add(1);
     Some(RegionProposal {
@@ -241,14 +252,10 @@ fn try_build_rotated_proposal(
         bbox,
         kind: ProposalKind::Table(Box::new(TableCandidate {
             source: TableProposalSource::Rotated,
+            detector: TableDetectorKind::Rotated,
+            quality,
             entry: None,
-            rotated: Some(RotatedTableBundle {
-                nodes,
-                consumed_spans: cluster,
-                consumed_lines: proposal_lines,
-                consumed_images: proposal_images,
-                consumed_line_arts: proposal_arts,
-            }),
+            rotated: Some(rotated),
             is_one_cell: false,
             is_chart_suspect: false,
         })),
