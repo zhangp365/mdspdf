@@ -2,6 +2,7 @@ pub(crate) use crate::layout::features::coalesce_adjacent_same_color_rects;
 use crate::layout::{
     caption,
     color::{is_light_neutral_gray, is_near_white},
+    features::CaptionAnchor,
 };
 use crate::model::{BBox, FilledRect, ImageBox, StyledSpan, Table, VectorLine, is_pdf_whitespace};
 
@@ -17,7 +18,7 @@ pub(crate) fn looks_like_chart_plot_grid(
     line_arts: &[BBox],
 ) -> bool {
     let coalesced = coalesce_adjacent_same_color_rects(rects);
-    looks_like_chart_plot_grid_with_coalesced(table, spans, rects, &coalesced, line_arts)
+    looks_like_chart_plot_grid_with_coalesced(table, spans, rects, &coalesced, line_arts, &[])
 }
 
 pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
@@ -26,6 +27,7 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
     rects: &[FilledRect],
     coalesced_rects: &[FilledRect],
     line_arts: &[BBox],
+    caption_anchors: &[CaptionAnchor],
 ) -> bool {
     if table.is_one_cell_table() || table.row_count() == 0 || table.col_count() == 0 {
         return false;
@@ -50,7 +52,7 @@ pub(crate) fn looks_like_chart_plot_grid_with_coalesced(
         return false;
     }
 
-    if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile)
+    if looks_like_framed_plot_panel_grid(table, spans, line_arts, &profile, caption_anchors)
         || has_internal_chart_axis_profile(table, spans, &profile)
         || (has_fig_cap && looks_like_ic_pinout_diagram(table, spans))
     {
@@ -321,12 +323,21 @@ fn looks_like_framed_plot_panel_grid(
     spans: &[StyledSpan],
     line_arts: &[BBox],
     profile: &GridContentProfile,
+    caption_anchors: &[CaptionAnchor],
 ) -> bool {
     if table.col_count() > 4 {
         return false;
     }
     let mut vertical_axis_labels = 0usize;
-    let mut internal_fig_captions = 0usize;
+    // Anchors already join split PDF tokens and reject inline references.
+    // Reuse that per-page evidence instead of parsing each fragment as a caption.
+    let mut internal_fig_captions = caption_anchors
+        .iter()
+        .filter(|anchor| {
+            anchor.kind == caption::CaptionKind::Figure
+                && anchor.bbox.intersection_percent(table.bbox) > 0.5
+        })
+        .count();
     let mut internal_ticks = 0usize;
     for span in spans {
         let trimmed = span.text.trim();

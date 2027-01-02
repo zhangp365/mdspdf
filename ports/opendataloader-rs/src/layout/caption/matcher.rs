@@ -336,6 +336,10 @@ pub fn caption_content_probability(para: &Paragraph, is_table: bool) -> f32 {
         return 0.0;
     };
     let text = first_line.text();
+    caption_content_probability_from_text(&text, is_table)
+}
+
+pub(super) fn caption_content_probability_from_text(text: &str, is_table: bool) -> f32 {
     let trimmed = text.trim_start();
     if trimmed.is_empty() {
         return 0.0;

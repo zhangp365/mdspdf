@@ -1,5 +1,7 @@
 # PDF 基线与 CLI 验收
 
+分档表格专项最新一轮见[第三组 20 份验收](../docs/test/PDF分档表格验收-第三组20份.md)：15 份 Tier 1、5 份 Tier 2，共 745 页；[冻结样本](tier-table-round3-20.json)和[定点检查](tier-table-round3-checkpoints.json)与前两轮独立，报告包含验收边界、共性修复及性能对照。
+
 ## M3 三平台发行验收与机器报告
 
 `0.9.0` 三平台发行的完整验收记录见 [M3 验收记录](../docs/M3验收.md)，双平台机器证据归档在 [`tests/m3/`](m3/)：

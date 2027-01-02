@@ -1,10 +1,12 @@
 use super::header_detect::is_numeric_value;
 use crate::layout::caption::{self, CaptionKind};
 use crate::model::{
-    BBox, CellId, LayoutNode, LineArtNode, NodeId, PageIndex, Table, TableCell, TableCellKind,
-    TablePageSegment,
+    BBox, Bounded, CellId, LayoutNode, LineArtNode, NodeId, PageIndex, Table, TableCell,
+    TableCellKind, TablePageSegment,
 };
 use std::collections::HashMap;
+
+mod glossary;
 
 #[derive(PartialEq, Eq)]
 struct TableNumber(String);
@@ -31,6 +33,44 @@ const NEIGHBOUR_TABLE_COL_W_EPS: f32 = 8.0;
 const NEIGHBOUR_TABLE_COL_W_RATIO: f32 = 0.16;
 const NEIGHBOUR_TABLE_COL_X_EPS: f32 = 10.0;
 
+#[derive(Clone, Copy)]
+struct TableNoteBand {
+    page: PageIndex,
+    bbox: BBox,
+}
+
+impl TableNoteBand {
+    fn below_separator(art: &LineArtNode, table: &Table, page_box: BBox) -> Option<Self> {
+        let rule = art.bbox;
+        (art.page == table.end_page
+            && rule.height().0 <= 2.0
+            && rule.width().0 >= page_box.width().0 * 0.08
+            && rule.width().0 <= page_box.width().0 * 0.4
+            && rule.top.0 < table.bbox.bottom.0
+            && rule.top.0 <= page_box.bottom.0 + page_box.height().0 * 0.2
+            && (rule.left.0 - table.bbox.left.0).abs() <= 10.0)
+            .then_some(Self {
+                page: art.page,
+                bbox: BBox::new(
+                    page_box.left.0,
+                    page_box.bottom.0,
+                    page_box.right.0,
+                    rule.bottom.0,
+                ),
+            })
+    }
+
+    fn contains(self, node: &LayoutNode) -> bool {
+        matches!(
+            node,
+            LayoutNode::Paragraph(_) | LayoutNode::TextLine(_) | LayoutNode::List(_)
+        ) && node.page() == self.page
+            && node.bbox().top.0 <= self.bbox.top.0 + 1.0
+            && node.bbox().bottom.0 >= self.bbox.bottom.0
+            && node.font_size().is_some_and(|size| size.0 <= 12.0)
+    }
+}
+
 pub fn check_neighbor_tables(pages: &mut [Vec<LayoutNode>]) {
     check_neighbor_tables_with_page_boxes(pages, &[]);
 }
@@ -43,6 +83,8 @@ pub fn check_neighbor_tables_with_page_boxes(
     let table_numbers = linked_table_numbers(pages);
     let mut prev_pos: Option<(usize, usize)> = None;
     let mut saw_continuation_marker = false;
+    let mut note_band = None;
+    let mut crossed_notes = false;
     for page_idx in 0..pages.len() {
         for node_idx in 0..pages[page_idx].len() {
             match &pages[page_idx][node_idx] {
@@ -59,6 +101,9 @@ pub fn check_neighbor_tables_with_page_boxes(
                             .zip(curr.id.and_then(|id| table_numbers.get(&id)))
                             .is_some_and(|(a, b)| a != b);
                         if !numbers_conflict
+                            && (!crossed_notes
+                                || saw_continuation_marker
+                                || rows_match_header_block(prev, 0, curr, 0, 1))
                             && is_continuation_table_pair(
                                 prev,
                                 curr,
@@ -79,14 +124,31 @@ pub fn check_neighbor_tables_with_page_boxes(
                     }
                     prev_pos = Some((page_idx, node_idx));
                     saw_continuation_marker = false;
+                    note_band = None;
+                    crossed_notes = false;
                 }
-                LayoutNode::HeaderFooter(_) | LayoutNode::LineArt(_) | LayoutNode::Figure(_) => {}
+                LayoutNode::LineArt(art) => {
+                    if let Some((pp, pi)) = prev_pos
+                        && pp == page_idx
+                        && let LayoutNode::Table(table) = &pages[pp][pi]
+                        && let Some(page_box) = page_boxes.get(pp).copied().flatten()
+                        && let Some(band) = TableNoteBand::below_separator(art, table, page_box)
+                    {
+                        note_band = Some(band);
+                    }
+                }
+                LayoutNode::HeaderFooter(_) | LayoutNode::Figure(_) => {}
                 other if is_continuation_table_marker(other) => {
                     saw_continuation_marker = true;
+                }
+                other if note_band.is_some_and(|band| band.contains(other)) => {
+                    crossed_notes = true;
                 }
                 _ => {
                     prev_pos = None;
                     saw_continuation_marker = false;
+                    note_band = None;
+                    crossed_notes = false;
                 }
             }
         }
@@ -118,7 +180,8 @@ fn is_continuation_table_pair(
         return is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box);
     }
     if !tables_match_column_geometry(prev, curr) {
-        return false;
+        return is_cross_page_continuation_position(prev, curr, prev_page_box, curr_page_box)
+            && glossary::is_aligned_acronym_continuation(prev, curr);
     }
     if !table_has_any_text(prev) && !table_has_any_text(curr) {
         return has_marker || curr.bbox.top.0 >= prev.bbox.bottom.0 - 1.0;
@@ -402,10 +465,10 @@ fn append_continuation_table(head: &mut Table, mut curr: Table, same_number: boo
         head.page_segments.push(head.to_single_page_segment());
     }
     let mut skip_rows = repeated_header_prefix_rows(head, &curr);
-    if same_number && skip_rows > 0 && try_merge_captioned_text_row(head, &mut curr, skip_rows) {
+    if (same_number && skip_rows > 0 && try_merge_captioned_text_row(head, &mut curr, skip_rows))
+        || try_merge_split_first_row(head, &mut curr, skip_rows)
+    {
         skip_rows += 1;
-    } else if skip_rows == 0 && try_merge_split_first_row(head, &mut curr) {
-        skip_rows = 1;
     }
     let body_has_row_headers = head_body_has_row_headers(head);
     let row_offset = head.row_count();
@@ -668,14 +731,14 @@ fn try_merge_captioned_text_row(head: &mut Table, curr: &mut Table, row: usize) 
     true
 }
 
-fn try_merge_split_first_row(head: &mut Table, curr: &mut Table) -> bool {
-    if !can_merge_split_first_row(head, curr) {
+fn try_merge_split_first_row(head: &mut Table, curr: &mut Table, first_row: usize) -> bool {
+    if !can_merge_split_first_row(head, curr, first_row) {
         return false;
     }
     let last_row = head.row_count() - 1;
     let col_count = head.col_count();
     for col in 0..col_count {
-        let Some(curr_cell_id) = curr.rows[0].cell_ids.get(col).copied() else {
+        let Some(curr_cell_id) = curr.rows[first_row].cell_ids.get(col).copied() else {
             continue;
         };
         let curr_contents = std::mem::take(&mut curr.cells[curr_cell_id.index()].contents);
@@ -693,30 +756,30 @@ fn try_merge_split_first_row(head: &mut Table, curr: &mut Table) -> bool {
     true
 }
 
-fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
+fn can_merge_split_first_row(head: &Table, curr: &Table, first_row: usize) -> bool {
     let col_count = head.col_count();
-    if col_count < 3 || head.row_count() == 0 || curr.row_count() == 0 {
+    if col_count < 3 || head.row_count() == 0 || first_row >= curr.row_count() {
         return false;
     }
     let last_row = head.row_count() - 1;
     if head.rows[last_row].is_header_row {
         return false;
     }
-    let Some(first_col_cell) = curr.cell_at(0, 0) else {
+    let Some(first_col_cell) = curr.cell_at(first_row, 0) else {
         return false;
     };
     let first_text = first_col_cell.text();
     let first_text = first_text.trim();
-    if !first_text.is_empty() && !is_split_label_continuation(head, curr, first_text) {
+    if !first_text.is_empty() && !is_split_label_continuation(head, curr, first_row, first_text) {
         return false;
     }
     let mut non_empty_cols = 0usize;
     let mut has_prose_continuation = false;
     for col in 0..col_count {
-        let Some(c_cell) = curr.cell_at(0, col) else {
+        let Some(c_cell) = curr.cell_at(first_row, col) else {
             return false;
         };
-        if c_cell.row != 0 || c_cell.row_span > 1 || c_cell.col_span > 1 {
+        if c_cell.row != first_row || c_cell.row_span > 1 || c_cell.col_span > 1 {
             return false;
         }
         let c_text = c_cell.text();
@@ -746,7 +809,7 @@ fn can_merge_split_first_row(head: &Table, curr: &Table) -> bool {
     non_empty_cols >= 1 && non_empty_cols <= col_count / 2 && has_prose_continuation
 }
 
-fn is_split_label_continuation(head: &Table, curr: &Table, text: &str) -> bool {
+fn is_split_label_continuation(head: &Table, curr: &Table, first_row: usize, text: &str) -> bool {
     let Some(last) = head.cell_at(head.row_count() - 1, 0) else {
         return false;
     };
@@ -759,7 +822,7 @@ fn is_split_label_continuation(head: &Table, curr: &Table, text: &str) -> bool {
         && (2..=24).contains(&text.chars().count())
         && text.chars().any(|ch| matches!(ch, '\u{3400}'..='\u{9fff}'))
         && (1..curr.col_count()).all(|col| {
-            curr.cell_at(0, col)
+            curr.cell_at(first_row, col)
                 .is_some_and(|cell| cell.text().trim().is_empty())
         })
 }
@@ -862,11 +925,14 @@ fn repeated_header_prefix_rows(head: &Table, curr: &Table) -> usize {
     if head_header_rows == 0 {
         return 0;
     }
-    if curr.row_count() > head_header_rows
-        && rows_match_header_block(head, 0, curr, 0, head_header_rows)
-        && !any_rowspan_crosses(curr, head_header_rows)
-    {
-        return head_header_rows;
+    // A section band can be marked as a header immediately below the schema,
+    // while subsequent pages repeat only the schema tiers. Keep the longest
+    // matching prefix, without cutting a vertically merged header cell.
+    let max_prefix = head_header_rows.min(curr.row_count().saturating_sub(1));
+    for count in (1..=max_prefix).rev() {
+        if rows_match_header_block(head, 0, curr, 0, count) && !any_rowspan_crosses(curr, count) {
+            return count;
+        }
     }
     if head_header_rows > 1
         && curr.row_count() > 1

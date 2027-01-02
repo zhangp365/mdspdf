@@ -176,6 +176,7 @@ fn detect_column_sub_gutters(
         }
         if is_valid_subcol_gutter(lines, gap_l, gap_r, median_fs, scale)
             && !gutter_has_too_many_body_crossings(lines, mid)
+            && !gutter_cuts_wrapped_prose(&all_lines, mid)
         {
             gutters.push(mid);
         }
@@ -184,6 +185,45 @@ fn detect_column_sub_gutters(
         return Vec::new();
     }
     gutters
+}
+
+// Projection may discard a wide token as a spanning banner. Several wrapped
+// prose lines in multiple physical body cells are stronger evidence that the
+// proposed gutter cuts a paragraph, rather than separating logical fields.
+// Inspect the original lines, before banner filtering, without allocating per row.
+fn gutter_cuts_wrapped_prose(lines: &[SubColLine], mid: f32) -> bool {
+    let mut body_rows = 0usize;
+    let mut prose_rows = 0usize;
+    let mut current_row = None;
+    let mut crossings = 0usize;
+    for line in lines.iter().filter(|line| line.row_idx > 0) {
+        if current_row != Some(line.row_idx) {
+            prose_rows += usize::from(crossings >= 2);
+            body_rows += 1;
+            current_row = Some(line.row_idx);
+            crossings = 0;
+        }
+        let continuous_sentence = line
+            .tokens
+            .iter()
+            .flat_map(|token| token.text.split_whitespace())
+            .take(6)
+            .count()
+            >= 6
+            && line.tokens.windows(2).all(|pair| {
+                pair[1].bbox.left.0 - pair[0].bbox.right.0 <= (line.font_size * 0.9).max(7.0)
+            });
+        crossings += usize::from(
+            continuous_sentence
+                && line.tokens.iter().any(|token| {
+                    token.bbox.left.0 < mid - 1.5
+                        && token.bbox.right.0 > mid + 1.5
+                        && token.text.chars().any(char::is_alphabetic)
+                }),
+        );
+    }
+    prose_rows += usize::from(crossings >= 2);
+    prose_rows >= 2 && prose_rows * 2 >= body_rows
 }
 
 #[derive(Clone, Copy)]

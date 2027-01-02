@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "purpose": "第三组独立PDF分档及全表格验收；不以候选数、拓扑合法或文字覆盖率替代正确率",
+  "collected_utc": "2027-01-02T00:15:36.637514+00:00",
+  "documents": [
+    {
+      "id": "r3-t1-ssdf",
+      "tier": 1,
+      "kind": "Word软件开发实践报告",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-218.pdf",
+      "sha256": "617746e553a9e2da49bfbd4eef0dfc3094758a39b869314e4173ac36605cde22",
+      "bytes": 739891,
+      "pages": 36,
+      "creator": "Acrobat PDFMaker 21 for Word"
+    },
+    {
+      "id": "r3-t1-incident",
+      "tier": 1,
+      "kind": "Word事件响应报告与流程参数表",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-61r2.pdf",
+      "sha256": "b1c5ead0632dcfb979c59d8c462b094ad2465ddaf62d5c246289d6d9b4419df1",
+      "bytes": 1744473,
+      "pages": 80,
+      "creator": "Microsoft® Word 2010"
+    },
+    {
+      "id": "r3-t1-risk",
+      "tier": 1,
+      "kind": "Word风险评估报告与跨页矩阵",
+      "url": "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-30r1.pdf",
+      "sha256": "f214087f0bdb35932a28c16eb93932a33c67a6edfb5e6f1638866bd201c98e04",
+      "bytes": 826897,
+      "pages": 95,
+      "creator": "Acrobat PDFMaker 10.1 for Word"
+    },
+    {
+      "id": "r3-t1-acl-003",
+      "tier": 1,
+      "kind": "LaTeX双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2024.acl-long.3.pdf",
+      "sha256": "88e037fe50932fe7f0881e9ffd2953d0ced5f13f598c0c8c4d99623f95ce9e6a",
+      "bytes": 1135737,
+      "pages": 18,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t1-acl-004",
+      "tier": 1,
+      "kind": "LaTeX双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2024.acl-long.4.pdf",
+      "sha256": "bbe982c3483605b77fc447774934c62323dca1c6161b5b12e7a7570796b13981",
+      "bytes": 1572461,
+      "pages": 20,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t1-acl-005",
+      "tier": 1,
+      "kind": "LaTeX双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2024.acl-long.5.pdf",
+      "sha256": "9e829c1066089842141ed33721caf276bfafaf629ef54237ee9e29c38db37439",
+      "bytes": 891284,
+      "pages": 17,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t1-acl-006",
+      "tier": 1,
+      "kind": "LaTeX双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2024.acl-long.6.pdf",
+      "sha256": "7a1de42b45c8c5cd724705f111c1ef840b4748bfbd41145db853bc1742fa0b3c",
+      "bytes": 1009116,
+      "pages": 11,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t1-acl-007",
+      "tier": 1,
+      "kind": "LaTeX双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2024.acl-long.7.pdf",
+      "sha256": "7c3442ba994ea73a1501954c9b31a2cf356bc1687a97837c05472fd8bff709c1",
+      "bytes": 614450,
+      "pages": 15,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t1-lm358",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/lm358.pdf",
+      "sha256": "a01aef67807ccdde0f6789f9578bf7282d4be11ac871ed5340ddddb14aaec912",
+      "bytes": 4150150,
+      "pages": 68,
+      "creator": "Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"
+    },
+    {
+      "id": "r3-t1-tl072",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/tl072.pdf",
+      "sha256": "e884f5ddb351d5652c811182d05e696dc57f101c3c7a40b63f23d072e3b9136a",
+      "bytes": 6081377,
+      "pages": 89,
+      "creator": "Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"
+    },
+    {
+      "id": "r3-t1-lm317",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/lm317.pdf",
+      "sha256": "1646fb2e4f8cf8c2cbd93aaf22edad368571619ad062476deca8ee29f95c65d3",
+      "bytes": 2578150,
+      "pages": 45,
+      "creator": "Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"
+    },
+    {
+      "id": "r3-t1-ne555",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/ne555.pdf",
+      "sha256": "888b3cd9613bbd6335a1d436c68cfead52bcf6337b31f5ae9f517d3e8ccab54c",
+      "bytes": 2258801,
+      "pages": 39,
+      "creator": "Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"
+    },
+    {
+      "id": "r3-t1-sn74hc595",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/sn74hc595.pdf",
+      "sha256": "a0eaf2e1e5ee5930c00dbd12ddd39072af529b4a62c539c470520ff3c9b4a71c",
+      "bytes": 2710563,
+      "pages": 41,
+      "creator": "AH XSL Formatter V7.0 MR5 for Windows (x64) : 7.0.6.47833 (2020-10-21T14:40+09)"
+    },
+    {
+      "id": "r3-t1-tmp102",
+      "tier": 1,
+      "kind": "参数手册与复杂表格",
+      "url": "https://www.ti.com/lit/ds/symlink/tmp102.pdf",
+      "sha256": "c9da6620ef95f75ce94372f670a84d168e05922dd32cebfaa6517083f15ebfaf",
+      "bytes": 1151760,
+      "pages": 33,
+      "creator": "AH XSL Formatter V7.2 MR7 for Windows (x64) : 7.2.8.57525 (2022-08-18T17:06+09)"
+    },
+    {
+      "id": "r3-t1-esp32s3-cn",
+      "tier": 1,
+      "kind": "中文参数手册与跨页表格",
+      "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_cn.pdf",
+      "sha256": "adee5f18f1b565cf386f0b3feed7c437bcc1a8e57619e922198da2d47f96b400",
+      "bytes": 1635642,
+      "pages": 83,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r3-t2-mt34",
+      "tier": 2,
+      "kind": "原理图与公式教程",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-034.pdf",
+      "sha256": "0b94a65d9bac43aac0d390d7e9537f2097349e0c4566b8547922ebda2ef1b107",
+      "bytes": 133356,
+      "pages": 6,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r3-t2-mt35",
+      "tier": 2,
+      "kind": "原理图与公式教程",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-035.pdf",
+      "sha256": "278c58b71bc9c8f670c24106ff0356f2e2a4c7a1e55b45415d4f5ed7ff34777f",
+      "bytes": 118285,
+      "pages": 12,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r3-t2-mt36",
+      "tier": 2,
+      "kind": "原理图与公式教程",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-036.pdf",
+      "sha256": "b1f1c4723fc0c81d5d1e310cecf205256fe6ad921839f95d5b5ff61a9f6a1d33",
+      "bytes": 669044,
+      "pages": 9,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r3-t2-bert",
+      "tier": 2,
+      "kind": "含复杂模型与公式的论文",
+      "url": "https://arxiv.org/pdf/1810.04805v2",
+      "sha256": "5692a5514787a8c6727b4ff3b726a3385798bc68e12138d1d4af83947e2acf6e",
+      "bytes": 775166,
+      "pages": 16,
+      "creator": "LaTeX with hyperref package"
+    },
+    {
+      "id": "r3-t2-resnet",
+      "tier": 2,
+      "kind": "含网络结构与公式的论文",
+      "url": "https://arxiv.org/pdf/1512.03385v1",
+      "sha256": "1e0651b6810ecba34a3dbc5b5b0209226f889004607c1f203540a48d64e5a93a",
+      "bytes": 819383,
+      "pages": 12,
+      "creator": "LaTeX with hyperref package"
+    }
+  ]
+}

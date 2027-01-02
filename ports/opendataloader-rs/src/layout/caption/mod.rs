@@ -328,10 +328,24 @@ pub fn image_caption_probability(para: &Paragraph, image_page: PageIndex, image_
 }
 
 pub fn table_caption_probability(para: &Paragraph, table_page: PageIndex, table_bbox: BBox) -> f32 {
+    // Reuse the first-line text already needed by lexical caption scoring.
+    let content_prob = if let Some(first_line) = para.first_line() {
+        let text = first_line.text();
+        if para.lines.len() == 1
+            && text.trim_end().ends_with(['.', '。', '!', '！', '?', '？'])
+            && parse_caption_label(&text).is_none()
+            && crate::layout::features::is_body_prose(&text)
+        {
+            return 0.0;
+        }
+        matcher::caption_content_probability_from_text(&text, true)
+    } else {
+        0.0
+    };
     let prob = caption_vertical_probability(para, table_page, table_bbox)
         * caption_horizontal_probability(para, table_bbox)
         * lines_number_caption_probability(para)
-        + caption_content_probability(para, true);
+        + content_prob;
     prob.min(1.0)
 }
 

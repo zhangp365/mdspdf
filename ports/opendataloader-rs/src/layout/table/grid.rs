@@ -5,7 +5,9 @@
 use crate::model::{
     BBox, CellId, LineOrientation, PageIndex, StyledSpan, Table, TableCell, TableRow, VectorLine,
 };
+mod open_header;
 mod shaded_columns;
+use open_header::complete_open_group_header;
 pub(crate) use shaded_columns::{complete_shaded_grids, refine_cell_geometry};
 
 const MAX_LINE_WIDTH: f32 = 5.0;
@@ -211,7 +213,7 @@ pub fn detect_page_grids_with_spans(
 
     let mut grids = Vec::new();
     for component in components {
-        if let Some(grid) = build_detected_grid(page, page_box, &component, &double_rules)
+        if let Some(grid) = build_detected_grid(page, page_box, &component, &double_rules, spans)
             .or_else(|| recover_open_grid(page, page_box, &component, &double_rules, spans))
         {
             for &idx in &grid.used_line_indices {
@@ -306,7 +308,7 @@ fn recover_open_grid(
         bottom_y,
         dividers.len() == 1 && above_cols == 1,
     );
-    let mut grid = build_detected_grid(page, page_box, &recovered, double_rules)?;
+    let mut grid = build_detected_grid(page, page_box, &recovered, double_rules, spans)?;
     if !grid
         .double_rule_ys
         .iter()
@@ -995,9 +997,10 @@ fn build_detected_grid(
     page_box: BBox,
     comp: &GridComponent,
     double_rules: &[DoubleRuleHint],
+    spans: &[StyledSpan],
 ) -> Option<DetectedGrid> {
-    build_detected_grid_with_axes(page, page_box, comp, double_rules, false)
-        .or_else(|| build_detected_grid_with_axes(page, page_box, comp, double_rules, true))
+    build_detected_grid_with_axes(page, page_box, comp, double_rules, false, spans)
+        .or_else(|| build_detected_grid_with_axes(page, page_box, comp, double_rules, true, spans))
 }
 
 fn build_detected_grid_with_axes(
@@ -1006,6 +1009,7 @@ fn build_detected_grid_with_axes(
     comp: &GridComponent,
     double_rules: &[DoubleRuleHint],
     rule_axes_only: bool,
+    spans: &[StyledSpan],
 ) -> Option<DetectedGrid> {
     let ((mut x_coords, mut x_widths), (mut y_coords, mut y_widths)) = if rule_axes_only {
         // A border fragment may stop in the padding of a merged cell. Its free
@@ -1078,10 +1082,15 @@ fn build_detected_grid_with_axes(
     if row_count == 1 && col_count == 1 && is_page_border_frame(page_box, comp.bbox) {
         return None;
     }
-    let walls = populate_grid_walls(
+    let mut walls = populate_grid_walls(
         comp, row_count, col_count, &x_coords, &x_widths, &y_coords, &y_widths,
     );
-    let matrix = resolve_merged_cells(&walls, row_count, col_count)?;
+    let matrix = resolve_merged_cells(&walls, row_count, col_count).or_else(|| {
+        if !complete_open_group_header(&mut walls, &x_coords, &y_coords, spans) {
+            return None;
+        }
+        resolve_merged_cells(&walls, row_count, col_count)
+    })?;
     let (final_rows, final_cols, final_matrix) = prune_redundant_rows_and_cols(
         matrix,
         row_count,

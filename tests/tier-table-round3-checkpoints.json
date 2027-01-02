@@ -1,0 +1,85 @@
+{
+  "description": "第三组源页定点验收；尺寸、关键文字与跨度共同检查，另做字段对照和全表台账检查。",
+  "cases": [
+    {
+      "id": "glossary-first-records-remain-in-structured-table",
+      "document": "r3-t1-incident", "mode": "nomerge", "page": 71,
+      "rows": 47, "cols": 2, "end_page": 71,
+      "cells": [
+        {"row": 0, "col": 0, "text": "CCIPS"},
+        {"row": 0, "col": 1, "text": "Computer Crime and Intellectual Property Section"},
+        {"row": 1, "col": 0, "text": "CERIAS"},
+        {"row": 2, "col": 0, "text": "CERT®/CC"},
+        {"row": 46, "col": 0, "text": "PIN"}
+      ]
+    },
+    {
+      "id": "variable-width-borderless-glossary-continues-on-next-page",
+      "document": "r3-t1-incident", "mode": "merge", "page": 71,
+      "rows": 62, "cols": 2, "end_page": 72,
+      "cells": [
+        {"row": 0, "col": 0, "text": "CCIPS"},
+        {"row": 47, "col": 0, "text": "POC"},
+        {"row": 48, "col": 0, "text": "REN-ISAC"},
+        {"row": 61, "col": 0, "text": "VPN"},
+        {"row": 61, "col": 1, "text": "Virtual Private Network"}
+      ]
+    },
+    {
+      "id": "wrapped-tasks-keep-four-physical-columns",
+      "document": "r3-t1-ssdf", "mode": "nomerge", "page": 16,
+      "rows": 5, "cols": 4, "end_page": 16,
+      "cells": [
+        {"row": 1, "col": 1, "contains": "Obtain upper management or authorizing official commitment"},
+        {"row": 3, "col": 1, "contains": "deploy, operate, and maintain tools and toolchains"}
+      ]
+    },
+    {
+      "id": "wrapped-examples-keep-their-column",
+      "document": "r3-t1-ssdf", "mode": "nomerge", "page": 27,
+      "rows": 6, "cols": 4, "end_page": 27,
+      "cells": [{"row": 2, "col": 2, "contains": "Record the root cause of discovered issues"}]
+    },
+    {
+      "id": "fifteen-page-table-retains-one-schema",
+      "document": "r3-t1-ssdf", "mode": "merge", "page": 14,
+      "rows": 54, "cols": 4, "end_page": 28,
+      "cells": [{"row": 7, "col": 1, "contains": "PO.2.3:"}]
+    },
+    {
+      "id": "list-footnote-does-not-break-repeated-header-table",
+      "document": "r3-t1-incident", "mode": "merge", "page": 37,
+      "rows": 16, "cols": 2, "end_page": 38,
+      "cells": [{"row": 0, "col": 0, "text": "Source"}]
+    },
+    {
+      "id": "open-group-header-recovers-pin-overview",
+      "document": "r3-t1-esp32s3-cn", "mode": "nomerge", "page": 76,
+      "rows": 59, "cols": 20, "end_page": 76,
+      "cells": [
+        {"row": 0, "col": 6, "text": "RTC IO MUX 功能", "row_span": 1, "col_span": 2},
+        {"row": 1, "col": 6, "text": "F0", "col_span": 1},
+        {"row": 1, "col": 7, "text": "F3", "col_span": 1},
+        {"row": 2, "col": 1, "text": "LNA_IN"},
+        {"row": 58, "col": 0, "text": "57"}
+      ]
+    },
+    {
+      "id": "six-split-caption-plots-are-six-regions",
+      "document": "r3-t1-ne555", "mode": "nomerge", "page": 8,
+      "forbid_any_table": true, "min_figures": 6
+    },
+    {
+      "id": "plot-ticks-do-not-reappear-as-borderless-records",
+      "document": "r3-t1-ne555", "mode": "nomerge", "page": 9,
+      "forbid_any_table": true, "min_figures": 1,
+      "figure_contains_bbox": [57, 485, 555, 675]
+    },
+    {
+      "id": "numeric-limit-subcolumns-remain-structured",
+      "document": "r3-t1-ne555", "mode": "nomerge", "page": 6,
+      "rows": 38, "cols": 7, "end_page": 6,
+      "cells": [{"row": 0, "col": 3, "text": "MIN"}]
+    }
+  ]
+}

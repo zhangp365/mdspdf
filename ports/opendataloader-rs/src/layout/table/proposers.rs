@@ -183,6 +183,11 @@ impl RegionProposer for BorderlessClusterTableProposer<'_> {
                 .toc_regions
                 .iter()
                 .any(|&toc| p.bbox.intersection_percent(toc) >= 0.55)
+                && (!features
+                    .rejected_chart_grids
+                    .iter()
+                    .any(|&plot| p.bbox.intersection_percent(plot) >= 0.85)
+                    || chart_guard::has_nearby_table_caption(p.bbox, &features.filtered.spans))
         });
         proposals
     }
@@ -234,6 +239,7 @@ fn is_drawing_fragment(features: &PageFeatures<'_>, table: &Table) -> bool {
         &features.filtered.rects,
         &features.coalesced_rects,
         &features.filtered.chart_line_arts,
+        &features.caption_anchors,
     )
 }
 
@@ -265,6 +271,7 @@ fn extract_new_proposals(
             &filtered.rects,
             &features.coalesced_rects,
             &filtered.chart_line_arts,
+            &features.caption_anchors,
         ) || table_has_math_matrix_delimiters(&entry.table, &filtered.spans);
         if is_chart {
             continue;

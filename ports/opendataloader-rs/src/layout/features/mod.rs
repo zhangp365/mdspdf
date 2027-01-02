@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub(crate) struct PreparedPageGrid {
+    pub caption_anchors: Vec<CaptionAnchor>,
     pub used_lines: Vec<bool>,
     pub coalesced_rects: Vec<FilledRect>,
     pub rect_frames: Vec<BBox>,
@@ -59,9 +60,11 @@ pub(crate) fn prepare_page_decorations_and_grids(
     filtered: &mut FilteredPage,
     config: &LayoutConfig,
 ) -> PreparedPageGrid {
+    let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
     let is_cad_blueprint = is_cad_blueprint_page(filtered);
     if is_cad_blueprint {
         return PreparedPageGrid {
+            caption_anchors,
             used_lines: vec![false; filtered.lines.len()],
             coalesced_rects: Vec::new(),
             rect_frames: Vec::new(),
@@ -83,7 +86,8 @@ pub(crate) fn prepare_page_decorations_and_grids(
         &filtered.spans,
     )
     .grids;
-    let mut protected_rules = derive_protected_form_rules(filtered, &initial_raw, &coalesced_rects);
+    let mut protected_rules =
+        derive_protected_form_rules(filtered, &initial_raw, &coalesced_rects, &caption_anchors);
     protected_rules.resize(filtered.lines.len(), false);
     for (index, line) in filtered.lines.iter().enumerate() {
         let bbox = line.bbox();
@@ -128,10 +132,11 @@ pub(crate) fn prepare_page_decorations_and_grids(
     };
     grid::complete_shaded_grids(filtered, &coalesced_rects, &mut raw_grids);
     let (mut detected_grids, rejected_chart_grids, one_cell_frames) =
-        partition_detected_grids(filtered, raw_grids, &coalesced_rects);
+        partition_detected_grids(filtered, raw_grids, &coalesced_rects, &caption_anchors);
     grid::refine_cell_geometry(&mut detected_grids, &coalesced_rects, &filtered.spans);
     let framed_chart_boxes = collect_framed_chart_boxes(filtered, &one_cell_frames, &rect_frames);
     PreparedPageGrid {
+        caption_anchors,
         used_lines,
         coalesced_rects,
         rect_frames,
@@ -173,6 +178,7 @@ fn derive_protected_form_rules(
     filtered: &FilteredPage,
     raw_grids: &[grid::DetectedGrid],
     coalesced_rects: &[FilledRect],
+    caption_anchors: &[CaptionAnchor],
 ) -> Vec<bool> {
     let has_outline = filtered.rects.iter().any(|r| {
         matches!(r.geometry, FillGeometry::OpaqueApprox)
@@ -191,6 +197,7 @@ fn derive_protected_form_rules(
                 &filtered.rects,
                 coalesced_rects,
                 &filtered.chart_line_arts,
+                caption_anchors,
             )
         {
             continue;
@@ -226,6 +233,7 @@ fn partition_detected_grids(
     filtered: &FilteredPage,
     raw_grids: Vec<grid::DetectedGrid>,
     coalesced_rects: &[FilledRect],
+    caption_anchors: &[CaptionAnchor],
 ) -> (Vec<grid::DetectedGrid>, Vec<BBox>, Vec<BBox>) {
     let mut detected = Vec::new();
     let mut rejected = Vec::new();
@@ -237,6 +245,7 @@ fn partition_detected_grids(
             &filtered.rects,
             coalesced_rects,
             &filtered.chart_line_arts,
+            caption_anchors,
         ) {
             rejected.push(g.table.bbox);
         } else {
@@ -282,7 +291,7 @@ impl<'a> PageFeatures<'a> {
                 }
             }
         }
-        let caption_anchors = collect_caption_anchors(filtered.page_box, &filtered.spans);
+        let caption_anchors = prepared.caption_anchors;
         let table_boxes: Vec<_> = prepared
             .detected_grids
             .iter()
@@ -311,6 +320,7 @@ impl<'a> PageFeatures<'a> {
             diagram_regions
                 .iter()
                 .chain(&math_regions)
+                .chain(&prepared.rejected_chart_grids)
                 .any(|&frame| bbox.intersection_percent(frame) >= 0.95)
         };
         for (line, role) in base_lines.iter().zip(&mut text_roles) {

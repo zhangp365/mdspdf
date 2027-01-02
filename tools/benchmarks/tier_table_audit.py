@@ -235,7 +235,10 @@ def check(args):
         nodes = [node for page in doc["pages"] if page["page"] == case["page"] for node in walk(page["nodes"])]
         tables = [node for node in nodes if node["kind"] == "table"]
         errors = []
-        if case.get("forbid_multicolumn_table"):
+        if case.get("forbid_any_table"):
+            if tables:
+                errors.append("visual region became a table")
+        elif case.get("forbid_multicolumn_table"):
             if any(t["col_count"] > 1 for t in tables):
                 errors.append("prose became a multicolumn table")
         else:
@@ -253,7 +256,8 @@ def check(args):
                     actual = re.sub(r"\s+", " ", cell["text"]).strip()
                     if ("text" in expected and actual != expected["text"]) or (
                         "contains" in expected and expected["contains"] not in actual) or (
-                        "row_span" in expected and cell["row_span"] != expected["row_span"]):
+                        "row_span" in expected and cell["row_span"] != expected["row_span"]) or (
+                        "col_span" in expected and cell["col_span"] != expected["col_span"]):
                         errors.append(dict(expected=expected, actual=actual, row_span=cell["row_span"]))
         if "table_top_max" in case and any(t["bbox"][3] > case["table_top_max"] for t in tables):
             errors.append("diagram labels became a table")
@@ -262,6 +266,8 @@ def check(args):
             if not any(n["kind"] == "figure" and n["bbox"][0] <= b[0] + 1 and n["bbox"][1] <= b[1] + 1
                 and n["bbox"][2] >= b[2] - 1 and n["bbox"][3] >= b[3] - 1 for n in nodes):
                 errors.append("diagram crop is incomplete")
+        if "min_figures" in case and sum(n["kind"] == "figure" for n in nodes) < case["min_figures"]:
+            errors.append("missing visual regions")
         results.append(dict(id=case["id"], passed=not errors, errors=errors))
         print(case["id"], "PASS" if not errors else "FAIL", flush=True)
     save(args.output / "checkpoints.json", results)
@@ -278,6 +284,19 @@ def bench(args):
         target = args.output / (name + source.suffix)
         shutil.copy2(source, target)
         executables[name] = target
+    warmups = []
+    for repetition in range(args.warmups):
+        for index, row in enumerate(rows):
+            pair = ["baseline", "candidate"] if (repetition + index) % 2 == 0 else ["candidate", "baseline"]
+            for name in pair:
+                folder = args.output / "warmup" / str(repetition) / row["id"] / name
+                result = execute([executables[name], "convert", args.inputs / (row["id"] + ".pdf"),
+                    "-o", folder / "out.md", "--no-images", "--allow-partial", "--json"], folder, "convert")
+                if result["exit_code"] not in [0, 7]:
+                    raise RuntimeError(result)
+                warmups.append(dict(id=row["id"], repetition=repetition, version=name, **result))
+        save(args.output / "warmups.json", warmups)
+        print("completed warmup pair", repetition + 1, flush=True)
     results = []
     for repetition in range(args.repeats):
         for index, row in enumerate(rows):
@@ -294,7 +313,7 @@ def bench(args):
     medians = {name: {row["id"]: statistics.median(r["seconds"] for r in results
         if r["version"] == name and r["id"] == row["id"]) for row in rows} for name in executables}
     totals = {name: sum(values.values()) for name, values in medians.items()}
-    save(args.output / "summary.json", dict(repeats=args.repeats, samples=len(rows),
+    save(args.output / "summary.json", dict(repeats=args.repeats, warmups=args.warmups, samples=len(rows),
         sha256={name: digest(path) for name, path in executables.items()}, per_document_medians=medians,
         sum_of_medians_seconds=totals, candidate_over_baseline=totals["candidate"] / totals["baseline"]))
     print(totals, flush=True)
@@ -312,6 +331,7 @@ def main():
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--checkpoints", type=Path, default=ROOT / "tests/tier-table-audit-checkpoints.json")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--warmups", type=int, default=0)
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
     if args.action != "prepare" and args.output is None:
@@ -320,6 +340,8 @@ def main():
         parser.error("bench requires --baseline, --candidate and at least three repetitions")
     if not 1 <= args.jobs <= 4:
         parser.error("--jobs must be between 1 and 4")
+    if args.warmups < 0:
+        parser.error("--warmups must not be negative")
     for key, value in vars(args).items():
         if isinstance(value, Path):
             setattr(args, key, value.resolve())
