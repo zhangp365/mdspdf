@@ -38,7 +38,8 @@ pub(super) fn build_ruled_table_from_segment(
     let body_start = raw_header_rows.min(bands.len() - 1);
     let initial_cols = extract_column_intervals(&bands[body_start..], &bands);
     let bands = refine_ruled_segment_bands(bands, body_start, &initial_cols);
-    let cols = extract_ruled_columns(&bands, raw_header_rows, sub_rules)?;
+    let mut cols = extract_ruled_columns(&bands, raw_header_rows, sub_rules)?;
+    refine_group_label_column(&bands, &effective_segment, &mut cols);
 
     let (grouped_bands, row_ys, header_rows, group_spans) = group_segment_bands(
         &effective_segment,
@@ -603,6 +604,14 @@ pub(super) fn find_header_band_above_rule(
     }
     if !below_bands.is_empty() {
         let cols = extract_column_intervals(below_bands, below_bands);
+        let text = candidate.text();
+        if cols.len() < 2
+            && candidate.runs.iter().any(|run| !run.is_bold)
+            && text.split_whitespace().count() >= 8
+            && text.trim_end().ends_with(['.', '?', '!', '。'])
+        {
+            return None;
+        }
         if cols.len() >= 2 && count_occupied_cols(&candidate, &cols) < 2 {
             return None;
         }
@@ -964,6 +973,8 @@ fn append_body_rule_slot(
 ) {
     if parameter_rows
         && slot_bands.len() >= 2
+        && !(slot_bands.len() == 2
+            && multirow::has_two_record_parenthetical_label(slot_bands[0], slot_bands[1], cols[0]))
         && slot_bands
             .iter()
             .all(|band| is_shared_parameter_record(band, cols))

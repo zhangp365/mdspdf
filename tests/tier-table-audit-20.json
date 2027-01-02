@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "description": "第二组真实PDF表格验收：Tier 1 15份756页，Tier 2 5份76页；来源、SHA-256和页数已冻结。",
+  "documents": [
+    {
+      "id": "r2-t1-01-genai",
+      "tier": 1,
+      "kind": "Word报告与跨页行动表",
+      "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf",
+      "sha256": "6e73620ab6b64e90ef2c04bf0e0d6246185a2f4b1b13cab0df494496cff89b6a",
+      "bytes": 1174643,
+      "pages": 64,
+      "creator": "Acrobat PDFMaker 24 for Word"
+    },
+    {
+      "id": "r2-t1-02-csf2",
+      "tier": 1,
+      "kind": "Word框架报告与跨页分类表",
+      "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+      "sha256": "3c31f46fee98cac0c4323453e5109291a213b4de7fef8c058af9bf67f717433c",
+      "bytes": 1518858,
+      "pages": 32,
+      "creator": "Acrobat PDFMaker 23 for Word"
+    },
+    {
+      "id": "r2-t1-03-bias",
+      "tier": 1,
+      "kind": "技术报告正文与分类表",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1270.pdf",
+      "sha256": "334042ba11ed24d7446cc31967e6e1eb4921f50a17eec4eb14ef1bff078f1e09",
+      "bytes": 1705944,
+      "pages": 86,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-04-radio-standard",
+      "tier": 1,
+      "kind": "ETSI标准正文与参数表",
+      "url": "https://www.etsi.org/deliver/etsi_en/300300_300399/300328/02.02.02_60/en_300328v020202p.pdf",
+      "sha256": "35211bae77e40e835908d1b8757e82bbbb8895aee71d5e0a0a22131d4101a376",
+      "bytes": 1571870,
+      "pages": 101,
+      "creator": "ETSI Secretariat"
+    },
+    {
+      "id": "r2-t1-05-emnlp-001",
+      "tier": 1,
+      "kind": "双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2023.emnlp-main.1.pdf",
+      "sha256": "332e6b5164695cf15e036714f4f64d38764e30499a8b285e199a79b32e8d7e0c",
+      "bytes": 791368,
+      "pages": 14,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-06-emnlp-002",
+      "tier": 1,
+      "kind": "双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2023.emnlp-main.2.pdf",
+      "sha256": "587ebc2cb92ced939560ae7e71a5a78bdc16bcfc37fe64a02c50393a588706d2",
+      "bytes": 1340342,
+      "pages": 14,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-07-emnlp-003",
+      "tier": 1,
+      "kind": "双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2023.emnlp-main.3.pdf",
+      "sha256": "a3399d724f330eda775e7b9336598e5a4ea4da45b3741f4a7da5c5350c06a5bb",
+      "bytes": 1765807,
+      "pages": 14,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-08-emnlp-004",
+      "tier": 1,
+      "kind": "双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2023.emnlp-main.4.pdf",
+      "sha256": "0ada7997200ad18531038aa1fa00da5a1cd6559d9e3a393c9e6a6fbae0fa8c3f",
+      "bytes": 4393792,
+      "pages": 15,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-09-emnlp-005",
+      "tier": 1,
+      "kind": "双栏论文正文与实验表",
+      "url": "https://aclanthology.org/2023.emnlp-main.5.pdf",
+      "sha256": "d95f97dd1a942ea0932287e538d0a50d57322ef9daed7bd0db28802d1d7e34fe",
+      "bytes": 1284598,
+      "pages": 13,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t1-10-ads1115",
+      "tier": 1,
+      "kind": "ADC参数与寄存器表",
+      "url": "https://www.ti.com/lit/ds/symlink/ads1115.pdf",
+      "sha256": "733a32a2833bc8336a917a86a7e839a7ce3f50477f098425fd5fc2f5e24be22e",
+      "bytes": 2652082,
+      "pages": 57,
+      "creator": "Antenna House XSL Formatter V7.4 R1 Windows : 7.4.1.63121 (2023-12-20T11:05+09)"
+    },
+    {
+      "id": "r2-t1-11-ina219",
+      "tier": 1,
+      "kind": "电流传感器参数与寄存器表",
+      "url": "https://www.ti.com/lit/ds/symlink/ina219.pdf",
+      "sha256": "58004eda854d07478e6fc6f4398c114f60a3bcf18d4877471c7c1a306d1fa1cb",
+      "bytes": 892731,
+      "pages": 38,
+      "creator": "TopLeaf 8.0.009"
+    },
+    {
+      "id": "r2-t1-12-tps62160",
+      "tier": 1,
+      "kind": "稳压器标准参数表",
+      "url": "https://www.ti.com/lit/ds/symlink/tps62160.pdf",
+      "sha256": "35d0028a5860bb3f513ba3cf4c14c5eea490dc344239dda77a046d2cd78d9f0f",
+      "bytes": 2784758,
+      "pages": 42,
+      "creator": "TopLeaf 8.0.019"
+    },
+    {
+      "id": "r2-t1-13-stm32f030",
+      "tier": 1,
+      "kind": "MCU多级表头与跨页参数表",
+      "url": "https://static.datasheets.com/doc/7566206-stmicroelectronics-stm32f030c8t6tr-ds.pdf",
+      "original_url": "https://www.st.com/resource/en/datasheet/stm32f030f4.pdf",
+      "sha256": "1a8e4228e739add348b70bc02efe1b41d0ef999143f418fe023bc61a4da9db44",
+      "bytes": 1260852,
+      "pages": 93,
+      "creator": ""
+    },
+    {
+      "id": "r2-t1-14-stm32g030",
+      "tier": 1,
+      "kind": "MCU多级表头与跨页参数表",
+      "url": "https://embedded.fel.cvut.cz/sites/default/files/procesory/STM32/STM32G030F6-1_Data__DS12991_Rev_6__2025.pdf",
+      "original_url": "https://www.st.com/resource/en/datasheet/stm32g030f6.pdf",
+      "sha256": "b86b1fa79171e8ed521745305bff03d43d75f07729c077e0c4e7badc896711d3",
+      "bytes": 2056282,
+      "pages": 100,
+      "creator": "C2 v20.4.0000 build 240 - c2_rendition_config : Techlit_Active"
+    },
+    {
+      "id": "r2-t1-15-esp32c3-cn",
+      "tier": 1,
+      "kind": "中文规格书正文与参数表",
+      "url": "https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_cn.pdf",
+      "sha256": "326d1fca5f7c6c8643a011c8a7ff84faa2eccd2c6986b905888914e2338af207",
+      "bytes": 1406449,
+      "pages": 73,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t2-01-opamp-model",
+      "tier": 2,
+      "kind": "运放模型原理图与公式",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-032.pdf",
+      "sha256": "b4125676c3ebdd3a7db906ce06ac633bc93b632d87c7fb4286fec793348898fa",
+      "bytes": 66681,
+      "pages": 6,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r2-t2-02-voltage-feedback",
+      "tier": 2,
+      "kind": "电压反馈原理图与公式",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-033.pdf",
+      "sha256": "c575ef80a36ad87f774f9a68391158feb4d0deb60bf8b4abe0690cea4de2c714",
+      "bytes": 259843,
+      "pages": 8,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r2-t2-03-sample-hold",
+      "tier": 2,
+      "kind": "采样保持原理图与公式",
+      "url": "https://www.analog.com/media/en/training-seminars/tutorials/MT-090.pdf",
+      "sha256": "fce0494588ad54cf7e286b1f3f21dd15c034306ef711a477b0b3a3c46ffdda96",
+      "bytes": 280157,
+      "pages": 21,
+      "creator": "Acrobat PDFMaker 8.1 for Word"
+    },
+    {
+      "id": "r2-t2-04-vit",
+      "tier": 2,
+      "kind": "Transformer矩阵公式与框图",
+      "url": "https://arxiv.org/pdf/2010.11929v2",
+      "sha256": "8ce7b83971a14508ca711a27c875c9b6914c4f6767cf3150fb1ca6c07aa056d6",
+      "bytes": 3743814,
+      "pages": 22,
+      "creator": "LaTeX with hyperref"
+    },
+    {
+      "id": "r2-t2-05-rag",
+      "tier": 2,
+      "kind": "检索生成概率公式与框图",
+      "url": "https://arxiv.org/pdf/2005.11401v4",
+      "sha256": "23e3249e9a1e75418d82efecab0ea8c4d033b89c93742f63208d47ce01f21233",
+      "bytes": 885323,
+      "pages": 19,
+      "creator": "LaTeX with hyperref"
+    }
+  ]
+}

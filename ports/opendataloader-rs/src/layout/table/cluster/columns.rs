@@ -976,6 +976,73 @@ pub(super) fn run_bridges_split_columns(run: &TokenRun, all_bands: &[RowBand]) -
     split_witnesses >= 3
 }
 
+/// A ruled body group can split the method column into a centered group label
+/// and per-record settings, even when earlier method names span both columns.
+pub(super) fn refine_group_label_column(
+    bands: &[RowBand],
+    rules: &[HorizontalRule],
+    cols: &mut Vec<ColInterval>,
+) {
+    if cols.len() < 3 || rules.len() < 3 {
+        return;
+    }
+    let first = cols[0];
+    for pair in rules.windows(2).skip(1) {
+        let mut records = 0;
+        let mut record_left = f32::INFINITY;
+        let mut label: Option<BBox> = None;
+        let mut font = 0.0_f32;
+        for band in bands
+            .iter()
+            .filter(|band| band.baseline < pair[0].y && band.baseline > pair[1].y)
+        {
+            if band
+                .runs
+                .iter()
+                .filter(|run| looks_numeric_cell(run.text.trim()))
+                .count()
+                >= 2
+            {
+                if let Some(run) = band.runs.iter().find(|run| {
+                    run.bbox.right.0 <= first.right + 1.0 && !looks_numeric_cell(run.text.trim())
+                }) {
+                    records += 1;
+                    record_left = record_left.min(run.bbox.left.0);
+                }
+            } else if band
+                .runs
+                .iter()
+                .all(|run| run.bbox.right.0 <= first.right + 1.0)
+                && band
+                    .runs
+                    .iter()
+                    .any(|run| run.text.chars().any(char::is_alphabetic))
+            {
+                for run in &band.runs {
+                    label = Some(label.map_or(run.bbox, |bounds| bounds.union(run.bbox)));
+                }
+                font = font.max(band.font_size);
+            }
+        }
+        if records >= 3
+            && let Some(label) = label
+            && record_left - label.right.0 >= MIN_COL_SEPARATOR_GAP
+            && label.height().0 <= font * 3.5
+            && (label.center().1.0 - (pair[0].y + pair[1].y) * 0.5).abs() <= font * 1.5
+        {
+            cols[0].right = label.right.0;
+            cols.insert(
+                1,
+                ColInterval {
+                    left: record_left,
+                    right: first.right,
+                },
+            );
+            return;
+        }
+    }
+}
+
 pub(super) fn insert_missing_header_cols(
     cols: &mut Vec<ColInterval>,
     header_bands: &[RowBand],

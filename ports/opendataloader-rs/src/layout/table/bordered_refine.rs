@@ -152,6 +152,9 @@ fn detect_column_sub_gutters(
     let col_width = (col_right - col_left).max(1.0);
     let filtered_lines = exclude_continuous_prose_banners(&all_lines, col_width);
     let lines = filtered_lines.as_deref().unwrap_or(&all_lines);
+    if is_grouped_binary_word_column(lines) {
+        return Vec::new();
+    }
     if let Some(gutters) =
         sparse_numeric_schema(lines).or_else(|| header_anchored_numeric_subcols(lines))
     {
@@ -181,6 +184,63 @@ fn detect_column_sub_gutters(
         return Vec::new();
     }
     gutters
+}
+
+#[derive(Clone, Copy)]
+struct BinaryWordWidth(usize);
+
+impl BinaryWordWidth {
+    fn from_header(text: &str) -> Option<Self> {
+        let (left, right) = text.split_once(':')?;
+        let high: usize = left
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()?;
+        let low: usize = right
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()?;
+        let width = high.checked_sub(low)?.checked_add(1)?;
+        matches!(width, 8 | 16 | 32 | 64 | 128).then_some(Self(width))
+    }
+}
+
+fn is_grouped_binary_word_column(lines: &[SubColLine]) -> bool {
+    let Some(width) = lines
+        .iter()
+        .filter(|line| line.row_idx == 0)
+        .flat_map(|line| &line.tokens)
+        .find_map(|token| BinaryWordWidth::from_header(&token.text))
+    else {
+        return false;
+    };
+    let mut records = 0;
+    for line in lines.iter().filter(|line| line.row_idx > 0) {
+        if !line
+            .tokens
+            .iter()
+            .any(|token| token.text.chars().any(char::is_alphanumeric))
+        {
+            continue;
+        }
+        let mut bits = 0;
+        for token in &line.tokens {
+            for ch in token.text.chars().filter(|&ch| !is_pdf_whitespace(ch)) {
+                if !matches!(ch, '0' | '1') {
+                    return false;
+                }
+                bits += 1;
+            }
+        }
+        if bits != width.0 {
+            return false;
+        }
+        records += 1;
+    }
+    records >= 3
 }
 
 // Ablation/parameter tables often change only one of many parameters per row.

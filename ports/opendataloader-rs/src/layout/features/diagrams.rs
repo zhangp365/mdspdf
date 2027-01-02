@@ -83,7 +83,8 @@ fn matching_figure_caption<'a>(
         }
         let gap = frame.bottom.0 - caption.bbox.top.0;
         let tight_limit = caption.font_size.max(8.0) * 4.0;
-        if gap.abs() < tight_limit {
+        let above_gap = caption.bbox.bottom.0 - frame.top.0;
+        if gap.abs() < tight_limit || (0.0..tight_limit).contains(&above_gap) {
             return true;
         }
         let legend_limit = caption.font_size.max(8.0) * 11.0;
@@ -239,20 +240,31 @@ fn label_dominated_figures(
         .collect();
     let mut out = Vec::new();
     for caption in captions.iter().filter(|c| c.kind == CaptionKind::Figure) {
-        if let Some(region) = label_dominated_for_caption(
-            page,
-            lines,
-            caption,
-            captions,
-            &real_tables,
-            protected_boxes,
-        ) {
-            out.push(region);
+        for side in [CaptionSide::BelowFigure, CaptionSide::AboveFigure] {
+            if let Some(region) = label_dominated_for_caption(
+                page,
+                lines,
+                caption,
+                captions,
+                &real_tables,
+                protected_boxes,
+                side,
+            ) {
+                out.push(region);
+                break;
+            }
         }
     }
     out
 }
 
+#[derive(Clone, Copy)]
+enum CaptionSide {
+    BelowFigure,
+    AboveFigure,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn label_dominated_for_caption(
     page: &FilteredPage,
     lines: &[BaseLine],
@@ -260,27 +272,38 @@ fn label_dominated_for_caption(
     all_captions: &[CaptionAnchor],
     real_tables: &[BBox],
     protected_boxes: &[BBox],
+    side: CaptionSide,
 ) -> Option<BBox> {
-    let mut top = page.page_box.top.0 - page.page_box.height().0 * 0.07;
-    for &barrier in real_tables.iter().chain(protected_boxes.iter()) {
-        if barrier.bottom.0 > caption.bbox.top.0 + 3.0 {
-            top = top.min(barrier.bottom.0 - 2.0);
+    let margin = page.page_box.height().0 * 0.07;
+    let (mut bottom, mut top) = match side {
+        CaptionSide::BelowFigure => (caption.bbox.top.0 + 3.0, page.page_box.top.0 - margin),
+        CaptionSide::AboveFigure => (page.page_box.bottom.0 + margin, caption.bbox.bottom.0 - 3.0),
+    };
+    let barriers = real_tables
+        .iter()
+        .chain(protected_boxes.iter())
+        .copied()
+        .chain(
+            all_captions
+                .iter()
+                .filter(|other| other.bbox != caption.bbox)
+                .map(|other| other.bbox),
+        );
+    for barrier in barriers {
+        match side {
+            CaptionSide::BelowFigure if barrier.bottom.0 > caption.bbox.top.0 + 3.0 => {
+                top = top.min(barrier.bottom.0 - 2.0);
+            }
+            CaptionSide::AboveFigure if barrier.top.0 < caption.bbox.bottom.0 - 3.0 => {
+                bottom = bottom.max(barrier.top.0 + 2.0);
+            }
+            _ => {}
         }
     }
-    for other in all_captions {
-        if other.bbox != caption.bbox && other.bbox.bottom.0 > caption.bbox.top.0 + 3.0 {
-            top = top.min(other.bbox.bottom.0 - 2.0);
-        }
-    }
-    if top - (caption.bbox.top.0 + 3.0) < 120.0 {
+    if top - bottom < 120.0 {
         return None;
     }
-    let corridor = BBox::new(
-        page.page_box.left.0,
-        caption.bbox.top.0 + 3.0,
-        page.page_box.right.0,
-        top,
-    );
+    let corridor = BBox::new(page.page_box.left.0, bottom, page.page_box.right.0, top);
     let inside_table = |b: BBox| {
         real_tables
             .iter()

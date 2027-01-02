@@ -437,6 +437,9 @@ pub(super) fn looks_like_inter_table_prose(
     if bands.is_empty() {
         return false;
     }
+    if has_aligned_numeric_tails(bands) {
+        return false;
+    }
     let rule_left = upper.left.min(lower.left);
     if has_multi_column_narrative_prose(bands, rule_left, rule_w) {
         return true;
@@ -482,6 +485,41 @@ pub(super) fn looks_like_inter_table_prose(
         }
     }
     (sentence_breaks >= 2 && wide_non_bold >= 1) || sentence_ending_lines >= 2
+}
+
+// Missing measurements are still cells. A prose-like method name next to
+// several aligned values/dashes must not split a ruled results table.
+fn numeric_tail(band: &RowBand) -> &[TokenRun] {
+    let count = band
+        .runs
+        .iter()
+        .rev()
+        .take_while(|run| {
+            let text = run.text.trim();
+            matches!(text, "-" | "–" | "—") || looks_numeric_cell(text)
+        })
+        .count();
+    &band.runs[band.runs.len() - count..]
+}
+
+fn has_aligned_numeric_tails(bands: &[RowBand]) -> bool {
+    let Some(anchor) = bands.iter().map(numeric_tail).find(|tail| tail.len() >= 3) else {
+        return false;
+    };
+    let matching = bands
+        .iter()
+        .filter(|band| {
+            let tail = numeric_tail(band);
+            tail.len() == anchor.len()
+                && tail.iter().any(|run| looks_numeric_cell(run.text.trim()))
+                && tail.iter().zip(anchor).all(|(run, reference)| {
+                    let tolerance = band.font_size.max(6.0) * 0.8;
+                    (run.bbox.center().0.0 - reference.bbox.center().0.0).abs() <= tolerance
+                        || (run.bbox.right.0 - reference.bbox.right.0).abs() <= tolerance
+                })
+        })
+        .count();
+    matching >= 3 && matching * 4 >= bands.len() * 3
 }
 
 pub(super) struct SideProseMetrics {

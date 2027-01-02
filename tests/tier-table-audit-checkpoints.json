@@ -1,0 +1,23 @@
+{
+  "description": "真实物理页定点回归；检查表格、单元格归属、合并跨度和图边界，不代表全文正确率。",
+  "cases": [
+    {"id":"binary-words-remain-six-fields","document":"r2-t1-11-ina219","mode":"nomerge","page":22,"end_page":22,"rows":54,"cols":6,
+     "cells":[{"row":1,"col":2,"text":"0111 1101 0000 0000"},{"row":1,"col":3,"text":"0011 1110 1000 0000"},{"row":1,"col":4,"text":"0001 1111 0100 0000"},{"row":1,"col":5,"text":"0000 1111 1010 0000"}]},
+    {"id":"sparse-results-and-shared-model","document":"r2-t1-05-emnlp-001","mode":"nomerge","page":7,"rows":11,"cols":6,"end_page":7,
+     "cells":[{"row":1,"col":3,"text":"69.4"},{"row":7,"col":4,"text":"60.0"},{"row":7,"col":5,"text":"52.0"},{"row":8,"col":0,"contains":"IAG-GPT","row_span":3},{"row":8,"col":0,"contains":"T5-11B Generator"},{"row":10,"col":1,"text":"Retrieval & Induction"},{"row":10,"col":2,"text":"78.2"}]},
+    {"id":"two-record-parenthetical-groups","document":"r2-t1-05-emnlp-001","mode":"nomerge","page":7,"rows":7,"cols":3,"end_page":7,
+     "cells":[{"row":3,"col":0,"text":"IAG (Trivial)","row_span":2},{"row":5,"col":0,"text":"IAG (Inductive)","row_span":2},{"row":4,"col":2,"text":"74.8"},{"row":6,"col":2,"text":"76.2"}]},
+    {"id":"pin-table-six-pages","document":"r2-t1-13-stm32f030","mode":"merge","page":28,"end_page":33,"rows":72,"cols":10,
+     "cells":[{"row":2,"col":4,"text":"VDD"},{"row":2,"col":0,"text":"1"}]},
+    {"id":"reset-parameters-below-drawing","document":"r2-t1-13-stm32f030","mode":"nomerge","page":66,"end_page":66,"rows":8,"cols":7,
+     "cells":[{"row":0,"col":3,"text":"Min"},{"row":0,"col":4,"text":"Typ"},{"row":0,"col":5,"text":"Max"}]},
+    {"id":"pin-table-four-pages","document":"r2-t1-14-stm32g030","mode":"merge","page":31,"end_page":34,"rows":55,"cols":10,
+     "cells":[{"row":2,"col":4,"text":"PC13"}]},
+    {"id":"revision-history-four-pages","document":"r2-t1-15-esp32c3-cn","mode":"merge","page":69,"end_page":72,"rows":22,"cols":3,
+     "cells":[{"row":0,"col":0,"text":"日期"},{"row":0,"col":1,"text":"版本"},{"row":0,"col":2,"text":"发布说明"}]},
+    {"id":"top-captioned-pinout-and-neighbor-table","document":"r2-t1-14-stm32g030","mode":"nomerge","page":30,"end_page":30,"rows":14,"cols":4,
+     "table_top_max":482,"figure_contains_bbox":[124,509,527,737]},
+    {"id":"justified-prose-callout-23","document":"r2-t1-03-bias","mode":"nomerge","page":23,"forbid_multicolumn_table":true},
+    {"id":"justified-prose-callout-28","document":"r2-t1-03-bias","mode":"nomerge","page":28,"forbid_multicolumn_table":true}
+  ]
+}

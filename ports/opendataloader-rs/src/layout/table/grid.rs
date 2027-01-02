@@ -528,7 +528,10 @@ fn should_merge_collinear(a: &AxisSegment, b: &AxisSegment) -> bool {
     if (a.axis - b.axis).abs() > axis_tol {
         return false;
     }
-    let gap = b.lo - a.hi;
+    // Segment groups are ordered by axis, not by their longitudinal extent.
+    // The next group can start below the previous one; a signed gap would
+    // then join distant diagram and table rules across intervening prose.
+    let gap = (a.lo.max(b.lo) - a.hi.min(b.hi)).max(0.0);
     let touch_tol = COLLINEAR_TOUCH_GAP + 0.5 * (a.thickness + b.thickness);
     if gap <= touch_tol {
         return true;

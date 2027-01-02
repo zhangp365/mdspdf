@@ -801,13 +801,22 @@ fn normalize_repeated_margin_text(raw: &str) -> String {
         .chars()
         .filter(|c| !c.is_ascii_digit() && !c.is_whitespace())
         .count();
-    if non_digit_chars < 8 {
+    let has_fraction = [tokens[0], tokens[tokens.len() - 1]]
+        .iter()
+        .any(|token| page_fraction_total(token).is_some());
+    if non_digit_chars < 8 && !has_fraction {
         return trimmed.to_owned();
     }
     let mut normalized = String::with_capacity(trimmed.len());
     for (idx, tok) in tokens.iter().enumerate() {
         if idx > 0 {
             normalized.push(' ');
+        }
+        let at_edge = idx == 0 || idx + 1 == tokens.len();
+        if at_edge && let Some(total) = page_fraction_total(tok) {
+            normalized.push_str("#/");
+            normalized.push_str(total);
+            continue;
         }
         let is_page_num = is_short_page_int(tok)
             && (idx == 0
@@ -822,6 +831,16 @@ fn normalize_repeated_margin_text(raw: &str) -> String {
         }
     }
     normalized
+}
+
+fn page_fraction_total(token: &str) -> Option<&str> {
+    let (current, total) = token.split_once('/')?;
+    if current.is_empty() || current.len() > 4 || total.is_empty() || total.len() > 4 {
+        return None;
+    }
+    let current: u32 = current.parse().ok()?;
+    let total_number: u32 = total.parse().ok()?;
+    (current > 0 && current <= total_number && total_number > 1).then_some(total)
 }
 
 fn is_page_prefix_token(token: &str) -> bool {

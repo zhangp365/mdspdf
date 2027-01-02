@@ -330,7 +330,10 @@ fn table_has_distinct_header_row(
 }
 
 fn is_verified_nested_data_table(features: &PageFeatures<'_>, table: &crate::model::Table) -> bool {
-    if table.row_count() < 4 || table.col_count() < 3 {
+    if table.row_count() < 4
+        || table.col_count() < 3
+        || chart_guard::looks_like_ic_pinout_diagram(table, &features.filtered.spans)
+    {
         return false;
     }
     if table_has_distinct_header_row(table, &features.filtered.spans) {
@@ -343,17 +346,27 @@ fn is_verified_nested_data_table(features: &PageFeatures<'_>, table: &crate::mod
     let mut occupied = 0usize;
     let mut multi_token_cells = 0usize;
     for cell in &table.cells {
-        let mut chars = 0usize;
+        let mut has_content = false;
+        let mut cjk_chars = 0usize;
         let mut words = 0usize;
         for span in &features.filtered.spans {
             if !span.is_whitespace_only() && cell.bbox.contains_center_of(span.bbox) {
-                chars += span.text.trim().chars().count();
-                words += span.text.split_whitespace().count();
+                has_content = true;
+                cjk_chars += span
+                    .text
+                    .chars()
+                    .filter(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+                    .count();
+                words += span
+                    .text
+                    .split_whitespace()
+                    .filter(|word| word.chars().any(char::is_alphabetic))
+                    .count();
             }
         }
-        if chars > 0 {
+        if has_content {
             occupied += 1;
-            if words >= 2 || chars >= 6 {
+            if words >= 2 || cjk_chars >= 4 {
                 multi_token_cells += 1;
             }
         }
@@ -409,7 +422,7 @@ impl ArbitrationRule for ChartGridHandoffRule {
                             && (caption_anchored || table.source == TableProposalSource::Rotated)
                             && tb.intersection_percent(fb) >= 0.78
                             && (atomic || tb.area() <= fb.area() * 0.65)
-                            && !chart_guard::has_nearby_table_caption(tb, &features.filtered.spans)
+                            && !has_nested_table_caption(features, tb, fb, atomic)
                     })
             };
             if let Some(&(fig_idx, _, _, _)) = matched {
@@ -423,6 +436,26 @@ impl ArbitrationRule for ChartGridHandoffRule {
             }
         }
     }
+}
+
+fn has_nested_table_caption(
+    features: &PageFeatures<'_>,
+    table: BBox,
+    figure: BBox,
+    atomic: bool,
+) -> bool {
+    if !atomic {
+        return chart_guard::has_nearby_table_caption(table, &features.filtered.spans);
+    }
+    // A caption immediately below a diagram can introduce the next real table.
+    // Only a caption inside this atomic diagram identifies a nested data table.
+    features.caption_anchors.iter().any(|caption| {
+        caption.kind == crate::layout::caption::CaptionKind::Table
+            && figure.contains_center_of(caption.bbox)
+            && table.horizontal_overlap(caption.bbox) > 0.0
+            && ((caption.bbox.bottom.0 - table.top.0).abs() <= 55.0
+                || (table.bottom.0 - caption.bbox.top.0).abs() <= 55.0)
+    })
 }
 
 pub(crate) struct StructuredTablePriorityRule;

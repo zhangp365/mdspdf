@@ -107,7 +107,7 @@ fn has_clipped_diagram_labels(table: &Table, spans: &[StyledSpan]) -> bool {
     false
 }
 
-fn looks_like_ic_pinout_diagram(table: &Table, spans: &[StyledSpan]) -> bool {
+pub(crate) fn looks_like_ic_pinout_diagram(table: &Table, spans: &[StyledSpan]) -> bool {
     if table.row_count() < 4 || table.col_count() < 4 {
         return false;
     }
@@ -201,7 +201,12 @@ fn has_multi_column_text_header(table: &Table, spans: &[StyledSpan]) -> bool {
                     return false;
                 }
                 let alpha = sp.text.chars().filter(|c| c.is_alphabetic()).count();
-                alpha >= 3
+                let cjk = sp
+                    .text
+                    .chars()
+                    .filter(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+                    .count();
+                alpha >= 3 || cjk >= 2
             });
             if has_header_word {
                 text_cols += 1;
@@ -344,6 +349,14 @@ fn looks_like_framed_plot_panel_grid(
         || line_arts
             .iter()
             .any(|&b| !b.is_close_to(table.bbox, 2.0) && b.intersection_percent(table.bbox) > 0.4);
+    // Revision/action tables can refer to figures inside their prose cells.
+    // Inline references do not turn a dense, labelled data grid into plots.
+    if vertical_axis_labels == 0
+        && profile.occupied_ratio >= 0.75
+        && has_multi_column_text_header(table, spans)
+    {
+        return false;
+    }
     if table.row_count() <= 2 {
         return (vertical_axis_labels >= 1
             && (internal_fig_captions >= 1 || internal_ticks >= 4 || has_plot_art))

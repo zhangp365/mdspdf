@@ -837,7 +837,12 @@ pub(super) fn split_grouped_slot_with_multirow(
         let cand_hits = candidates.iter().filter(|(o, _)| o.contains(&col)).count();
         let wrapped_label = col == 0
             && prim_hits + cand_hits >= 1
-            && (prim_hits + cand_hits) * 2 <= primary.len()
+            && ((prim_hits + cand_hits) * 2 <= primary.len()
+                || (prim_hits == 0 && cand_hits >= 2 && cand_hits < primary.len())
+                || (prim_hits == 2
+                    && cand_hits == 0
+                    && primary.len() == 2
+                    && has_two_record_parenthetical_label(&primary[0], &primary[1], col_interval)))
             && is_compact_group_label(slot_bands, col_interval);
         if (prim_hits == 0 && cand_hits == 1) || wrapped_label {
             group_spans.push(GroupRowSpan {
@@ -865,6 +870,48 @@ pub(super) fn split_grouped_slot_with_multirow(
         }
     }
     (primary, group_spans)
+}
+
+pub(super) fn has_two_record_parenthetical_label(
+    first: &RowBand,
+    second: &RowBand,
+    column: ColInterval,
+) -> bool {
+    !has_parenthetical_label(first, column)
+        && has_parenthetical_label(second, column)
+        && [first, second].iter().all(|band| {
+            band.raw_tokens.iter().any(|token| {
+                token.bbox.center().0.0 > column.right && looks_numeric_cell(token.text.trim())
+            })
+        })
+}
+
+fn has_parenthetical_label(band: &RowBand, column: ColInterval) -> bool {
+    let mut chars = band
+        .raw_tokens
+        .iter()
+        .filter(|token| {
+            let x = token.bbox.center().0.0;
+            x >= column.left && x <= column.right
+        })
+        .flat_map(|token| token.text.chars())
+        .filter(|c| !c.is_whitespace());
+    if chars.next() != Some('(') {
+        return false;
+    }
+    let mut depth = 1usize;
+    let mut alphabetic = false;
+    for c in chars {
+        if depth == 0 {
+            return false;
+        }
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => alphabetic |= c.is_alphabetic(),
+        }
+    }
+    depth == 0 && alphabetic
 }
 
 fn is_compact_group_label(bands: &[&RowBand], column: ColInterval) -> bool {
