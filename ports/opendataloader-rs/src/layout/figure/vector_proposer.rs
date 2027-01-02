@@ -172,6 +172,14 @@ fn finalize_vector_figure_regions(
                 && !chart_guard::has_nearby_figure_caption(bbox, all_spans);
             !table_captioned
                 && !has_prose_paragraphs(bbox, all_spans, 2)
+                && !looks_like_shaded_ruled_table_cluster(
+                    bbox,
+                    0,
+                    2,
+                    &filtered.chart_line_arts,
+                    coalesced_rects,
+                    all_spans,
+                )
                 && !protected
                     .headings
                     .iter()
@@ -416,8 +424,9 @@ fn collect_plot_seeds(
             });
         }
     }
-    for rect in coalesced_rects {
-        if is_chart_fill_rect(rect, page_area, all_spans, table_boxes) {
+    let table_shading_mask = collect_table_row_shading_mask(coalesced_rects, all_spans);
+    for (idx, rect) in coalesced_rects.iter().enumerate() {
+        if !table_shading_mask[idx] && is_chart_fill_rect(rect, page_area, all_spans, table_boxes) {
             seeds.push(PlotSeed {
                 bbox: rect.bbox,
                 is_rejected_grid: false,
@@ -778,6 +787,7 @@ fn cluster_and_verify_cores(
                 bbox,
                 line_art_count,
                 grid_line_count,
+                &filtered.chart_line_arts,
                 coalesced_rects,
                 all_spans,
             )
@@ -812,48 +822,77 @@ fn looks_like_shaded_ruled_table_cluster(
     bbox: BBox,
     line_art_count: usize,
     grid_line_count: usize,
+    chart_line_arts: &[BBox],
     coalesced_rects: &[FilledRect],
     all_spans: &[StyledSpan],
 ) -> bool {
-    if line_art_count > 2 && grid_line_count < 2 {
+    let has_2d_curve = chart_line_arts.iter().any(|art| {
+        art.width().0 >= 8.0 && art.height().0 >= 8.0 && art.intersection_percent(bbox) > 0.5
+    });
+    if has_2d_curve && line_art_count > 2 && grid_line_count < 2 {
         return false;
     }
     if chart_guard::has_chart_bar_rects_with_coalesced(bbox, coalesced_rects) {
         return false;
     }
-    let has_full_width_header_band = coalesced_rects.iter().any(|r| {
-        !is_near_white(r.fill_color)
-            && r.bbox.intersection_percent(bbox) > 0.5
-            && r.bbox.width().0 >= bbox.width().0 * 0.80
-            && r.bbox.height().0 >= 10.0
-            && r.bbox.height().0 <= 42.0
-            && r.bbox.top.0 >= bbox.top.0 - 18.0
-    });
-    if !has_full_width_header_band {
+    let has_full_width_header_band =
+        coalesced_rects.iter().any(|r| {
+            !is_near_white(r.fill_color)
+                && r.bbox.intersection_percent(bbox) > 0.5
+                && r.bbox.width().0 >= bbox.width().0 * 0.80
+                && r.bbox.height().0 >= 7.0
+                && r.bbox.height().0 <= 42.0
+                && r.bbox.top.0 >= bbox.top.0 - 18.0
+        }) || has_row_aligned_shaded_table_bands(bbox, coalesced_rects);
+    let is_pure_ruled_tabular =
+        !has_2d_curve && !chart_guard::has_nearby_figure_caption(bbox, all_spans);
+    if !has_full_width_header_band && !is_pure_ruled_tabular {
         return false;
     }
     let lines = group_spans_into_lines(bbox, all_spans);
-    if lines.len() < 4 {
+    if lines.len() < 3
+        || lines
+            .iter()
+            .any(|l| caption::is_figure_caption_text(l.text.trim()))
+    {
         return false;
     }
-    let multi_col_rows = lines
-        .iter()
-        .filter(|line| {
-            let mut spans: Vec<&StyledSpan> = all_spans
-                .iter()
-                .filter(|sp| {
-                    !sp.is_whitespace_only() && sp.bbox.intersection_percent(line.bbox) > 0.5
-                })
-                .collect();
-            spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
-            let wide_gaps = spans
-                .windows(2)
-                .filter(|w| w[1].bbox.left.0 - w[0].bbox.right.0 >= 14.0)
-                .count();
-            wide_gaps >= 2
-        })
-        .count();
-    multi_col_rows >= 3
+    let mut rows_2plus = 0usize;
+    let mut rows_3plus = 0usize;
+    for line in &lines {
+        let mut spans: Vec<&StyledSpan> = all_spans
+            .iter()
+            .filter(|sp| !sp.is_whitespace_only() && sp.bbox.intersection_percent(line.bbox) > 0.5)
+            .collect();
+        spans.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let min_gap = (line.font_size * 1.4).clamp(6.0, 14.0);
+        let wide_gaps = spans
+            .windows(2)
+            .filter(|w| w[1].bbox.left.0 - w[0].bbox.right.0 >= min_gap)
+            .count();
+        if wide_gaps >= 1 {
+            rows_2plus += 1;
+        }
+        if wide_gaps >= 2 {
+            rows_3plus += 1;
+        }
+    }
+    if rows_3plus >= 3 {
+        return true;
+    }
+    let has_saturated_fill_inside = coalesced_rects.iter().any(|r| {
+        !r.color_uncertain
+            && !r.fill_color.is_transparent()
+            && !is_near_white(r.fill_color)
+            && !is_light_neutral_gray(r.fill_color)
+            && !is_light_pastel_table_fill(r.fill_color)
+            && r.bbox.width().0 >= 4.0
+            && r.bbox.height().0 >= 4.0
+            && r.bbox.intersection_percent(bbox) > 0.5
+    });
+    is_pure_ruled_tabular
+        && !has_saturated_fill_inside
+        && (rows_3plus >= 2 || (lines.len() >= 4 && rows_2plus >= 3))
 }
 
 fn have_distinct_below_captions(left_box: BBox, right_box: BBox, all_spans: &[StyledSpan]) -> bool {
@@ -1664,4 +1703,116 @@ fn group_spans_into_label_segments(region: BBox, spans: &[StyledSpan]) -> Vec<(B
         segments.push((seg_box, text));
     }
     segments
+}
+
+fn is_light_pastel_table_fill(c: crate::model::Rgba) -> bool {
+    !c.is_transparent() && !is_near_white(c) && c.r >= 175 && c.g >= 175 && c.b >= 175
+}
+
+fn collect_table_row_shading_mask(rects: &[FilledRect], spans: &[StyledSpan]) -> Vec<bool> {
+    let mut mask = vec![false; rects.len()];
+    let candidates: Vec<usize> = rects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let h = r.bbox.height().0;
+            (!r.color_uncertain
+                && is_light_pastel_table_fill(r.fill_color)
+                && (5.0..=72.0).contains(&h))
+            .then_some(i)
+        })
+        .collect();
+    if candidates.len() < 2 {
+        return mask;
+    }
+    // Group candidates into horizontal rows sharing top and bottom.
+    let mut row_groups: Vec<Vec<usize>> = Vec::new();
+    for idx in candidates {
+        let r = &rects[idx];
+        if let Some(g) = row_groups.iter_mut().find(|g| {
+            let f = &rects[g[0]];
+            (f.bbox.top.0 - r.bbox.top.0).abs() <= 2.5
+                && (f.bbox.bottom.0 - r.bbox.bottom.0).abs() <= 2.5
+        }) {
+            g.push(idx);
+        } else {
+            row_groups.push(vec![idx]);
+        }
+    }
+    let mut row_bands: Vec<(BBox, crate::model::Rgba, Vec<usize>)> = Vec::new();
+    for g in row_groups {
+        let mut band = rects[g[0]].bbox;
+        for &idx in &g[1..] {
+            band = band.union(rects[idx].bbox);
+        }
+        let has_text = spans
+            .iter()
+            .any(|sp| !sp.is_whitespace_only() && band.contains_center_of(sp.bbox));
+        if has_text && g.len() >= 3 && band.width().0 >= 120.0 {
+            for &idx in &g {
+                mask[idx] = true;
+            }
+        }
+        if has_text && band.width().0 >= 120.0 {
+            row_bands.push((band, rects[g[0]].fill_color, g));
+        }
+    }
+    // Also mark zebra-stacked full-width pastel bands (even when a row is a single rect).
+    for i in 0..row_bands.len() {
+        let (b_i, c_i, _) = &row_bands[i];
+        let peers = row_bands
+            .iter()
+            .filter(|(b_j, c_j, _)| {
+                c_i.is_near(*c_j, 16)
+                    && (b_i.left.0 - b_j.left.0).abs() <= 14.0
+                    && (b_i.right.0 - b_j.right.0).abs() <= 14.0
+                    && (b_i.height().0 - b_j.height().0).abs() <= 4.0
+            })
+            .count();
+        if peers >= 2 {
+            for &idx in &row_bands[i].2 {
+                mask[idx] = true;
+            }
+        }
+    }
+    mask
+}
+
+fn has_row_aligned_shaded_table_bands(bbox: BBox, coalesced_rects: &[FilledRect]) -> bool {
+    let mut row_bands: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
+    for r in coalesced_rects {
+        if r.color_uncertain
+            || r.fill_color.is_transparent()
+            || is_near_white(r.fill_color)
+            || (!is_light_neutral_gray(r.fill_color) && !is_light_pastel_table_fill(r.fill_color))
+        {
+            continue;
+        }
+        let h = r.bbox.height().0;
+        if !(6.0..=36.0).contains(&h) || r.bbox.intersection_percent(bbox) <= 0.5 {
+            continue;
+        }
+        if let Some(band) = row_bands
+            .iter_mut()
+            .find(|b| (b.0 - r.bbox.bottom.0).abs() <= 2.5 && (b.1 - r.bbox.top.0).abs() <= 2.5)
+        {
+            band.2 = band.2.min(r.bbox.left.0);
+            band.3 = band.3.max(r.bbox.right.0);
+            band.4 += 1;
+        } else {
+            row_bands.push((
+                r.bbox.bottom.0,
+                r.bbox.top.0,
+                r.bbox.left.0,
+                r.bbox.right.0,
+                1,
+            ));
+        }
+    }
+    let min_w = (bbox.width().0 * 0.72).max(120.0);
+    row_bands
+        .iter()
+        .filter(|b| b.4 >= 2 && (b.3 - b.2) >= min_w)
+        .count()
+        >= 2
 }

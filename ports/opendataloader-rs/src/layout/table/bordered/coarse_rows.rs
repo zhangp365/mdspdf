@@ -91,7 +91,7 @@ fn closed_row_span_group_end(table: &Table, start: usize) -> usize {
 }
 
 fn is_splittable_row_span_group(table: &Table, start: usize, end: usize) -> bool {
-    if start == 0 || end <= start + 1 || end > table.row_count() {
+    if end <= start + 1 || end > table.row_count() {
         return false;
     }
     (start..end).all(|r| {

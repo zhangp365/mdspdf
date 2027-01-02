@@ -491,7 +491,15 @@ impl ArbitrationRule for StructuredTablePriorityRule {
             let (min_w, min_h) = min_figure_dimensions(fig.origin);
             let trimmed = trim_box_avoiding_obstacles(bbox, &structured_tables, min_w, min_h);
             let valid = trimmed.filter(|&candidate| {
-                (!fig.caption_anchored || candidate.area() >= bbox.area() * 0.45)
+                let area_ok = if fig.caption_anchored {
+                    candidate.area() >= bbox.area() * 0.45
+                } else if fig.origin == FigureOrigin::VectorPlot {
+                    candidate.area() >= bbox.area() * 0.45
+                        || has_strong_non_rule_visual_in_box(features, candidate)
+                } else {
+                    true
+                };
+                area_ok
                     && !structured_tables.iter().any(|&tb| {
                         candidate.intersection_percent(tb) > TABLE_FIGURE_OVERLAP_LIMIT
                             || tb.intersection_percent(candidate) > TABLE_FIGURE_OVERLAP_LIMIT
@@ -726,4 +734,17 @@ fn has_visual_elements_in_box(features: &PageFeatures<'_>, region: BBox) -> bool
         .take(3)
         .count()
         >= 3
+}
+
+fn has_strong_non_rule_visual_in_box(features: &PageFeatures<'_>, region: BBox) -> bool {
+    let filtered = features.filtered;
+    if filtered.images.iter().any(|img| {
+        img.bbox.intersection_percent(region) > 0.5
+            && img.bbox.area() < features.page_box.area() * 0.7
+    }) {
+        return true;
+    }
+    filtered.chart_line_arts.iter().any(|&art| {
+        (art.width().0 >= 12.0 || art.height().0 >= 12.0) && art.intersection_percent(region) > 0.5
+    })
 }

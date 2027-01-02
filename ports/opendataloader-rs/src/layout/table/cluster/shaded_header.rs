@@ -481,7 +481,10 @@ fn detect_banded_shaded_tables(
     existing: &TableBordersCollection,
     detected: &mut Vec<DetectedClusterTable>,
 ) {
-    let coalesced = chart_guard::coalesce_adjacent_same_color_rects(rects);
+    let coalesced = coalesce_row_cell_rects(
+        &chart_guard::coalesce_adjacent_same_color_rects(rects),
+        12.0,
+    );
     let mut headers: Vec<&FilledRect> = coalesced
         .iter()
         .filter(|r| is_banded_header_rect(r, existing, detected))
@@ -500,6 +503,9 @@ fn detect_banded_shaded_tables(
         }
         let hdr = hdr_rect.bbox;
         let zebra_bottom = find_zebra_stripe_bottom(hdr_rect, &headers[idx + 1..]);
+        if hdr.height().0 < 14.0 && zebra_bottom.is_none() {
+            continue;
+        }
         let skip_above = zebra_bottom.map(|y| y - 2.0);
         let next_hdr_top = headers
             .iter()
@@ -543,11 +549,14 @@ fn find_zebra_stripe_bottom(hdr: &FilledRect, below: &[&FilledRect]) -> Option<f
         }
         let h = b.height().0;
         let gap = (cursor_bottom - b.top.0).max(0.0);
-        if !(8.0..=36.0).contains(&h) || gap > (hdr_h * 1.65).max(32.0) {
+        if !(6.5..=36.0).contains(&h) || gap > (hdr_h * 2.5).max(36.0) {
             break;
         }
         let matches_stripe = match stripe_color {
-            None => !rect.fill_color.is_near(hdr.fill_color, 8),
+            None => {
+                !rect.fill_color.is_near(hdr.fill_color, 8)
+                    || (rect.fill_color.is_near(hdr.fill_color, 8) && gap >= h * 0.45)
+            }
             Some(c) => rect.fill_color.is_near(c, 8),
         };
         if !matches_stripe {
@@ -572,7 +581,7 @@ fn is_banded_header_rect(
     let w = rect.bbox.width().0;
     let h = rect.bbox.height().0;
     w >= MIN_HEADER_BAND_WIDTH
-        && (14.0..=145.0).contains(&h)
+        && (7.0..=145.0).contains(&h)
         && !overlaps_existing_or_detected(rect.bbox, existing, detected)
 }
 
@@ -605,8 +614,15 @@ fn build_banded_shaded_table(
     {
         return None;
     }
-    let (body_bottom, used_line_indices, has_bottom_rule) =
+    let (mut body_bottom, used_line_indices, has_bottom_rule) =
         resolve_banded_body_bottom(hdr, next_hdr_top, zebra_bottom, rules, coalesced)?;
+    if let Some(zb) = zebra_bottom {
+        let extra_bottom = zb - (hdr.height().0 * 2.2).max(24.0);
+        let min_y = next_hdr_top.map_or(extra_bottom, |y| extra_bottom.max(y + 2.0));
+        if min_y < body_bottom {
+            body_bottom = min_y;
+        }
+    }
     let body_spans = collect_spans_in_y_range(
         spans,
         left - 4.0,
@@ -618,12 +634,32 @@ fn build_banded_shaded_table(
     if body_bands.is_empty() {
         return None;
     }
-    let header_rows = hdr_bands.len();
-    let mut all_bands = hdr_bands;
-    all_bands.extend(body_bands);
+    let mut effective_hdr = hdr;
+    let (all_bands, header_rows) =
+        if zebra_bottom.is_some() && hdr_bands_look_like_numeric_data(&hdr_bands) {
+            let above = collect_unshaded_headers_above_zebra(spans, left, right, hdr.top.0, width);
+            if !above.is_empty() {
+                effective_hdr.top.0 = above[0].top_y;
+                let h_rows = above.len();
+                let mut combined = above;
+                combined.extend(hdr_bands);
+                combined.extend(body_bands);
+                (combined, h_rows)
+            } else {
+                let h_rows = hdr_bands.len();
+                let mut combined = hdr_bands;
+                combined.extend(body_bands);
+                (combined, h_rows)
+            }
+        } else {
+            let h_rows = hdr_bands.len();
+            let mut combined = hdr_bands;
+            combined.extend(body_bands);
+            (combined, h_rows)
+        };
     assemble_banded_table(
         page,
-        hdr,
+        effective_hdr,
         body_bottom,
         header_rows,
         all_bands,
@@ -813,4 +849,108 @@ fn collect_valid_banded_body(bands: Vec<RowBand>, header_bottom: f32, width: f32
         out.push(band);
     }
     out
+}
+
+fn coalesce_row_cell_rects(rects: &[FilledRect], max_gap: f32) -> Vec<FilledRect> {
+    let mut row_groups: Vec<Vec<FilledRect>> = Vec::new();
+    let mut passthrough: Vec<FilledRect> = Vec::new();
+    for rect in rects {
+        let h = rect.bbox.height().0;
+        let w = rect.bbox.width().0;
+        if rect.color_uncertain
+            || !is_colored_opaque_rect(rect)
+            || w < 2.0
+            || !(6.5..=64.0).contains(&h)
+        {
+            passthrough.push(rect.clone());
+            continue;
+        }
+        if let Some(g) = row_groups.iter_mut().find(|g| {
+            let first = &g[0];
+            (first.bbox.top.0 - rect.bbox.top.0).abs() <= 2.5
+                && (first.bbox.bottom.0 - rect.bbox.bottom.0).abs() <= 2.5
+                && first.fill_color.is_near(rect.fill_color, 12)
+        }) {
+            g.push(rect.clone());
+        } else {
+            row_groups.push(vec![rect.clone()]);
+        }
+    }
+    let mut out = passthrough;
+    for mut g in row_groups {
+        g.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+        let mut cur = g[0].clone();
+        for next in g.into_iter().skip(1) {
+            let gap = next.bbox.left.0 - cur.bbox.right.0;
+            if gap <= max_gap {
+                cur.bbox = cur.bbox.union(next.bbox);
+            } else {
+                out.push(cur);
+                cur = next;
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
+fn hdr_bands_look_like_numeric_data(hdr_bands: &[RowBand]) -> bool {
+    hdr_bands.iter().any(|b| {
+        b.runs
+            .iter()
+            .filter(|r| looks_numeric_or_quantity_cell(r.text.trim()))
+            .count()
+            >= 2
+    })
+}
+
+fn collect_unshaded_headers_above_zebra(
+    spans: &[StyledSpan],
+    left: f32,
+    right: f32,
+    zebra_top: f32,
+    width: f32,
+) -> Vec<RowBand> {
+    let search_spans = collect_spans_in_y_range(
+        spans,
+        left - 4.0,
+        right + 4.0,
+        zebra_top + 0.5,
+        zebra_top + 48.0,
+    );
+    let candidates = build_row_bands(&search_spans);
+    let mut picked: Vec<RowBand> = Vec::new();
+    let mut prev_top = zebra_top;
+    for band in candidates.into_iter().rev() {
+        let gap = band.bottom_y - prev_top;
+        if gap > (band.font_size * 2.2).max(18.0) {
+            break;
+        }
+        let text = band.text();
+        let trimmed = text.trim();
+        if trimmed.is_empty()
+            || band_has_hard_prose_line(&band, width)
+            || caption::is_caption_or_note_text(trimmed)
+        {
+            break;
+        }
+        // Stop at centered statement titles (single centered run with no year/column tokens)
+        let is_centered_title = band.runs.len() == 1
+            && (band.runs[0].bbox.left.0 - left) > width * 0.20
+            && (right - band.runs[0].bbox.right.0) > width * 0.20
+            && !trimmed.to_ascii_lowercase().contains("year")
+            && !trimmed.to_ascii_lowercase().contains("december")
+            && !trimmed.to_ascii_lowercase().contains("stock price")
+            && !trimmed.to_ascii_lowercase().contains("ended");
+        if is_centered_title {
+            break;
+        }
+        prev_top = band.top_y;
+        picked.push(band);
+        if picked.len() >= 3 {
+            break;
+        }
+    }
+    picked.reverse();
+    picked
 }

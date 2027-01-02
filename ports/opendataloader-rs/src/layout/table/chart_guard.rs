@@ -420,8 +420,56 @@ pub(crate) fn has_chart_bar_rects_with_coalesced(
     if coalesced_rects.is_empty() {
         return false;
     }
-    has_vertical_bar_rects(table_bbox, coalesced_rects)
-        || has_horizontal_bar_rects(table_bbox, coalesced_rects)
+    let filtered = strip_row_aligned_pastel_table_cells(coalesced_rects);
+    if filtered.is_empty() {
+        return false;
+    }
+    has_vertical_bar_rects(table_bbox, &filtered) || has_horizontal_bar_rects(table_bbox, &filtered)
+}
+
+fn strip_row_aligned_pastel_table_cells(rects: &[FilledRect]) -> Vec<FilledRect> {
+    let mut is_table_cell = vec![false; rects.len()];
+    let mut row_groups: Vec<Vec<usize>> = Vec::new();
+    for (idx, rect) in rects.iter().enumerate() {
+        let c = rect.fill_color;
+        let h = rect.bbox.height().0;
+        if rect.color_uncertain
+            || c.is_transparent()
+            || is_near_white(c)
+            || !(c.r >= 175 && c.g >= 175 && c.b >= 175)
+            || !(5.0..=72.0).contains(&h)
+        {
+            continue;
+        }
+        if let Some(g) = row_groups.iter_mut().find(|g| {
+            let f = &rects[g[0]];
+            (f.bbox.top.0 - rect.bbox.top.0).abs() <= 2.5
+                && (f.bbox.bottom.0 - rect.bbox.bottom.0).abs() <= 2.5
+        }) {
+            g.push(idx);
+        } else {
+            row_groups.push(vec![idx]);
+        }
+    }
+    for g in row_groups {
+        if g.len() < 3 {
+            continue;
+        }
+        let mut band = rects[g[0]].bbox;
+        for &idx in &g[1..] {
+            band = band.union(rects[idx].bbox);
+        }
+        if band.width().0 >= 120.0 {
+            for &idx in &g {
+                is_table_cell[idx] = true;
+            }
+        }
+    }
+    rects
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| (!is_table_cell[i]).then_some(r.clone()))
+        .collect()
 }
 
 fn has_vertical_bar_rects(table_bbox: BBox, rects: &[FilledRect]) -> bool {
