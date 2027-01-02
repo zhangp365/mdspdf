@@ -5,6 +5,8 @@ use std::fmt::Write;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_licenses.rs"));
 
+const PROJECT_LICENSE_PATH: &str = "LICENSE";
+const PROJECT_MPL_LICENSE_PATH: &str = "LICENSE-MPL-2.0";
 const SUMMARY_PATH: &str = "THIRD_PARTY_NOTICES.md";
 
 #[derive(Deserialize)]
@@ -69,15 +71,31 @@ fn normalize_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+fn project_metadata(manifest: &LicenseManifest) -> Value {
+    json!({
+        "name": "mdspdf",
+        "version": env!("CARGO_PKG_VERSION"),
+        "license": manifest.project_license,
+        "license_file": PROJECT_LICENSE_PATH,
+        "license_files": [PROJECT_LICENSE_PATH, PROJECT_MPL_LICENSE_PATH],
+    })
+}
+
 pub fn report() -> Result<Value, Failure> {
     let manifest = LicenseManifest::load()?;
     let root_text = normalize_lf(PROJECT_LICENSE_TEXT);
+    let mpl_text = normalize_lf(PROJECT_MPL_LICENSE_TEXT);
     let port_text = normalize_lf(PORT_NOTICE_TEXT);
-    let mut notices = Vec::with_capacity(manifest.files.len() + 2);
+    let mut notices = Vec::with_capacity(manifest.files.len() + 3);
     notices.push(json!({
-        "path": "LICENSE",
+        "path": PROJECT_LICENSE_PATH,
         "bytes": root_text.len(),
         "content": root_text,
+    }));
+    notices.push(json!({
+        "path": PROJECT_MPL_LICENSE_PATH,
+        "bytes": mpl_text.len(),
+        "content": mpl_text,
     }));
     notices.push(json!({
         "path": manifest.port_notice,
@@ -99,12 +117,7 @@ pub fn report() -> Result<Value, Failure> {
         "status": "ok",
         "operation": Operation::Licenses.as_str(),
         "outputs": [],
-        "project": {
-            "name": "mdspdf",
-            "version": env!("CARGO_PKG_VERSION"),
-            "license": manifest.project_license,
-            "license_file": "LICENSE",
-        },
+        "project": project_metadata(&manifest),
         "locked_versions": manifest.locked_versions,
         "components": manifest.components,
         "notices": notices,
@@ -120,7 +133,16 @@ pub fn format_text() -> Result<String, Failure> {
     out.push_str(find_asset(SUMMARY_PATH)?.trim_end());
     out.push_str("\n\n");
 
-    append_section(&mut out, "LICENSE", &normalize_lf(PROJECT_LICENSE_TEXT));
+    append_section(
+        &mut out,
+        PROJECT_LICENSE_PATH,
+        &normalize_lf(PROJECT_LICENSE_TEXT),
+    );
+    append_section(
+        &mut out,
+        PROJECT_MPL_LICENSE_PATH,
+        &normalize_lf(PROJECT_MPL_LICENSE_TEXT),
+    );
     append_section(
         &mut out,
         &manifest.port_notice,
@@ -138,7 +160,8 @@ pub fn format_text() -> Result<String, Failure> {
 pub fn summary_report() -> Result<Value, Failure> {
     let manifest = LicenseManifest::load()?;
     let mut notice_paths = vec![
-        "LICENSE".to_owned(),
+        PROJECT_LICENSE_PATH.to_owned(),
+        PROJECT_MPL_LICENSE_PATH.to_owned(),
         SUMMARY_PATH.to_owned(),
         manifest.port_notice.clone(),
     ];
@@ -170,12 +193,7 @@ pub fn summary_report() -> Result<Value, Failure> {
         "operation": Operation::Licenses.as_str(),
         "summary": true,
         "outputs": [],
-        "project": {
-            "name": "mdspdf",
-            "version": env!("CARGO_PKG_VERSION"),
-            "license": manifest.project_license,
-            "license_file": "LICENSE",
-        },
+        "project": project_metadata(&manifest),
         "locked_versions": manifest.locked_versions,
         "components": components,
         "notice_paths": notice_paths,
@@ -201,7 +219,8 @@ pub fn format_summary_text() -> Result<String, Failure> {
         }
     }
     let _ = writeln!(out, "\nFull license and NOTICE paths:");
-    let _ = writeln!(out, "- LICENSE");
+    let _ = writeln!(out, "- {PROJECT_LICENSE_PATH}");
+    let _ = writeln!(out, "- {PROJECT_MPL_LICENSE_PATH}");
     let _ = writeln!(out, "- {SUMMARY_PATH}");
     let _ = writeln!(out, "- {}", manifest.port_notice);
     let _ = writeln!(

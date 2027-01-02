@@ -1,4 +1,4 @@
-"""M3 发行源码包（主源码包 + PDFium 对应源码包）与断网重建验证。"""
+"""M3 发行源码包（主源码包 + PDFium 源码包）与断网重建验证。"""
 from __future__ import annotations
 
 import argparse
@@ -101,7 +101,7 @@ def build_main_source_bundle(out_dir: Path, repo_root: Path | None = None) -> Pa
             tf.add(stage_root, arcname=bundle_name)
 
     write_sha256sums(out_dir)
-    print(f"PASS: 主对应源码包 -> {archive} ({archive.stat().st_size} bytes)")
+    print(f"PASS: 主发行源码包 -> {archive} ({archive.stat().st_size} bytes)")
     return archive
 
 
@@ -172,7 +172,7 @@ def build_pdfium_source_bundle(out_dir: Path, args_gn_dir: Path | None = None, r
             tf.add(stage, arcname=bundle_name)
 
     write_sha256sums(out_dir)
-    print(f"PASS: PDFium 对应源码包 -> {archive} ({archive.stat().st_size} bytes)")
+    print(f"PASS: PDFium 发行源码包 -> {archive} ({archive.stat().st_size} bytes)")
     return archive
 
 

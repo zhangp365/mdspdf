@@ -289,9 +289,9 @@ mdspdf / mdspdf.exe
 
 ## 7. 许可证与发行材料
 
-`mdspdf` 自有源码和单文件发行件采用 **GPL-3.0-or-later**（GNU GPL 第 3 版或任何后续版本）。仓库根目录的 `LICENSE` 收录 GPL 第 3 版全文，Cargo 包元数据使用相同的 SPDX 标识。GPL 第 3 版兼容 qpdf（Apache-2.0）、PDFium（BSD-3-Clause AND Apache-2.0 及随附兼容许可依赖）、`opendataloader-pdf` 移植来源（Apache-2.0）以及 `veraPDF-wcag-algs` 移植来源（GPL-3.0-or-later OR MPL-2.0）。 [Apache 2.0 与 GPL 兼容性](https://apache.org/licenses/GPL-compatibility.html)
+`mdspdf` 主项目自有源码采用 **Apache License 2.0（`Apache-2.0`）**，`ports/opendataloader-rs` 中源自 `veraPDF-wcag-algs` 的若干文件采用文件级弱 Copyleft 许可 **Mozilla Public License 2.0（`MPL-2.0`）**，单文件发行件综合 SPDX 为 **`Apache-2.0 AND MPL-2.0`**（`0.9.0`–`0.9.7` 历史版本曾采用 `GPL-3.0-or-later`，自 `0.9.8` 起切换为当前许可）。仓库根目录的 `LICENSE` 收录 Apache-2.0 全文，`LICENSE-MPL-2.0` 收录 MPL-2.0 全文，Cargo 包元数据使用对应 SPDX 标识，兼容 qpdf（Apache-2.0）、PDFium（BSD-3-Clause AND Apache-2.0 及随附兼容许可依赖）、`opendataloader-pdf` 移植来源（Apache-2.0）以及 `veraPDF-wcag-algs` 移植来源（选用其 `MPL-2.0` 许可分支）。
 
-随发行件交付的第三方组件、模板及其中随附的字体保留各自的版权、许可和适用的 NOTICE，统一归集在 `assets/licenses/`（汇总见 [第三方许可声明](../assets/licenses/THIRD_PARTY_NOTICES.md)，并由 `xtask/sync_licenses.py` 校验防漂移），已内嵌进二进制并由 `mdspdf licenses`（别名 `license`，支持 `--json`）直接列出。同一发行页提供与二进制对应的完整源码，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。 [GPL 第 3 版第 1、6 节](https://www.gnu.org/licenses/gpl-3.0.html)
+随发行件交付的第三方组件与洁净室 DOCX 参考模板（不含嵌入字体，随本项目采用 `Apache-2.0`）保留各自的版权、许可和适用的 NOTICE，统一归集在 `assets/licenses/`（汇总见 [第三方许可声明](../assets/licenses/THIRD_PARTY_NOTICES.md)，并由 `xtask/sync_licenses.py` 校验防漂移），已内嵌进二进制并由 `mdspdf licenses`（别名 `license`，支持 `--summary` 与 `--json`）直接列出。同一发行页提供完整发行源码归档，包含随发行件交付的组件源码、实际使用的补丁和控制构建的脚本。发布前按锁定版本核对材料。
 
 ## 8. 项目结构
 
@@ -308,7 +308,8 @@ mdspdf/
 │  └─ opendataloader-rs/    # 自包含纯 Rust 版面分析引擎与 PDFium C FFI（对 mdspdf-core 零依赖）
 ├─ assets/                  # 模板、探测样本、第三方许可与声明（assets/licenses/）
 ├─ engines.lock
-├─ LICENSE                  # 项目的 GPL 第 3 版许可文本
+├─ LICENSE                  # 主项目的 Apache-2.0 许可文本
+├─ LICENSE-MPL-2.0          # opendataloader-rs 中 veraPDF 衍生文件的文件级 MPL-2.0 许可文本
 ├─ xtask/                   # 获取固定组件、生成资源、校验许可与验证发行件
 └─ tests/                   # PDF 样本、预期产物和端到端任务
 ```

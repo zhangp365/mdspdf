@@ -29,6 +29,8 @@ class NpmPackTests(unittest.TestCase):
 
             main_pkg = json.loads((npm_out / "cli/package.json").read_text(encoding="utf-8"))
             self.assertEqual(main_pkg["license"], "Apache-2.0 AND MPL-2.0")
+            self.assertIn("LICENSE-MPL-2.0", main_pkg["files"])
+            self.assertTrue((npm_out / "cli/LICENSE-MPL-2.0").is_file())
             self.assertIn("pdf-to-markdown", main_pkg["keywords"])
             self.assertIn("@mdspdf/cli-linux-arm64-gnu", main_pkg["optionalDependencies"])
             readme = (npm_out / "cli/README.md").read_text(encoding="utf-8")
@@ -42,6 +44,8 @@ class NpmPackTests(unittest.TestCase):
             self.assertEqual(linux_arm_pkg["cpu"], ["arm64"])
             self.assertEqual(linux_arm_pkg["libc"], ["glibc"])
             self.assertIn("arm64", linux_arm_pkg["keywords"])
+            self.assertIn("LICENSE-MPL-2.0", linux_arm_pkg["files"])
+            self.assertTrue((npm_out / "cli-linux-arm64-gnu/LICENSE-MPL-2.0").is_file())
             plat_readme = (npm_out / "cli-linux-arm64-gnu/README.md").read_text(encoding="utf-8")
             self.assertIn("@mdspdf/cli", plat_readme)
 

@@ -17,6 +17,7 @@ from release_version import read_workspace_version
 ROOT = Path(__file__).resolve().parents[1]
 REPO_URL = "https://github.com/zhangp365/mdspdf"
 MAIN_PACKAGE_NAME = "@mdspdf/cli"
+NOTICE_FILES: tuple[str, ...] = ("README.md", "LICENSE", "LICENSE-MPL-2.0", "THIRD_PARTY_NOTICES.md")
 
 
 @dataclass(frozen=True)
@@ -265,7 +266,7 @@ def pack_npm_packages(
             "keywords": ["mdspdf", "pdf", "cli", "binary", spec.npm_os, spec.npm_cpu],
             "os": [spec.npm_os],
             "cpu": [spec.npm_cpu],
-            "files": ["bin/", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+            "files": ["bin/", *NOTICE_FILES],
         }
         if spec.npm_libc is not None:
             pkg_json["libc"] = [spec.npm_libc]
@@ -291,7 +292,7 @@ def pack_npm_packages(
         "bin": {"mdspdf": "./bin/mdspdf.js"},
         "main": "./lib/index.js",
         "types": "./lib/index.d.ts",
-        "files": ["bin/", "lib/", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+        "files": ["bin/", "lib/", *NOTICE_FILES],
         "optionalDependencies": {spec.package_name: version for spec in NPM_PLATFORMS},
     }
     _write_json(main_dir / "package.json", main_json)
@@ -308,9 +309,12 @@ def verify_npm_packages(out_dir: Path, expected_version: str) -> None:
         raise RuntimeError("主包不应包含 postinstall 等安装期脚本")
     if not main_pkg.get("keywords"):
         raise RuntimeError("主包缺少 keywords")
-    for rel in ("bin/mdspdf.js", "lib/index.js", "lib/index.d.ts", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for rel in ("bin/mdspdf.js", "lib/index.js", "lib/index.d.ts", *NOTICE_FILES):
         if not (main_dir / rel).is_file():
             raise RuntimeError(f"主包缺少文件：{rel}")
+    for notice in NOTICE_FILES:
+        if notice not in main_pkg.get("files", []):
+            raise RuntimeError(f"主包 package.json files 缺少：{notice}")
     opt_deps = main_pkg.get("optionalDependencies", {})
     for spec in NPM_PLATFORMS:
         if opt_deps.get(spec.package_name) != expected_version:
@@ -330,9 +334,11 @@ def verify_npm_packages(out_dir: Path, expected_version: str) -> None:
                 raise RuntimeError(f"平台包二进制缺少可执行位：{bin_file}")
         if not pkg.get("keywords"):
             raise RuntimeError(f"平台包缺少 keywords：{spec.package_name}")
-        for notice in ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+        for notice in NOTICE_FILES:
             if not (pkg_dir / notice).is_file():
                 raise RuntimeError(f"平台包缺少许可文件：{spec.package_name}/{notice}")
+            if notice not in pkg.get("files", []):
+                raise RuntimeError(f"平台包 package.json files 缺少：{spec.package_name}/{notice}")
 
 
 def main() -> None:

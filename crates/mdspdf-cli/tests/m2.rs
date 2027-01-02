@@ -1842,6 +1842,7 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
             "The FreeType Project",
             "copyright ©",
             "===== LICENSE =====",
+            "===== LICENSE-MPL-2.0 =====",
             "===== native/qpdf-NOTICE.md =====",
             "===== upstream/opendataloader-pdf-NOTICE.txt =====",
         ],
@@ -1852,10 +1853,14 @@ fn licenses_command_embeds_complete_notices_and_manifest() {
     let alias_json = report(&["license".as_ref()], 0);
     assert_eq!(alias_json["operation"], "licenses");
     assert_eq!(alias_json["project"]["license"], "Apache-2.0 AND MPL-2.0");
+    assert_eq!(
+        alias_json["project"]["license_files"],
+        serde_json::json!(["LICENSE", "LICENSE-MPL-2.0"])
+    );
     assert_eq!(alias_json["components"], manifest["components"]);
     assert_eq!(alias_json["locked_versions"], manifest["locked_versions"]);
     let notices = alias_json["notices"].as_array().unwrap();
-    assert_eq!(notices.len(), manifest_files.len() + 2);
+    assert_eq!(notices.len(), manifest_files.len() + 3);
     for entry in manifest_files {
         let path = entry["path"].as_str().unwrap();
         let found = notices
@@ -2045,6 +2050,7 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
             "qpdf",
             "THIRD_PARTY_NOTICES.md",
             "LICENSE",
+            "LICENSE-MPL-2.0",
         ],
         "licenses --summary text",
     );
@@ -2053,7 +2059,9 @@ fn extract_command_discovery_and_p0_p1_p2_end_to_end() {
     let summary_json = report(&["licenses".as_ref(), "--summary".as_ref()], 0);
     assert_eq!(summary_json["operation"], "licenses");
     assert_eq!(summary_json["summary"], true);
-    assert!(summary_json["notice_paths"].as_array().unwrap().len() >= 3);
+    let notice_paths = summary_json["notice_paths"].as_array().unwrap();
+    assert!(notice_paths.len() >= 4);
+    assert!(notice_paths.iter().any(|p| p == "LICENSE-MPL-2.0"));
 
     // 8. qpdf missing-action guidance & help
     let qpdf_err = run(&["qpdf".as_ref(), source.as_os_str()]);

@@ -104,6 +104,7 @@ fn resolve_git_commit(repo_root: &Path, commit_file: &Path) -> String {
 fn emit_embedded_licenses(repo_root: &Path) {
     let licenses_dir = repo_root.join("assets").join("licenses");
     let root_license = repo_root.join("LICENSE");
+    let root_mpl_license = repo_root.join("LICENSE-MPL-2.0");
     let port_notice = repo_root
         .join("ports")
         .join("opendataloader-rs")
@@ -111,6 +112,7 @@ fn emit_embedded_licenses(repo_root: &Path) {
     let manifest_json = licenses_dir.join("manifest.json");
 
     emit_rerun(&root_license);
+    emit_rerun(&root_mpl_license);
     emit_rerun(&port_notice);
     emit_rerun(&manifest_json);
 
@@ -123,6 +125,12 @@ fn emit_embedded_licenses(repo_root: &Path) {
         code,
         "pub const PROJECT_LICENSE_TEXT: &str = include_str!({:?});",
         root_license
+    )
+    .unwrap();
+    writeln!(
+        code,
+        "pub const PROJECT_MPL_LICENSE_TEXT: &str = include_str!({:?});",
+        root_mpl_license
     )
     .unwrap();
     writeln!(

@@ -18,7 +18,7 @@ from platforms import PLATFORMS, Platform, ensure_utf8_stdio, resolve_platform
 from release_version import read_workspace_version
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED_FILES = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")
+REQUIRED_FILES = ("README.md", "LICENSE", "LICENSE-MPL-2.0", "THIRD_PARTY_NOTICES.md")
 DEFAULT_REPO_URL = "https://github.com/zhangp365/mdspdf"
 
 
@@ -43,6 +43,7 @@ def package_files(binary: Path, plat: Platform) -> list[tuple[str, Path, bool]]:
         (plat.executable, binary, True),
         ("README.md", ROOT / "README.md", False),
         ("LICENSE", ROOT / "LICENSE", False),
+        ("LICENSE-MPL-2.0", ROOT / "LICENSE-MPL-2.0", False),
         ("THIRD_PARTY_NOTICES.md", ROOT / "assets/licenses/THIRD_PARTY_NOTICES.md", False),
     ]
 
@@ -277,8 +278,8 @@ def write_release_notes(
         "",
         "## Source Archives & Verification",
         "",
-        f"- Main corresponding source archive (includes `cargo vendor` and qpdf/zlib/libjpeg-turbo sources): `mdspdf-{version}-source.tar.gz`",
-        f"- PDFium corresponding source archive: `pdfium-{pdfium_version}-source.tar.xz`",
+        f"- Main source archive (includes `cargo vendor` and qpdf/zlib/libjpeg-turbo sources): `mdspdf-{version}-source.tar.gz`",
+        f"- PDFium source archive: `pdfium-{pdfium_version}-source.tar.xz`",
         "- Checksums: `SHA256SUMS` (`sha256sum -c SHA256SUMS` on Linux, `shasum -a 256 -c SHA256SUMS` on macOS, or `Get-FileHash` in PowerShell)",
         "",
     ])
