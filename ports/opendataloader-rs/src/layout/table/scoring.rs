@@ -192,6 +192,7 @@ struct TableSpanStats {
     filled_cells: usize,
     rows_with_multi_cells: usize,
     undersegmented_numeric_cells: usize,
+    horiz_undersegmented_numeric_cells: usize,
     header_filled: usize,
     header_bold: usize,
     header_numeric: usize,
@@ -208,7 +209,8 @@ fn collect_span_stats(features: &PageFeatures<'_>, table: &Table) -> TableSpanSt
     let mut cell_bold = vec![false; table.cells.len()];
     let mut cell_numeric = vec![false; table.cells.len()];
     let mut cell_sentence = vec![false; table.cells.len()];
-    let mut cell_numeric_baselines: Vec<Vec<f32>> = vec![Vec::new(); table.cells.len()];
+    let mut cell_numeric_spans: Vec<Vec<(f32, f32, f32, f32)>> =
+        vec![Vec::new(); table.cells.len()];
     let mut total_spans = 0usize;
     let mut severe_cuts = 0usize;
     let mut soft_cuts = 0usize;
@@ -236,7 +238,7 @@ fn collect_span_stats(features: &PageFeatures<'_>, table: &Table) -> TableSpanSt
                 &mut cell_bold,
                 &mut cell_numeric,
                 &mut cell_sentence,
-                &mut cell_numeric_baselines,
+                &mut cell_numeric_spans,
             );
         }
     }
@@ -252,7 +254,7 @@ fn collect_span_stats(features: &PageFeatures<'_>, table: &Table) -> TableSpanSt
         &cell_bold,
         &cell_numeric,
         &cell_sentence,
-        &cell_numeric_baselines,
+        &cell_numeric_spans,
     )
 }
 
@@ -265,7 +267,7 @@ fn update_cell_metrics(
     cell_bold: &mut [bool],
     cell_numeric: &mut [bool],
     cell_sentence: &mut [bool],
-    cell_numeric_baselines: &mut [Vec<f32>],
+    cell_numeric_spans: &mut [Vec<(f32, f32, f32, f32)>],
 ) {
     let trimmed = span.text.trim();
     if trimmed.is_empty() {
@@ -280,14 +282,12 @@ fn update_cell_metrics(
     }
     if is_numeric_value(trimmed) || looks_numeric_or_quantity_cell(trimmed) {
         cell_numeric[idx] = true;
-        let baseline = span.baseline.0;
-        let tol = (span.font_size.0 * 0.45).max(3.5);
-        if !cell_numeric_baselines[idx]
-            .iter()
-            .any(|&b| (b - baseline).abs() <= tol)
-        {
-            cell_numeric_baselines[idx].push(baseline);
-        }
+        cell_numeric_spans[idx].push((
+            span.baseline.0,
+            span.bbox.left.0,
+            span.bbox.right.0,
+            span.font_size.0,
+        ));
     }
     if trimmed.ends_with(['.', '。', '!', '?', '！', '？']) {
         cell_sentence[idx] = true;
@@ -306,7 +306,7 @@ fn summarize_cell_stats(
     cell_bold: &[bool],
     cell_numeric: &[bool],
     cell_sentence: &[bool],
-    cell_numeric_baselines: &[Vec<f32>],
+    cell_numeric_spans: &[Vec<(f32, f32, f32, f32)>],
 ) -> TableSpanStats {
     let mut filled_cells = 0usize;
     let mut header_filled = 0usize;
@@ -317,6 +317,7 @@ fn summarize_cell_stats(
     let mut body_numeric = 0usize;
     let mut sentence_cells = 0usize;
     let mut undersegmented_numeric_cells = 0usize;
+    let mut horiz_undersegmented_numeric_cells = 0usize;
 
     for (idx, cell) in table.cells.iter().enumerate() {
         if cell_chars[idx] == 0 {
@@ -331,7 +332,9 @@ fn summarize_cell_stats(
         } else {
             body_filled += 1;
             body_numeric += usize::from(cell_numeric[idx]);
-            if cell_numeric_baselines[idx].len() >= 2 {
+            if is_horiz_undersegmented_numeric_cell(&cell_numeric_spans[idx]) {
+                horiz_undersegmented_numeric_cells += 1;
+            } else if is_undersegmented_numeric_cell(&cell_numeric_spans[idx]) {
                 undersegmented_numeric_cells += 1;
             }
         }
@@ -354,6 +357,7 @@ fn summarize_cell_stats(
         filled_cells,
         rows_with_multi_cells,
         undersegmented_numeric_cells,
+        horiz_undersegmented_numeric_cells,
         header_filled,
         header_bold,
         header_numeric,
@@ -363,6 +367,43 @@ fn summarize_cell_stats(
         sentence_cells,
         has_image,
     }
+}
+
+fn is_horiz_undersegmented_numeric_cell(entries: &[(f32, f32, f32, f32)]) -> bool {
+    if entries.len() < 2 {
+        return false;
+    }
+    for i in 0..entries.len() {
+        let (b0, l0, r0, fs0) = entries[i];
+        let y_tol = (fs0 * 0.45).max(3.5);
+        let x_gap_min = (fs0 * 0.75).max(5.5);
+        for &(b1, l1, r1, _) in &entries[i + 1..] {
+            if (b0 - b1).abs() <= y_tol {
+                let gap = (l1 - r0).max(l0 - r1);
+                if gap >= x_gap_min {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_undersegmented_numeric_cell(entries: &[(f32, f32, f32, f32)]) -> bool {
+    if entries.len() < 2 {
+        return false;
+    }
+    let mut baselines: Vec<f32> = Vec::new();
+    for &(b, _, _, fs) in entries {
+        let tol = (fs * 0.45).max(3.5);
+        if !baselines.iter().any(|&prev| (prev - b).abs() <= tol) {
+            baselines.push(b);
+            if baselines.len() >= 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn count_multi_cell_rows(table: &Table, cell_chars: &[usize]) -> usize {
@@ -428,7 +469,8 @@ fn count_span_column_cuts(table: &Table, row_idx: usize, span: &StyledSpan) -> (
         if merged {
             continue;
         }
-        if has_whitespace {
+        let is_top_group_header = row_idx == 0 && !is_numeric_value(span.text.trim());
+        if has_whitespace || is_top_group_header {
             soft += 1;
         } else {
             severe += 1;
@@ -577,11 +619,15 @@ fn score_occupancy_and_structure(table: &Table, stats: &TableSpanStats) -> u16 {
     }
     let multi_ratio = stats.rows_with_multi_cells as f32 / table.row_count().max(1) as f32;
     structure += (multi_ratio * 20.0).round() as u16;
-    let underseg_penalty = if stats.undersegmented_numeric_cells >= 2 {
+    let horiz_underseg_penalty = (stats.horiz_undersegmented_numeric_cells as u16 * 35).min(80);
+    let vert_underseg_penalty = if stats.undersegmented_numeric_cells >= 2 {
         (stats.undersegmented_numeric_cells as u16 * 25).min(80)
     } else {
         0
     };
+    let underseg_penalty = horiz_underseg_penalty
+        .saturating_add(vert_underseg_penalty)
+        .min(80);
     occ_score
         .saturating_add(structure)
         .saturating_sub(underseg_penalty)

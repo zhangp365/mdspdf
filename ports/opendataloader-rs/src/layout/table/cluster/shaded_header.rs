@@ -614,20 +614,20 @@ fn build_banded_shaded_table(
     {
         return None;
     }
-    let (mut body_bottom, used_line_indices, has_bottom_rule) =
+    let (body_bottom, used_line_indices, has_bottom_rule) =
         resolve_banded_body_bottom(hdr, next_hdr_top, zebra_bottom, rules, coalesced)?;
-    if let Some(zb) = zebra_bottom {
+    let search_bottom = if let Some(zb) = zebra_bottom {
         let extra_bottom = zb - (hdr.height().0 * 2.2).max(24.0);
         let min_y = next_hdr_top.map_or(extra_bottom, |y| extra_bottom.max(y + 2.0));
-        if min_y < body_bottom {
-            body_bottom = min_y;
-        }
-    }
+        body_bottom.min(min_y)
+    } else {
+        body_bottom
+    };
     let body_spans = collect_spans_in_y_range(
         spans,
         left - 4.0,
         right + 4.0,
-        body_bottom - 1.0,
+        search_bottom - 1.0,
         hdr.bottom.0 - 0.5,
     );
     let body_bands = collect_valid_banded_body(build_row_bands(&body_spans), hdr.bottom.0, width);

@@ -530,6 +530,23 @@ fn resolve_table_to_table_overlaps(proposals: &mut [ProposalState]) {
     if table_indices.len() < 2 {
         return;
     }
+    let mut sub_slice_rejected = Vec::new();
+    for &sub_idx in &table_indices {
+        let dominated = table_indices.iter().any(|&sup_idx| {
+            sup_idx != sub_idx
+                && is_healthy_superset_table_over(&proposals[sup_idx], &proposals[sub_idx])
+        });
+        if dominated {
+            sub_slice_rejected.push(sub_idx);
+        }
+    }
+    for idx in sub_slice_rejected {
+        proposals[idx].reject(RejectReason::OverlapsHigherPriorityTable);
+    }
+    table_indices.retain(|&idx| proposals[idx].is_active());
+    if table_indices.len() < 2 {
+        return;
+    }
     table_indices.sort_by(|&a, &b| table_rank(&proposals[b]).cmp(&table_rank(&proposals[a])));
     let mut accepted: Vec<(BBox, bool)> = Vec::with_capacity(table_indices.len());
     for idx in table_indices {
@@ -549,6 +566,33 @@ fn resolve_table_to_table_overlaps(proposals: &mut [ProposalState]) {
             accepted.push((bbox, is_one_cell));
         }
     }
+}
+
+fn is_healthy_superset_table_over(sup: &ProposalState, sub: &ProposalState) -> bool {
+    let (ProposalKind::Table(sup_t), ProposalKind::Table(sub_t)) =
+        (&sup.proposal.kind, &sub.proposal.kind)
+    else {
+        return false;
+    };
+    if sup_t.is_one_cell || sup_t.source < sub_t.source {
+        return false;
+    }
+    if sup_t
+        .entry
+        .as_ref()
+        .is_some_and(|e| e.table.row_count() < 2)
+    {
+        return false;
+    }
+    if sup_t.quality.prose_penalty > 0
+        || sup_t.quality.cleanliness < 180
+        || sup_t.quality.total().0 < 450
+    {
+        return false;
+    }
+    let sup_box = sup.proposal.bbox;
+    let sub_box = sub.proposal.bbox;
+    sub_box.intersection_percent(sup_box) >= 0.85 && sup_box.intersection_percent(sub_box) <= 0.82
 }
 
 fn table_rank(

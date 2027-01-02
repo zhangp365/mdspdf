@@ -61,16 +61,32 @@ pub(crate) fn normalize_proposals_before_arbitration(
             out.push(proposal);
             continue;
         }
-        let (refined, active_buckets) = try_refine_entry(entry, buckets, &raw_items, config);
-        if let Some(split_proposals) =
-            try_presplit_proposal(meta, entry, &active_buckets, features, config)
-        {
+        let (refined_table, active_buckets) = try_refine_entry(entry, buckets, &raw_items, config);
+        let active_table = refined_table.as_ref().unwrap_or(&entry.table);
+        let split_refinement = if refined_table.is_some() {
+            TableRefinement::Preserve
+        } else {
+            entry.refinement
+        };
+        if let Some(split_proposals) = try_presplit_proposal(
+            meta,
+            entry,
+            active_table,
+            split_refinement,
+            &active_buckets,
+            features,
+            config,
+        ) {
             out.extend(split_proposals);
             continue;
         }
-        if refined {
-            let new_bbox = entry.table.bbox;
-            cand.quality = score_table_candidate(features, &entry.table);
+        if let Some(rebuilt) = refined_table {
+            // Update the arbiter score and bbox from the refined geometry, while
+            // keeping entry.table/refinement intact so finalize_single_table runs
+            // normalization once and retains rebuilt_buckets (band assignments and
+            // cleaned/split spans) without discarding them.
+            let new_bbox = rebuilt.bbox;
+            cand.quality = score_table_candidate(features, &rebuilt);
             proposal.bbox = new_bbox;
         }
         out.push(proposal);
@@ -131,13 +147,13 @@ fn contains_nested_table(idx: usize, bbox: BBox, table_boxes: &[(usize, BBox)]) 
 }
 
 fn try_refine_entry(
-    entry: &mut TableBorderEntry,
+    entry: &TableBorderEntry,
     buckets: Vec<Vec<TableInputItem>>,
     raw_items: &[TableInputItem],
     config: &LayoutConfig,
-) -> (bool, Vec<Vec<TableInputItem>>) {
+) -> (Option<Table>, Vec<Vec<TableInputItem>>) {
     if entry.refinement == TableRefinement::Preserve {
-        return (false, buckets);
+        return (None, buckets);
     }
     let orig_rows = entry.table.row_count();
     let orig_cols = entry.table.col_count();
@@ -152,11 +168,9 @@ fn try_refine_entry(
         && rebuilt.verify_topology()
         && rebuilt.verify_geometry();
     if improved {
-        entry.table = rebuilt;
-        entry.refinement = TableRefinement::Preserve;
-        (true, rebuilt_buckets)
+        (Some(rebuilt), rebuilt_buckets)
     } else {
-        (false, rebuilt_buckets)
+        (None, rebuilt_buckets)
     }
 }
 
@@ -171,15 +185,17 @@ struct PreSplitMeta {
 fn try_presplit_proposal(
     meta: PreSplitMeta,
     entry: &TableBorderEntry,
+    active_table: &Table,
+    split_refinement: TableRefinement,
     buckets: &[Vec<TableInputItem>],
     features: &PageFeatures<'_>,
     config: &LayoutConfig,
 ) -> Option<Vec<RegionProposal>> {
-    if entry.table.col_count() < 4 && entry.table.row_count() < 5 {
+    if active_table.col_count() < 4 && active_table.row_count() < 5 {
         return None;
     }
     let preview = build_lightweight_preview_table(
-        &entry.table,
+        active_table,
         buckets,
         &entry.double_rule_ys,
         features,
@@ -212,7 +228,7 @@ fn try_presplit_proposal(
             table: sub,
             double_rule_ys: sub_double_ys,
             used_line_indices: sub_used_lines,
-            refinement: entry.refinement,
+            refinement: split_refinement,
         };
         out.push(RegionProposal {
             id: ProposalId(0),
@@ -425,8 +441,8 @@ mod tests {
             panic!("expected table proposal");
         };
         let entry = cand.entry.as_ref().unwrap();
-        assert_eq!(entry.table.row_count(), 5);
-        assert_eq!(entry.refinement, TableRefinement::Preserve);
+        assert_eq!(entry.table.row_count(), 2);
+        assert_eq!(entry.refinement, TableRefinement::RowsAndColumns);
         assert!(cand.quality.total() > initial_quality.total());
     }
 

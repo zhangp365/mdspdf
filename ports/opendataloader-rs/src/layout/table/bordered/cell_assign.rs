@@ -706,6 +706,7 @@ pub(super) fn process_table_cell_content(
         return Vec::new();
     }
     remove_spaced_dot_leaders(&mut items);
+    strip_inline_dot_leaders(&mut items);
     let nested = process_table_borders_with_depth(items, collection, ctx, depth);
     consumed_line_indices.extend(nested.consumed_line_indices);
     let mut nodes = build_cell_initial_nodes(nested.remaining_items, nested.emitted_nodes, ctx);
@@ -761,6 +762,45 @@ fn remove_spaced_dot_leaders(items: &mut Vec<TableInputItem>) {
         let keep = !remove[index];
         index += 1;
         keep
+    });
+}
+
+fn strip_inline_dot_leaders(items: &mut Vec<TableInputItem>) {
+    if !items.iter().any(
+        |item| matches!(item, TableInputItem::Span(s) if s.text.chars().any(char::is_alphabetic)),
+    ) {
+        return;
+    }
+    items.retain_mut(|item| {
+        let TableInputItem::Span(span) = item else {
+            return true;
+        };
+        let trimmed = span.text.trim();
+        let dot_count = trimmed
+            .chars()
+            .filter(|&c| c == '.' || c == '·' || c == '…')
+            .count();
+        if dot_count >= 4
+            && trimmed
+                .chars()
+                .all(|c| c == '.' || c == '·' || c == '…' || c.is_whitespace())
+        {
+            return false;
+        }
+        let trailing_dots = trimmed
+            .chars()
+            .rev()
+            .take_while(|&c| c == '.' || c == '·' || c == '…' || c.is_whitespace())
+            .filter(|&c| c == '.' || c == '·' || c == '…')
+            .count();
+        if trailing_dots >= 4 {
+            let cleaned = trimmed
+                .trim_end_matches(|c: char| c == '.' || c == '·' || c == '…' || c.is_whitespace());
+            if !cleaned.is_empty() && cleaned.chars().any(char::is_alphabetic) {
+                span.text = cleaned.to_string();
+            }
+        }
+        true
     });
 }
 
