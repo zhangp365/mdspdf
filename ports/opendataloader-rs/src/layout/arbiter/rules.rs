@@ -530,42 +530,61 @@ fn resolve_table_to_table_overlaps(proposals: &mut [ProposalState]) {
     if table_indices.len() < 2 {
         return;
     }
-    let mut sub_slice_rejected = Vec::new();
-    for &sub_idx in &table_indices {
-        let dominated = table_indices.iter().any(|&sup_idx| {
-            sup_idx != sub_idx
-                && is_healthy_superset_table_over(&proposals[sup_idx], &proposals[sub_idx])
-        });
-        if dominated {
-            sub_slice_rejected.push(sub_idx);
-        }
-    }
-    for idx in sub_slice_rejected {
-        proposals[idx].reject(RejectReason::OverlapsHigherPriorityTable);
-    }
-    table_indices.retain(|&idx| proposals[idx].is_active());
-    if table_indices.len() < 2 {
-        return;
-    }
     table_indices.sort_by(|&a, &b| table_rank(&proposals[b]).cmp(&table_rank(&proposals[a])));
     let mut accepted: Vec<(BBox, bool)> = Vec::with_capacity(table_indices.len());
-    for idx in table_indices {
-        let bbox = proposals[idx].proposal.bbox;
-        let is_one_cell = matches!(
-            &proposals[idx].proposal.kind,
-            ProposalKind::Table(t) if t.is_one_cell
-        );
-        let conflicts = accepted.iter().any(|&(other, other_one_cell)| {
-            let over = bbox.intersection_percent(other) > TABLE_OVERLAP_THRESHOLD
-                || other.intersection_percent(bbox) > TABLE_OVERLAP_THRESHOLD;
-            over && (!other_one_cell || is_one_cell)
-        });
-        if conflicts {
-            proposals[idx].reject(RejectReason::OverlapsHigherPriorityTable);
-        } else {
-            accepted.push((bbox, is_one_cell));
+    let mut remaining = table_indices;
+    while !remaining.is_empty() {
+        let mut progressed = false;
+        let mut next_remaining = Vec::new();
+        for (pos, &idx) in remaining.iter().enumerate() {
+            let bbox = proposals[idx].proposal.bbox;
+            let is_one_cell = matches!(
+                &proposals[idx].proposal.kind,
+                ProposalKind::Table(t) if t.is_one_cell
+            );
+            if conflicts_with_accepted(bbox, is_one_cell, &accepted) {
+                proposals[idx].reject(RejectReason::OverlapsHigherPriorityTable);
+                progressed = true;
+                continue;
+            }
+            let dominated_by_viable_superset = remaining.iter().enumerate().any(|(j, &sup_idx)| {
+                j != pos
+                    && is_healthy_superset_table_over(&proposals[sup_idx], &proposals[idx])
+                    && !conflicts_with_accepted(proposals[sup_idx].proposal.bbox, false, &accepted)
+            });
+            if dominated_by_viable_superset {
+                next_remaining.push(idx);
+            } else {
+                accepted.push((bbox, is_one_cell));
+                progressed = true;
+            }
         }
+        if !progressed {
+            // Fallback in case of unexpected non-progress: resolve remaining strictly by rank.
+            for idx in next_remaining {
+                let bbox = proposals[idx].proposal.bbox;
+                let is_one_cell = matches!(
+                    &proposals[idx].proposal.kind,
+                    ProposalKind::Table(t) if t.is_one_cell
+                );
+                if conflicts_with_accepted(bbox, is_one_cell, &accepted) {
+                    proposals[idx].reject(RejectReason::OverlapsHigherPriorityTable);
+                } else {
+                    accepted.push((bbox, is_one_cell));
+                }
+            }
+            break;
+        }
+        remaining = next_remaining;
     }
+}
+
+fn conflicts_with_accepted(bbox: BBox, is_one_cell: bool, accepted: &[(BBox, bool)]) -> bool {
+    accepted.iter().any(|&(other, other_one_cell)| {
+        let over = bbox.intersection_percent(other) > TABLE_OVERLAP_THRESHOLD
+            || other.intersection_percent(bbox) > TABLE_OVERLAP_THRESHOLD;
+        over && (!other_one_cell || is_one_cell)
+    })
 }
 
 fn is_healthy_superset_table_over(sup: &ProposalState, sub: &ProposalState) -> bool {
@@ -592,7 +611,32 @@ fn is_healthy_superset_table_over(sup: &ProposalState, sub: &ProposalState) -> b
     }
     let sup_box = sup.proposal.bbox;
     let sub_box = sub.proposal.bbox;
-    sub_box.intersection_percent(sup_box) >= 0.85 && sup_box.intersection_percent(sub_box) <= 0.82
+    let contained = sub_box.intersection_percent(sup_box) >= 0.85
+        && sup_box.intersection_percent(sub_box) <= 0.82;
+    let narrow_partial_slice = sub_box.intersection_percent(sup_box) >= 0.45
+        && sup_box.intersection_percent(sub_box) <= 0.20
+        && sub_box.area() <= sup_box.area() * 0.30
+        && sub_box.width().0 <= sup_box.width().0 * 0.60
+        && sup_t
+            .entry
+            .as_ref()
+            .zip(sub_t.entry.as_ref())
+            .is_none_or(|(se, be)| se.table.row_count() >= be.table.row_count());
+    let sub_h = sub_box.height().0.max(0.0);
+    let vert_overlap =
+        (sup_box.top.0.min(sub_box.top.0) - sup_box.bottom.0.max(sub_box.bottom.0)).max(0.0);
+    let short_vertical_slice = sub_h > 0.0
+        && sub_box.intersection_percent(sup_box) > TABLE_OVERLAP_THRESHOLD
+        && sup_box.intersection_percent(sub_box) <= 0.20
+        && sub_box.area() <= sup_box.area() * 0.30
+        && sub_h <= sup_box.height().0 * 0.30
+        && vert_overlap >= sub_h * 0.85
+        && sup_t
+            .entry
+            .as_ref()
+            .zip(sub_t.entry.as_ref())
+            .is_some_and(|(se, be)| se.table.row_count() >= be.table.row_count() * 3);
+    contained || narrow_partial_slice || short_vertical_slice
 }
 
 fn table_rank(

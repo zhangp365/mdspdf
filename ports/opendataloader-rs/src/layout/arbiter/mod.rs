@@ -531,4 +531,144 @@ mod tests {
         assert!(!states[0].is_active());
         assert!(states[1].is_active());
     }
+
+    fn make_uniform_table(page: PageIndex, bbox: BBox, rows: usize, cols: usize) -> Table {
+        let mut cells = Vec::with_capacity(rows * cols);
+        let dx = (bbox.right.0 - bbox.left.0) / cols as f32;
+        let dy = (bbox.top.0 - bbox.bottom.0) / rows as f32;
+        for r in 0..rows {
+            let top = bbox.top.0 - dy * r as f32;
+            let bottom = bbox.top.0 - dy * (r + 1) as f32;
+            for c in 0..cols {
+                let left = bbox.left.0 + dx * c as f32;
+                let right = bbox.left.0 + dx * (c + 1) as f32;
+                cells.push(TableCell::new(
+                    page,
+                    r,
+                    c,
+                    1,
+                    1,
+                    BBox::new(left, bottom, right, top),
+                ));
+            }
+        }
+        Table::from_cells(page, rows, cols, cells).unwrap()
+    }
+
+    fn synthetic_quality(
+        visual: u16,
+        cleanliness: u16,
+        occupancy: u16,
+        semantic: u16,
+    ) -> crate::layout::table::scoring::TableQualityScore {
+        crate::layout::table::scoring::TableQualityScore {
+            visual_support: visual,
+            cleanliness,
+            occupancy_alignment: occupancy,
+            semantic_signal: semantic,
+            prose_penalty: 0,
+        }
+    }
+
+    #[test]
+    fn narrow_and_short_partial_slices_do_not_defeat_healthy_full_width_table() {
+        let mut filtered = make_filtered(Vec::new());
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let page = PageIndex::from_zero_based(0);
+
+        let full_table = make_uniform_table(page, BBox::new(20.0, 100.0, 560.0, 660.0), 20, 4);
+        // Narrow right-side numeric fragment straddling the top edge (like Apple p34 / Boeing p97).
+        let narrow_slice = make_uniform_table(page, BBox::new(420.0, 550.0, 560.0, 690.0), 6, 3);
+        // Short vertical subtotal strip inside the table (like Amazon p65).
+        let short_strip = make_uniform_table(page, BBox::new(260.0, 400.0, 590.0, 445.0), 3, 4);
+
+        let mut states = vec![
+            make_table_proposal_state(
+                1,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::HorizontalRule,
+                synthetic_quality(190, 250, 160, 90),
+                narrow_slice,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+            make_table_proposal_state(
+                2,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::CrossedSingleRule,
+                synthetic_quality(225, 250, 200, 35),
+                short_strip,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+            make_table_proposal_state(
+                3,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::ShadedHeader,
+                synthetic_quality(125, 250, 90, 35),
+                full_table,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+        ];
+        run_arbitration_rules(&features, &mut states);
+        assert!(!states[0].is_active(), "narrow top-edge slice should yield");
+        assert!(!states[1].is_active(), "short vertical strip should yield");
+        assert!(states[2].is_active(), "healthy full-width table should win");
+    }
+
+    #[test]
+    fn defeated_superset_does_not_prematurely_reject_non_overlapping_subtables() {
+        let mut filtered = make_filtered(Vec::new());
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let page = PageIndex::from_zero_based(0);
+
+        // Higher-tier bordered table overlapping only the upper half of the superset.
+        let top_bordered = make_uniform_table(page, BBox::new(40.0, 420.0, 560.0, 680.0), 8, 4);
+        // Full-page ruled superset that loses to top_bordered.
+        let superset = make_uniform_table(page, BBox::new(40.0, 100.0, 560.0, 660.0), 20, 4);
+        // Independent lower subtable fully inside superset, but disjoint from top_bordered.
+        let lower_sub = make_uniform_table(page, BBox::new(360.0, 120.0, 560.0, 260.0), 5, 3);
+
+        let mut states = vec![
+            make_table_proposal_state(
+                1,
+                TableProposalSource::BorderedGrid,
+                crate::layout::table::scoring::TableDetectorKind::BorderedGrid,
+                synthetic_quality(240, 250, 180, 90),
+                top_bordered,
+                crate::layout::table::TableRefinement::RowsAndColumns,
+                920,
+            ),
+            make_table_proposal_state(
+                2,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::ShadedHeader,
+                synthetic_quality(130, 250, 100, 35),
+                superset,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+            make_table_proposal_state(
+                3,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::HorizontalRule,
+                synthetic_quality(190, 250, 160, 90),
+                lower_sub,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+        ];
+        run_arbitration_rules(&features, &mut states);
+        assert!(states[0].is_active(), "bordered table should win");
+        assert!(!states[1].is_active(), "overlapping superset should lose");
+        assert!(
+            states[2].is_active(),
+            "disjoint lower subtable must survive when superset is defeated"
+        );
+    }
 }
