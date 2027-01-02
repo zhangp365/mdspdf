@@ -1,14 +1,18 @@
 mod support;
 
 use opendataloader_rs::{
-    layout::{header_footer, heading, paragraph, table::split, text_utils},
-    markdown::{MarkdownConfig, TableRenderMode, render_nodes, render_table},
+    layout::{analyze_document, header_footer, heading, paragraph, table::split, text_utils},
+    markdown::{MarkdownConfig, TableRenderMode, render_document, render_nodes, render_table},
     model::{
-        BBox, LayoutNode, LooseBBox, PageIndex, Paragraph, Table, TableCell, TableCellKind,
+        BBox, Caption, HiddenTextAudit, LayoutConfig, LayoutDocument, LayoutNode, LayoutPage,
+        LooseBBox, NodeId, PageIndex, PageStats, Paragraph, Table, TableCell, TableCellKind,
         TextFormat, TextLine,
     },
 };
-use support::mock_page::{make_bold_span, make_styled_span};
+use support::mock_page::{
+    make_bold_span, make_horizontal_line, make_raw_document, make_raw_page, make_raw_span,
+    make_styled_span,
+};
 
 fn script_line() -> TextLine {
     let mut spans = Vec::new();
@@ -314,4 +318,196 @@ fn out_of_order_inline_subscript_anchors_to_matching_host_span() {
         "expected subscript to attach to host Z, got prob={prob}"
     );
     assert_eq!(sub.format, TextFormat::Subscript);
+}
+
+fn make_top_margin_table(page: u32, id: usize, section_header: &str) -> Table {
+    let page_idx = PageIndex::from_zero_based(page);
+    let xs = [40.0, 220.0, 320.0, 420.0];
+    let ys = [740.0, 720.0, 700.0, 680.0, 660.0];
+    let rows_data = [
+        vec!["", "2025", "2026"],
+        vec!["", "Q1", "Q2"],
+        vec![section_header, "", ""],
+        vec!["World total", "74.91", "76.08"],
+    ];
+    let mut cells = Vec::new();
+    for (r, row) in rows_data.iter().enumerate() {
+        for (c, txt) in row.iter().enumerate() {
+            let bbox = BBox::new(xs[c], ys[r + 1], xs[c + 1], ys[r]);
+            let mut cell = TableCell::new(page_idx, r, c, 1, 1, bbox);
+            if r < 3 {
+                cell.kind = TableCellKind::Header;
+            }
+            if !txt.is_empty() {
+                let sp = make_styled_span(
+                    txt,
+                    xs[c] + 2.0,
+                    ys[r + 1] + 2.0,
+                    xs[c + 1] - 2.0,
+                    ys[r] - 2.0,
+                    9.0,
+                    ys[r + 1] + 4.0,
+                );
+                let line = TextLine::from_spans(page_idx, vec![sp]).unwrap();
+                cell.contents = vec![LayoutNode::Paragraph(
+                    Paragraph::from_lines(vec![line]).unwrap(),
+                )];
+            }
+            cells.push(cell);
+        }
+    }
+    let mut table = Table::from_cells(page_idx, 4, 3, cells).unwrap();
+    table.id = Some(NodeId(id));
+    for r in 0..3 {
+        table.rows[r].is_header_row = true;
+    }
+    table
+}
+
+#[test]
+fn standalone_captioned_and_partial_header_tables_keep_full_thead() {
+    let media_box = BBox::new(0.0, 0.0, 612.0, 792.0);
+    let t1 = make_top_margin_table(0, 1, "Production");
+    let t2 = make_top_margin_table(1, 2, "Petroleum");
+    let cap_span = make_bold_span(
+        "Table 3b. Non-OPEC Production",
+        40.0,
+        745.0,
+        260.0,
+        757.0,
+        10.0,
+        747.0,
+    );
+    let cap_line = TextLine::from_spans(PageIndex::from_zero_based(1), vec![cap_span]).unwrap();
+    let cap = Caption::from_paragraph(
+        Paragraph::from_lines(vec![cap_line]).unwrap(),
+        Some(NodeId(2)),
+    );
+
+    let doc = LayoutDocument {
+        page_count: 2,
+        pages: vec![
+            LayoutPage {
+                index: PageIndex::from_zero_based(0),
+                media_box,
+                nodes: vec![LayoutNode::Table(t1.clone())],
+                stats: PageStats::default(),
+                has_dense_math: false,
+                headers_footers: Vec::new(),
+                hidden_text: HiddenTextAudit::default(),
+            },
+            LayoutPage {
+                index: PageIndex::from_zero_based(1),
+                media_box,
+                nodes: vec![LayoutNode::Caption(cap), LayoutNode::Table(t2.clone())],
+                stats: PageStats::default(),
+                has_dense_math: false,
+                headers_footers: Vec::new(),
+                hidden_text: HiddenTextAudit::default(),
+            },
+        ],
+        has_encoding_issues: false,
+    };
+    let rendered = render_document(&doc, &MarkdownConfig::default());
+    let page2_md = &rendered.pages[1].markdown;
+    assert!(
+        page2_md.contains("2025"),
+        "captioned standalone table lost top header row:\n{page2_md}"
+    );
+    assert!(
+        page2_md.contains("Q1"),
+        "captioned standalone table lost second header row:\n{page2_md}"
+    );
+    assert!(
+        page2_md.contains("Petroleum"),
+        "captioned standalone table lost section header row:\n{page2_md}"
+    );
+
+    let uncaptioned_doc = LayoutDocument {
+        page_count: 2,
+        pages: vec![
+            LayoutPage {
+                index: PageIndex::from_zero_based(0),
+                media_box,
+                nodes: vec![LayoutNode::Table(t1)],
+                stats: PageStats::default(),
+                has_dense_math: false,
+                headers_footers: Vec::new(),
+                hidden_text: HiddenTextAudit::default(),
+            },
+            LayoutPage {
+                index: PageIndex::from_zero_based(1),
+                media_box,
+                nodes: vec![LayoutNode::Table(t2)],
+                stats: PageStats::default(),
+                has_dense_math: false,
+                headers_footers: Vec::new(),
+                hidden_text: HiddenTextAudit::default(),
+            },
+        ],
+        has_encoding_issues: false,
+    };
+    let rendered_uncap = render_document(&uncaptioned_doc, &MarkdownConfig::default());
+    let uncap_p2 = &rendered_uncap.pages[1].markdown;
+    assert!(
+        uncap_p2.contains("2025"),
+        "partial-header unmerged table lost top header row:\n{uncap_p2}"
+    );
+    assert!(
+        uncap_p2.contains("Q1"),
+        "partial-header unmerged table lost second header row:\n{uncap_p2}"
+    );
+}
+
+#[test]
+fn above_figure_caption_preserves_trailing_source_attribution_line() {
+    let mut caption = make_raw_span(
+        "Figure 1.2. Per capita GDP growth in 2020",
+        60.0,
+        700.0,
+        340.0,
+        712.0,
+        10.0,
+        702.0,
+    );
+    caption.is_bold = true;
+    let mut spans = vec![caption];
+    for i in 0..28 {
+        let col = i % 7;
+        let row = i / 7;
+        let x = 90.0 + col as f32 * 52.0;
+        let y = 650.0 - row as f32 * 40.0;
+        spans.push(make_raw_span(
+            &format!("{:.1}", col as f32 * 1.5),
+            x,
+            y,
+            x + 24.0,
+            y + 9.0,
+            8.0,
+            y + 1.0,
+        ));
+    }
+    spans.push(make_raw_span(
+        "Source: World Bank (2022a)",
+        60.0,
+        460.0,
+        210.0,
+        470.0,
+        9.0,
+        462.0,
+    ));
+
+    let mut page = make_raw_page(0, 595.0, 842.0, spans);
+    for i in 0..18 {
+        let y = 660.0 - i as f32 * 9.0;
+        page.lines.push(make_horizontal_line(80.0, 460.0, y, 0.7));
+    }
+    let raw = make_raw_document(vec![page]);
+    let layout = analyze_document(&raw, &LayoutConfig::default());
+    let rendered = render_document(&layout, &MarkdownConfig::default());
+    let md = &rendered.pages[0].markdown;
+    assert!(
+        md.contains("Source: World Bank (2022a)"),
+        "Source attribution below above-captioned figure was dropped:\n{md}"
+    );
 }

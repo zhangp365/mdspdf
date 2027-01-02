@@ -950,13 +950,13 @@ pub(crate) fn repeated_margin_header_rows(previous: &Table, current: &Table) -> 
     {
         return 0;
     }
+    let prev_header_rows = previous.rows.iter().take_while(|r| r.is_header_row).count();
+    let curr_header_rows = current.rows.iter().take_while(|r| r.is_header_row).count();
+    if prev_header_rows == 0 || curr_header_rows != prev_header_rows {
+        return 0;
+    }
     let prefix = repeated_header_prefix_rows(previous, current);
-    if current
-        .rows
-        .iter()
-        .take(prefix)
-        .all(|row| row.is_header_row)
-    {
+    if prefix == curr_header_rows {
         prefix
     } else {
         0

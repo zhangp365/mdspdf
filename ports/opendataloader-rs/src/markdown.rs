@@ -137,6 +137,7 @@ pub fn render_document(doc: &LayoutDocument, config: &MarkdownConfig) -> Documen
             && let Some(previous) = previous_margin_table
             && let Some(current) = margin_table
             && let Some(id) = current.id
+            && !has_standalone_table_caption(page, id)
         {
             renderer.repeated_table_header =
                 Some((id, repeated_margin_header_rows(previous, current)));
@@ -230,6 +231,24 @@ impl ParagraphRenderPlan {
         }
         plan
     }
+}
+
+fn has_standalone_table_caption(page: &LayoutPage, table_id: NodeId) -> bool {
+    page.nodes.iter().any(|node| {
+        let LayoutNode::Caption(caption) = node else {
+            return false;
+        };
+        if caption.linked_content_id != Some(table_id) {
+            return false;
+        }
+        let text = caption.paragraph.text();
+        let lower = text.to_ascii_lowercase();
+        !(text.contains("续表")
+            || text.contains("（续）")
+            || text.contains("(续)")
+            || lower.contains("continued")
+            || lower.contains("cont."))
+    })
 }
 
 fn top_margin_table(page: &LayoutPage) -> Option<&Table> {

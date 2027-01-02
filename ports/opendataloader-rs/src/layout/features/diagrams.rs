@@ -258,6 +258,19 @@ fn label_dominated_figures(
     out
 }
 
+fn is_figure_source_or_note_line(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("source:")
+        || lower.starts_with("sources:")
+        || lower.starts_with("note:")
+        || lower.starts_with("notes:")
+        || trimmed.starts_with("资料来源")
+        || trimmed.starts_with("数据来源")
+        || trimmed.starts_with("来源：")
+        || trimmed.starts_with("来源:")
+}
+
 #[derive(Clone, Copy)]
 enum CaptionSide {
     BelowFigure,
@@ -288,6 +301,15 @@ fn label_dominated_for_caption(
                 .iter()
                 .filter(|other| other.bbox != caption.bbox)
                 .map(|other| other.bbox),
+        )
+        .chain(
+            lines
+                .iter()
+                .filter(|line| {
+                    matches!(side, CaptionSide::AboveFigure)
+                        && is_figure_source_or_note_line(&line.text)
+                })
+                .map(|line| line.bbox),
         );
     for barrier in barriers {
         match side {
