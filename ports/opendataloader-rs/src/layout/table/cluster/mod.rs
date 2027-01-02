@@ -3,28 +3,25 @@
 // licensed under MPL-2.0 (see LICENSE-MPL-2.0).
 
 use super::{
-    TABLE_OVERLAP_THRESHOLD, TableBordersCollection, chart_guard, is_background_overlay_span,
-    median_span_height,
+    ClusterTableCandidate, TABLE_OVERLAP_THRESHOLD, TableBordersCollection, TableRefinement,
+    chart_guard, is_background_overlay_span, median_span_height, scoring::TableDetectorKind,
 };
-use crate::layout::{caption, list_labels};
+use crate::layout::{caption, filter::FilteredPage, list_labels};
 use crate::model::{
     BBox, CellId, FilledRect, LineOrientation, PageIndex, StyledSpan, Table, TableCell,
-    TableCellKind, TableRow, VectorLine, is_pdf_whitespace,
+    TableCellKind, VectorLine, is_pdf_whitespace,
 };
 
 mod assemble;
 mod borderless;
-mod captioned_cells;
-mod captioned_ruled;
+mod borderless_special;
+mod captioned;
 mod columns;
-mod compact;
 mod multirow;
 mod ruled_build;
 mod ruled_rules;
 mod shaded_header;
-mod single_column;
 mod single_hrule;
-mod text_grid;
 mod validation;
 mod vertical_rules;
 
@@ -39,9 +36,10 @@ pub(super) use super::projection::{
     ColumnProjector, MergeTolerance, XInterval as ColInterval, is_english_prose_connector,
 };
 pub(super) use super::row_segment::{RowClusterConfig, RowSegmenter};
+pub(super) use super::solver::{GridSolver, HeaderRowCount, UniformGridSpec};
 pub(super) use borderless::looks_numeric_or_quantity_cell;
-pub(crate) use captioned_cells::detect_dense as detect_captioned_dense_page_tables;
-pub(crate) use captioned_ruled::detect_captioned_text_tables;
+pub(crate) use borderless_special::collect_specialty_candidates as collect_borderless_specialty_candidates;
+pub(crate) use captioned::{detect_captioned_dense_page_tables, detect_captioned_text_tables};
 pub(super) use columns::split_span_by_wide_gaps;
 
 pub fn detect_shaded_header_tables(
@@ -95,7 +93,7 @@ pub fn detect_compact_schema_tables(
     spans: &[StyledSpan],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
-    compact::detect(page, spans, existing)
+    borderless_special::detect_compact(page, spans, existing)
 }
 
 pub fn detect_text_grid_tables(
@@ -103,7 +101,7 @@ pub fn detect_text_grid_tables(
     spans: &[StyledSpan],
     existing: &TableBordersCollection,
 ) -> Vec<DetectedClusterTable> {
-    text_grid::detect(page, spans, existing)
+    borderless_special::detect_text_grid(page, spans, existing)
 }
 
 const MIN_RULE_WIDTH: f32 = 80.0;
@@ -259,7 +257,7 @@ pub fn detect_horizontal_rule_tables_with_rects(
             }
         }
         for rules in group.windows(3) {
-            if let Some(table) = single_column::build(page, rules, &split_spans)
+            if let Some(table) = build_single_column_ruled_table(page, rules, &split_spans)
                 && !overlaps_existing_or_detected(table.table.bbox, existing, &detected)
             {
                 detected.push(table);
@@ -533,27 +531,151 @@ fn side_looks_like_narrative_prose(
         || (long_cjk_lines >= 3 && long_cjk_lines * 2 >= lines.len())
 }
 
-pub(crate) fn detect_compact_schema_tables_from_scratch(
-    page: PageIndex,
-    scratch: &BorderlessPageScratch,
-    existing: &TableBordersCollection,
-) -> Vec<DetectedClusterTable> {
-    if !scratch.has_compact_candidate {
-        return Vec::new();
-    }
-    compact::detect_from_bands(page, &scratch.bands, existing)
+trait RuledCandidateDetector {
+    fn detect_candidates(
+        &self,
+        filtered: &FilteredPage,
+        used_lines: &[bool],
+        occupied: &TableBordersCollection,
+        out: &mut Vec<ClusterTableCandidate>,
+    );
 }
 
-pub(crate) fn detect_text_grid_tables_from_scratch(
-    page: PageIndex,
-    spans: &[StyledSpan],
-    scratch: &BorderlessPageScratch,
-    existing: &TableBordersCollection,
-) -> Vec<DetectedClusterTable> {
-    if !scratch.has_bold_header_candidate {
-        return Vec::new();
+struct HorizontalRuleDetector;
+
+impl RuledCandidateDetector for HorizontalRuleDetector {
+    fn detect_candidates(
+        &self,
+        filtered: &FilteredPage,
+        used_lines: &[bool],
+        occupied: &TableBordersCollection,
+        out: &mut Vec<ClusterTableCandidate>,
+    ) {
+        let items = detect_horizontal_rule_tables_with_rects(
+            filtered.page,
+            filtered.page_box,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        );
+        for item in items {
+            let detector = if item.table.col_count() == 1 {
+                TableDetectorKind::SingleColumnRule
+            } else {
+                TableDetectorKind::HorizontalRule
+            };
+            out.push(ClusterTableCandidate {
+                item,
+                detector,
+                refinement: TableRefinement::Rows,
+            });
+        }
     }
-    text_grid::detect_from_bands(page, &scratch.bands, spans, existing)
+}
+
+struct ShadedHeaderDetector;
+
+impl RuledCandidateDetector for ShadedHeaderDetector {
+    fn detect_candidates(
+        &self,
+        filtered: &FilteredPage,
+        used_lines: &[bool],
+        occupied: &TableBordersCollection,
+        out: &mut Vec<ClusterTableCandidate>,
+    ) {
+        let items = detect_shaded_header_tables(
+            filtered.page,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        );
+        for item in items {
+            out.push(ClusterTableCandidate {
+                item,
+                detector: TableDetectorKind::ShadedHeader,
+                refinement: TableRefinement::Rows,
+            });
+        }
+    }
+}
+
+struct CrossedSingleRuleDetector;
+
+impl RuledCandidateDetector for CrossedSingleRuleDetector {
+    fn detect_candidates(
+        &self,
+        filtered: &FilteredPage,
+        used_lines: &[bool],
+        occupied: &TableBordersCollection,
+        out: &mut Vec<ClusterTableCandidate>,
+    ) {
+        let items = detect_crossed_single_hrule_tables(
+            filtered.page,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        );
+        for item in items {
+            out.push(ClusterTableCandidate {
+                item,
+                detector: TableDetectorKind::CrossedSingleRule,
+                refinement: TableRefinement::RowsAndColumns,
+            });
+        }
+    }
+}
+
+struct SingleHruleDetector;
+
+impl RuledCandidateDetector for SingleHruleDetector {
+    fn detect_candidates(
+        &self,
+        filtered: &FilteredPage,
+        used_lines: &[bool],
+        occupied: &TableBordersCollection,
+        out: &mut Vec<ClusterTableCandidate>,
+    ) {
+        let items = detect_single_hrule_tables(
+            filtered.page,
+            filtered.page_box,
+            &filtered.spans,
+            &filtered.lines,
+            &filtered.rects,
+            used_lines,
+            occupied,
+        );
+        for item in items {
+            out.push(ClusterTableCandidate {
+                item,
+                detector: TableDetectorKind::SingleHrule,
+                refinement: TableRefinement::Rows,
+            });
+        }
+    }
+}
+
+pub(crate) fn collect_ruled_and_shaded_candidates(
+    filtered: &FilteredPage,
+    used_lines: &[bool],
+    occupied: &TableBordersCollection,
+) -> Vec<ClusterTableCandidate> {
+    let detectors: [&dyn RuledCandidateDetector; 4] = [
+        &HorizontalRuleDetector,
+        &ShadedHeaderDetector,
+        &CrossedSingleRuleDetector,
+        &SingleHruleDetector,
+    ];
+    let mut out = Vec::new();
+    for detector in detectors {
+        detector.detect_candidates(filtered, used_lines, occupied, &mut out);
+    }
+    out
 }
 
 pub fn detect_cluster_tables_with_precision(

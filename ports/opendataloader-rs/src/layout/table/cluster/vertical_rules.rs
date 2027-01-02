@@ -355,36 +355,18 @@ fn assemble_ruled_vertical_table(
         })
         .cloned()
         .collect();
-    let mut table = build_table_from_bands(
+    let table = build_table_from_spec(BandGridSpec {
         page,
-        logical,
+        bands: logical,
         cols,
-        None,
-        header_rows,
-        &sub_rules,
-        &[],
-        true,
-    )?;
-    table.x_coords = bounds;
-    table.y_coords = ys;
-    table.bbox = bbox;
-    for cell in &mut table.cells {
-        cell.bbox = BBox::new(
-            table.x_coords[cell.col],
-            table.y_coords[cell.row + cell.row_span],
-            table.x_coords[cell.col + cell.col_span],
-            table.y_coords[cell.row],
-        );
-    }
-    for row in &mut table.rows {
-        row.bbox = BBox::new(
-            bbox.left.0,
-            table.y_coords[row.row_index + 1],
-            bbox.right.0,
-            table.y_coords[row.row_index],
-        );
-    }
-    table.verify_topology().then_some(DetectedClusterTable {
+        x_axis: ColumnAxis::Explicit(bounds),
+        y_axis: RowAxis::Explicit(ys),
+        header_rows: HeaderRowCount(header_rows),
+        sub_rules: &sub_rules,
+        group_spans: &[],
+        is_borderless: true,
+    })?;
+    Some(DetectedClusterTable {
         table,
         double_rule_ys: vec![header_bottom],
         used_line_indices: separators
@@ -656,24 +638,26 @@ fn finalize_crossed_single_hrule_table(
     if multi_rows == 0 || multi_rows * 2 < bands.len() {
         return None;
     }
-    let mut table = build_table_from_bands(
+    let table = build_table_from_spec(BandGridSpec {
         page,
         bands,
-        &cols,
-        Some((bbox, &[], Some(h_rule.y))),
-        header_rows,
-        &[],
-        &[],
-        true,
-    )?;
-    apply_measured_x_bounds(&mut table, bounds, left_edge, right_edge);
+        cols: &cols,
+        x_axis: ColumnAxis::Explicit(bounds),
+        y_axis: RowAxis::FromBands {
+            ruled: Some((bbox, &[], Some(h_rule.y))),
+        },
+        header_rows: HeaderRowCount(header_rows),
+        sub_rules: &[],
+        group_spans: &[],
+        is_borderless: true,
+    })?;
     let used_line_indices: Vec<usize> = h_rule
         .line_indices
         .iter()
         .copied()
         .chain(crossers.iter().flat_map(|v| v.line_indices.iter().copied()))
         .collect();
-    table.verify_topology().then_some(DetectedClusterTable {
+    Some(DetectedClusterTable {
         table,
         double_rule_ys: vec![h_rule.y],
         used_line_indices,
@@ -783,13 +767,22 @@ fn build_pure_vertical_table(
     if !is_pure_vertical_content_valid(bbox, &bands, &cols, spans, rects) {
         return None;
     }
-    let mut table = build_table_from_bands(page, &bands, &cols, None, 0, &[], &[], true)?;
-    apply_measured_x_bounds(&mut table, bounds, left_edge, right_edge);
+    let table = build_table_from_spec(BandGridSpec {
+        page,
+        bands: &bands,
+        cols: &cols,
+        x_axis: ColumnAxis::Explicit(bounds),
+        y_axis: RowAxis::FromBands { ruled: None },
+        header_rows: HeaderRowCount(0),
+        sub_rules: &[],
+        group_spans: &[],
+        is_borderless: true,
+    })?;
     let used_line_indices = group
         .iter()
         .flat_map(|r| r.line_indices.iter().copied())
         .collect();
-    table.verify_topology().then_some(DetectedClusterTable {
+    Some(DetectedClusterTable {
         table,
         double_rule_ys: Vec::new(),
         used_line_indices,
@@ -876,27 +869,6 @@ fn collect_pure_vertical_spans(
         })
         .cloned()
         .collect()
-}
-
-fn apply_measured_x_bounds(table: &mut Table, bounds: Vec<f32>, left: f32, right: f32) {
-    table.x_coords = bounds;
-    table.bbox = BBox::new(left, table.bbox.bottom.0, right, table.bbox.top.0);
-    for cell in &mut table.cells {
-        cell.bbox = BBox::new(
-            table.x_coords[cell.col],
-            table.y_coords[cell.row + cell.row_span],
-            table.x_coords[cell.col + cell.col_span],
-            table.y_coords[cell.row],
-        );
-    }
-    for row in &mut table.rows {
-        row.bbox = BBox::new(
-            left,
-            table.y_coords[row.row_index + 1],
-            right,
-            table.y_coords[row.row_index],
-        );
-    }
 }
 
 fn looks_like_newspaper_or_prose_columns(

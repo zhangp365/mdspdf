@@ -4,6 +4,184 @@
 
 use super::*;
 
+pub(super) enum ColumnAxis {
+    Projected { outer: Option<(f32, f32)> },
+    Explicit(Vec<f32>),
+}
+
+pub(super) enum RowAxis<'a> {
+    FromBands {
+        ruled: Option<(BBox, &'a [f32], Option<f32>)>,
+    },
+    Explicit(Vec<f32>),
+}
+
+pub(super) struct BandGridSpec<'a> {
+    pub page: PageIndex,
+    pub bands: &'a [RowBand],
+    pub cols: &'a [ColInterval],
+    pub x_axis: ColumnAxis,
+    pub y_axis: RowAxis<'a>,
+    pub header_rows: HeaderRowCount,
+    pub sub_rules: &'a [HorizontalRule],
+    pub group_spans: &'a [GroupRowSpan],
+    pub is_borderless: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeaderCollapseMode {
+    CenteredMultirow,
+    SingleTierWrapped { in_shaded_header: bool },
+}
+
+pub(super) fn resolve_ruled_bands_and_columns(
+    bands: Vec<RowBand>,
+    body_start: usize,
+    raw_header_rows: usize,
+    sub_rules: &[HorizontalRule],
+) -> Option<(Vec<RowBand>, Vec<ColInterval>)> {
+    let initial_cols = extract_column_intervals(&bands[body_start..], &bands);
+    let bands = refine_ruled_segment_bands(bands, body_start, &initial_cols);
+    let cols = extract_ruled_columns(&bands, raw_header_rows, sub_rules)?;
+    Some((bands, cols))
+}
+
+pub(super) fn collapse_and_group_ruled_bands(
+    mut bands: Vec<RowBand>,
+    raw_header_rows: usize,
+    cols: &[ColInterval],
+    sub_rules: &[HorizontalRule],
+    rects: &[FilledRect],
+    collapse_mode: HeaderCollapseMode,
+) -> (Vec<RowBand>, usize, Vec<GroupRowSpan>) {
+    let header_rows = match collapse_mode {
+        HeaderCollapseMode::CenteredMultirow => multirow::collapse_centered_multirow_headers(
+            &mut bands,
+            raw_header_rows,
+            cols,
+            sub_rules,
+        ),
+        HeaderCollapseMode::SingleTierWrapped { in_shaded_header } => {
+            multirow::collapse_single_tier_wrapped_header(
+                &mut bands,
+                raw_header_rows,
+                cols,
+                sub_rules,
+                in_shaded_header,
+            )
+        }
+    };
+    let mut grouped = merge_wrapped_body_bands(bands, header_rows, cols, rects);
+    let group_spans =
+        multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, cols);
+    (grouped, header_rows, group_spans)
+}
+
+pub(super) fn collect_rule_slots<'a>(
+    bands: &'a [RowBand],
+    rules: &[HorizontalRule],
+) -> Option<Vec<Vec<&'a RowBand>>> {
+    let mut slots = Vec::with_capacity(rules.len().saturating_sub(1));
+    for pair in rules.windows(2) {
+        let slot: Vec<&RowBand> = bands
+            .iter()
+            .filter(|b| b.baseline < pair[0].y + 1.0 && b.baseline > pair[1].y - 1.0)
+            .collect();
+        if slot.is_empty() {
+            return None;
+        }
+        slots.push(slot);
+    }
+    Some(slots)
+}
+
+pub(super) fn collect_rule_slot_rows(
+    bands: &[RowBand],
+    rules: &[HorizontalRule],
+) -> Option<Vec<RowBand>> {
+    let slots = collect_rule_slots(bands, rules)?;
+    Some(
+        slots
+            .iter()
+            .map(|slot| merge_row_band_slice(slot))
+            .collect(),
+    )
+}
+
+pub(super) fn build_table_from_spec(spec: BandGridSpec<'_>) -> Option<Table> {
+    let row_count = spec.bands.len();
+    let col_count = spec.cols.len();
+    let x_coords = match &spec.x_axis {
+        ColumnAxis::Projected { outer } => compute_x_coords(spec.cols, *outer),
+        ColumnAxis::Explicit(xs) => xs.clone(),
+    };
+    let y_coords = match &spec.y_axis {
+        RowAxis::FromBands { ruled } => compute_y_coords(spec.bands, *ruled, spec.header_rows.0),
+        RowAxis::Explicit(ys) => ys.clone(),
+    };
+    if x_coords.len() != col_count + 1 || y_coords.len() != row_count + 1 {
+        return None;
+    }
+    let mut cells: Vec<TableCell> = Vec::with_capacity(row_count * col_count);
+    let mut grid: Vec<Vec<Option<CellId>>> = vec![vec![None; col_count]; row_count];
+    populate_band_grid_cells(&spec, &x_coords, &y_coords, &mut cells, &mut grid);
+    GridSolver::assemble_grid(
+        spec.page,
+        x_coords,
+        y_coords,
+        cells,
+        &grid,
+        spec.header_rows,
+        spec.is_borderless,
+    )
+}
+
+fn populate_band_grid_cells(
+    spec: &BandGridSpec<'_>,
+    x_coords: &[f32],
+    y_coords: &[f32],
+    cells: &mut Vec<TableCell>,
+    grid: &mut [Vec<Option<CellId>>],
+) {
+    let header_rows = spec.header_rows.0;
+    if header_rows >= 2
+        || (header_rows == 1 && spec.cols.len() == 2 && spec.bands[0].runs.len() == 1)
+    {
+        populate_spanning_header_cells(
+            spec.page,
+            &spec.bands[..header_rows],
+            spec.cols,
+            x_coords,
+            y_coords,
+            spec.sub_rules,
+            cells,
+            grid,
+        );
+    }
+    populate_group_row_spans(spec.page, spec.group_spans, x_coords, y_coords, cells, grid);
+    if spec.is_borderless {
+        populate_shared_parameter_values(
+            spec.page,
+            spec.bands,
+            header_rows,
+            x_coords,
+            y_coords,
+            cells,
+            grid,
+        );
+        populate_spanning_body_cells(
+            spec.page,
+            spec.bands,
+            header_rows,
+            x_coords,
+            y_coords,
+            cells,
+            grid,
+        );
+    }
+    fill_remaining_grid_cells(spec.page, header_rows, x_coords, y_coords, cells, grid);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_table_from_bands(
     page: PageIndex,
@@ -15,73 +193,19 @@ pub(super) fn build_table_from_bands(
     group_spans: &[GroupRowSpan],
     is_borderless: bool,
 ) -> Option<Table> {
-    let row_count = bands.len();
-    let col_count = cols.len();
-    let x_coords = compute_x_coords(cols, ruled.map(|(b, _, _)| (b.left.0, b.right.0)));
-    let y_coords = compute_y_coords(bands, ruled, header_rows);
-    if x_coords.len() != col_count + 1 || y_coords.len() != row_count + 1 {
-        return None;
-    }
-    let mut cells: Vec<TableCell> = Vec::with_capacity(row_count * col_count);
-    let mut grid: Vec<Vec<Option<CellId>>> = vec![vec![None; col_count]; row_count];
-    if header_rows >= 2 || (header_rows == 1 && cols.len() == 2 && bands[0].runs.len() == 1) {
-        populate_spanning_header_cells(
-            page,
-            &bands[..header_rows],
-            cols,
-            &x_coords,
-            &y_coords,
-            sub_rules,
-            &mut cells,
-            &mut grid,
-        );
-    }
-    populate_group_row_spans(
+    build_table_from_spec(BandGridSpec {
         page,
+        bands,
+        cols,
+        x_axis: ColumnAxis::Projected {
+            outer: ruled.map(|(b, _, _)| (b.left.0, b.right.0)),
+        },
+        y_axis: RowAxis::FromBands { ruled },
+        header_rows: HeaderRowCount(header_rows),
+        sub_rules,
         group_spans,
-        &x_coords,
-        &y_coords,
-        &mut cells,
-        &mut grid,
-    );
-    if is_borderless {
-        populate_shared_parameter_values(
-            page,
-            bands,
-            header_rows,
-            &x_coords,
-            &y_coords,
-            &mut cells,
-            &mut grid,
-        );
-        populate_spanning_body_cells(
-            page,
-            bands,
-            header_rows,
-            &x_coords,
-            &y_coords,
-            &mut cells,
-            &mut grid,
-        );
-    }
-    fill_remaining_grid_cells(
-        page,
-        header_rows,
-        &x_coords,
-        &y_coords,
-        &mut cells,
-        &mut grid,
-    );
-    assemble_table(
-        page,
-        col_count,
-        x_coords,
-        y_coords,
-        cells,
-        &grid,
-        header_rows,
         is_borderless,
-    )
+    })
 }
 
 fn populate_shared_parameter_values(
@@ -274,60 +398,6 @@ pub(super) fn fill_remaining_grid_cells(
             *slot = Some(cid);
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn assemble_table(
-    page: PageIndex,
-    col_count: usize,
-    x_coords: Vec<f32>,
-    y_coords: Vec<f32>,
-    cells: Vec<TableCell>,
-    grid: &[Vec<Option<CellId>>],
-    header_rows: usize,
-    is_borderless: bool,
-) -> Option<Table> {
-    let row_count = grid.len();
-    let rows: Vec<TableRow> = (0..row_count)
-        .map(|r| TableRow {
-            id: None,
-            row_index: r,
-            bbox: BBox::new(
-                x_coords[0],
-                y_coords[r + 1],
-                x_coords[col_count],
-                y_coords[r],
-            ),
-            cell_ids: grid[r].iter().map(|id| id.unwrap()).collect(),
-            is_header_row: r < header_rows,
-        })
-        .collect();
-    let table_bbox = BBox::new(
-        x_coords[0],
-        y_coords[row_count],
-        x_coords[col_count],
-        y_coords[0],
-    );
-    let table = Table {
-        id: None,
-        page,
-        end_page: page,
-        bbox: table_bbox,
-        col_count,
-        x_widths: vec![0.0; x_coords.len()],
-        y_widths: vec![0.0; y_coords.len()],
-        x_coords,
-        y_coords,
-        page_segments: Vec::new(),
-        rows,
-        cells,
-        is_borderless,
-        is_text_block: false,
-        level: None,
-        previous_table_id: None,
-        next_table_id: None,
-    };
-    table.verify_topology().then_some(table)
 }
 
 pub(super) fn compute_x_coords(cols: &[ColInterval], outer: Option<(f32, f32)>) -> Vec<f32> {

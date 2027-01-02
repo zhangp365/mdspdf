@@ -84,21 +84,19 @@ fn build_single_hrule_table(
     bands.extend(header);
     bands.extend(body);
 
-    let initial_cols = extract_column_intervals(&bands[raw_header_rows..], &bands);
-    let mut bands = refine_ruled_segment_bands(bands, raw_header_rows, &initial_cols);
-    let cols = extract_ruled_columns(&bands, raw_header_rows, &sub_rules)?;
+    let (bands, cols) =
+        resolve_ruled_bands_and_columns(bands, raw_header_rows, raw_header_rows, &sub_rules)?;
     if cols.len() < 3 {
         return None;
     }
-    let header_rows = multirow::collapse_centered_multirow_headers(
-        &mut bands,
+    let (grouped, header_rows, group_spans) = collapse_and_group_ruled_bands(
+        bands,
         raw_header_rows,
         &cols,
         &sub_rules,
+        rects,
+        HeaderCollapseMode::CenteredMultirow,
     );
-    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols, rects);
-    let group_spans =
-        multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
     if grouped.len() < header_rows + min_body
         || !passes_table_guardrails(&grouped, &cols, page_width, false)
         || !has_single_hrule_tabular_proof(
@@ -150,12 +148,7 @@ fn assemble_single_hrule_table(
         group_spans,
         true,
     )?;
-    let divider_y = table
-        .y_coords
-        .get(header_rows)
-        .copied()
-        .filter(|&b| b <= rule.y && rule.y <= table.bbox.top.0)
-        .unwrap_or(rule.y);
+    let divider_y = GridSolver::normalize_divider_y(&table, HeaderRowCount(header_rows), rule.y);
     let used_line_indices = merge_single_hrule_used_indices(rule, sub_rules);
     Some(DetectedClusterTable {
         table,

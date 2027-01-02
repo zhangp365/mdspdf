@@ -1,8 +1,14 @@
 use super::DetectedGrid;
 use crate::layout::filter::FilteredPage;
 use crate::{
-    layout::{color::is_near_white, table::TableRefinement},
-    model::{BBox, FilledRect, StyledSpan, Table, TableCell, TableCellKind},
+    layout::{
+        color::is_near_white,
+        table::{
+            TableRefinement,
+            solver::{GridSolver, HeaderRowCount, UniformGridSpec},
+        },
+    },
+    model::{BBox, FilledRect, StyledSpan, Table},
 };
 
 pub(crate) fn complete_shaded_grids(
@@ -100,22 +106,15 @@ pub(crate) fn complete_shaded_grids(
         if ys.len() < 4 {
             continue;
         }
-        let cells = (0..ys.len() - 1)
-            .map(|row| {
-                TableCell::new(
-                    filtered.page,
-                    row,
-                    0,
-                    1,
-                    1,
-                    BBox::new(bounds.left.0, ys[row + 1], bounds.right.0, ys[row]),
-                )
-            })
-            .collect();
-        let Some(mut coarse) = Table::from_cells(filtered.page, ys.len() - 1, 1, cells) else {
+        let Some(coarse) = GridSolver::build_uniform_grid(UniformGridSpec::new(
+            filtered.page,
+            vec![bounds.left.0, bounds.right.0],
+            ys,
+            HeaderRowCount(0),
+            false,
+        )) else {
             continue;
         };
-        coarse.y_coords = ys;
         let Some(table) = from_column_shading(&coarse, rects, &filtered.spans) else {
             continue;
         };
@@ -215,33 +214,14 @@ fn from_column_shading(table: &Table, rects: &[FilledRect], spans: &[StyledSpan]
     {
         return None;
     }
-    let mut cells = Vec::with_capacity(table.row_count() * columns);
-    for row in 0..table.row_count() {
-        for col in 0..columns {
-            let mut cell = TableCell::new(
-                table.page,
-                row,
-                col,
-                1,
-                1,
-                BBox::new(
-                    xs[col],
-                    table.y_coords[row + 1],
-                    xs[col + 1],
-                    table.y_coords[row],
-                ),
-            );
-            if row == 0 {
-                cell.kind = TableCellKind::Header;
-            }
-            cells.push(cell);
-        }
-    }
-    let mut rebuilt = Table::from_cells(table.page, table.row_count(), columns, cells)?;
-    rebuilt.x_coords = xs;
-    rebuilt.x_widths = vec![0.0; columns + 1];
-    rebuilt.y_coords.clone_from(&table.y_coords);
-    rebuilt.y_widths.clone_from(&table.y_widths);
-    rebuilt.rows[0].is_header_row = true;
-    Some(rebuilt)
+    GridSolver::build_uniform_grid(
+        UniformGridSpec::new(
+            table.page,
+            xs,
+            table.y_coords.clone(),
+            HeaderRowCount(1),
+            false,
+        )
+        .with_y_widths(table.y_widths.clone()),
+    )
 }

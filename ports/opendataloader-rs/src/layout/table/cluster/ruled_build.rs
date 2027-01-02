@@ -36,9 +36,8 @@ pub(super) fn build_ruled_table_from_segment(
         raw_header_rows = 1;
     }
     let body_start = raw_header_rows.min(bands.len() - 1);
-    let initial_cols = extract_column_intervals(&bands[body_start..], &bands);
-    let bands = refine_ruled_segment_bands(bands, body_start, &initial_cols);
-    let mut cols = extract_ruled_columns(&bands, raw_header_rows, sub_rules)?;
+    let (bands, mut cols) =
+        resolve_ruled_bands_and_columns(bands, body_start, raw_header_rows, sub_rules)?;
     refine_group_label_column(&bands, &effective_segment, &mut cols);
 
     let (grouped_bands, row_ys, header_rows, group_spans) = group_segment_bands(
@@ -65,20 +64,72 @@ pub(super) fn build_ruled_table_from_segment(
         &group_spans,
         true,
     )?;
-    let divider_y = header_divider_y.map(|y| {
-        table
-            .y_coords
-            .get(header_rows)
-            .copied()
-            .filter(|&bottom| bottom <= y && y <= table.bbox.top.0)
-            .unwrap_or(y)
-    });
+    let divider_y = header_divider_y
+        .map(|y| GridSolver::normalize_divider_y(&table, HeaderRowCount(header_rows), y));
     let (double_rule_ys, used_line_indices) =
         collect_segment_metadata(&seg.rules, sub_rules, divider_y);
     Some(DetectedClusterTable {
         table,
         double_rule_ys,
         used_line_indices,
+    })
+}
+
+pub(super) fn build_single_column_ruled_table(
+    page: PageIndex,
+    rules: &[HorizontalRule],
+    spans: &[StyledSpan],
+) -> Option<DetectedClusterTable> {
+    let [top, divider, bottom] = rules else {
+        return None;
+    };
+    let header = build_row_bands(&collect_spans_in_y_range(
+        spans, top.left, top.right, divider.y, top.y,
+    ));
+    if header.len() != 1
+        || header[0].runs.len() != 1
+        || top.y - divider.y > header[0].font_size * 3.0
+    {
+        return None;
+    }
+    let body = build_row_bands(&collect_spans_in_y_range(
+        spans, top.left, top.right, bottom.y, divider.y,
+    ));
+    if body.len() < 3
+        || body
+            .iter()
+            .any(|b| b.runs.len() != 1 || caption::is_caption_or_note_text(b.text().trim()))
+        || has_excessive_vertical_gap(&body, 2.0, 28.0)
+    {
+        return None;
+    }
+    let below = build_row_bands(&collect_spans_in_y_range(
+        spans,
+        top.left - 4.0,
+        top.right + 4.0,
+        bottom.y - header[0].font_size * 3.5,
+        bottom.y,
+    ));
+    if !below
+        .first()
+        .is_some_and(|b| caption::is_table_caption_text(&b.text()))
+    {
+        return None;
+    }
+    let table = GridSolver::build_uniform_grid(UniformGridSpec::new(
+        page,
+        vec![top.left, top.right],
+        vec![top.y, divider.y, bottom.y],
+        HeaderRowCount(1),
+        true,
+    ))?;
+    Some(DetectedClusterTable {
+        table,
+        double_rule_ys: vec![divider.y],
+        used_line_indices: rules
+            .iter()
+            .flat_map(|r| r.line_indices.iter().copied())
+            .collect(),
     })
 }
 
@@ -465,7 +516,7 @@ pub(super) fn first_band_looks_like_header(bands: &[RowBand]) -> bool {
 pub(super) fn group_segment_bands(
     segment: &[HorizontalRule],
     sub_rules: &[HorizontalRule],
-    mut bands: Vec<RowBand>,
+    bands: Vec<RowBand>,
     cols: &[ColInterval],
     header_divider_y: Option<f32>,
     rects: &[FilledRect],
@@ -479,11 +530,14 @@ pub(super) fn group_segment_bands(
         } else {
             multirow::detect_unruled_centered_header_rows(&bands, cols)
         };
-        let header_rows =
-            multirow::collapse_centered_multirow_headers(&mut bands, raw_header, cols, sub_rules);
-        let mut merged = merge_wrapped_body_bands(bands, header_rows, cols, rects);
-        let group_spans =
-            multirow::absorb_centered_body_multirow_bands(&mut merged, header_rows, cols);
+        let (merged, header_rows, group_spans) = collapse_and_group_ruled_bands(
+            bands,
+            raw_header,
+            cols,
+            sub_rules,
+            rects,
+            HeaderCollapseMode::CenteredMultirow,
+        );
         (merged, Vec::new(), header_rows, group_spans)
     }
 }

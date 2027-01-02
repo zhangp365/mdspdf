@@ -442,35 +442,16 @@ fn build_fixed_grid_table(
     y_coords: Vec<f32>,
     header_rows: usize,
 ) -> Option<Table> {
-    let row_count = y_coords.len().checked_sub(1)?;
-    let col_count = x_coords.len().checked_sub(1)?;
-    if row_count < 2 || col_count < MIN_HEADER_RECT_COLS {
+    if y_coords.len() < 3 || x_coords.len() <= MIN_HEADER_RECT_COLS {
         return None;
     }
-    let mut cells = Vec::with_capacity(row_count * col_count);
-    for r in 0..row_count {
-        for c in 0..col_count {
-            let mut cell = TableCell::new(
-                page,
-                r,
-                c,
-                1,
-                1,
-                BBox::new(x_coords[c], y_coords[r + 1], x_coords[c + 1], y_coords[r]),
-            );
-            cell.kind = if r < header_rows {
-                TableCellKind::Header
-            } else {
-                TableCellKind::Data
-            };
-            cells.push(cell);
-        }
-    }
-    let mut table = Table::from_cells(page, row_count, col_count, cells)?;
-    table.x_coords = x_coords;
-    table.y_coords = y_coords;
-    table.is_borderless = true;
-    table.verify_topology().then_some(table)
+    GridSolver::build_uniform_grid(UniformGridSpec::new(
+        page,
+        x_coords,
+        y_coords,
+        HeaderRowCount(header_rows),
+        true,
+    ))
 }
 
 fn detect_banded_shaded_tables(
@@ -687,14 +668,17 @@ fn assemble_banded_table(
     detected: &[DetectedClusterTable],
 ) -> Option<DetectedClusterTable> {
     let width = (hdr.right.0 - hdr.left.0).max(1.0);
-    let initial_cols = extract_column_intervals(&all_bands[header_rows..], &all_bands);
-    let mut bands = refine_ruled_segment_bands(all_bands, header_rows, &initial_cols);
-    let cols = extract_ruled_columns(&bands, header_rows, &[])?;
-    let header_rows =
-        multirow::collapse_single_tier_wrapped_header(&mut bands, header_rows, &cols, &[], true);
-    let mut grouped = merge_wrapped_body_bands(bands, header_rows, &cols, coalesced);
-    let group_spans =
-        multirow::absorb_centered_body_multirow_bands(&mut grouped, header_rows, &cols);
+    let (bands, cols) = resolve_ruled_bands_and_columns(all_bands, header_rows, header_rows, &[])?;
+    let (grouped, header_rows, group_spans) = collapse_and_group_ruled_bands(
+        bands,
+        header_rows,
+        &cols,
+        &[],
+        coalesced,
+        HeaderCollapseMode::SingleTierWrapped {
+            in_shaded_header: true,
+        },
+    );
     let bot_y = body_bottom.min(grouped.last()?.bottom_y - 2.0);
     let bbox = BBox::new(hdr.left.0, bot_y, hdr.right.0, hdr.top.0);
     if !passes_banded_shaded_checks(
@@ -721,12 +705,8 @@ fn assemble_banded_table(
         &group_spans,
         true,
     )?;
-    let divider_y = table
-        .y_coords
-        .get(header_rows)
-        .copied()
-        .filter(|&b| b <= hdr.bottom.0 && hdr.bottom.0 <= table.bbox.top.0)
-        .unwrap_or(hdr.bottom.0);
+    let divider_y =
+        GridSolver::normalize_divider_y(&table, HeaderRowCount(header_rows), hdr.bottom.0);
     Some(DetectedClusterTable {
         table,
         double_rule_ys: vec![divider_y],

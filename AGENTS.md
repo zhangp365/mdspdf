@@ -35,6 +35,7 @@
 ## 核心模块目录
 
 - `layout/figure/`：proposers、vector_proposer、caption_region、composite、visual_page、logo_filter、materialize、text_guard。
+- `layout/table/`：公共内核 `solver`、`projection`、`row_segment`、`scoring`、`pre_arbiter`、`proposers`。
 - `layout/table/bordered/`：cell_assign、coarse_rows、normalize、header_detect、special_tables、continuation。
-- `layout/table/cluster/`：ruled_rules、ruled_build、borderless、columns、validation、assemble；专项：compact、multirow、shaded_header、single_column、single_hrule、text_grid、vertical_rules。
+- `layout/table/cluster/`：ruled_rules、ruled_build、borderless、columns、validation、assemble；专项：borderless_special、captioned、multirow、shaded_header、single_hrule、vertical_rules。
 

@@ -14,6 +14,7 @@ pub(crate) mod proposers;
 mod rotated;
 pub(crate) mod row_segment;
 pub(crate) mod scoring;
+pub(crate) mod solver;
 pub mod split;
 
 use crate::layout::{features, filter::FilteredPage};
@@ -615,69 +616,7 @@ pub(crate) fn collect_ruled_and_shaded_candidates(
     used_lines: &[bool],
     occupied: &TableBordersCollection,
 ) -> Vec<ClusterTableCandidate> {
-    let mut candidates = Vec::new();
-    let ruled = cluster::detect_horizontal_rule_tables_with_rects(
-        filtered.page,
-        filtered.page_box,
-        &filtered.spans,
-        &filtered.lines,
-        &filtered.rects,
-        used_lines,
-        occupied,
-    );
-    for item in ruled {
-        let detector = if item.table.col_count() == 1 {
-            scoring::TableDetectorKind::SingleColumnRule
-        } else {
-            scoring::TableDetectorKind::HorizontalRule
-        };
-        candidates.push(ClusterTableCandidate {
-            item,
-            detector,
-            refinement: TableRefinement::Rows,
-        });
-    }
-    extend_cluster_candidates(
-        &mut candidates,
-        cluster::detect_shaded_header_tables(
-            filtered.page,
-            &filtered.spans,
-            &filtered.lines,
-            &filtered.rects,
-            used_lines,
-            occupied,
-        ),
-        scoring::TableDetectorKind::ShadedHeader,
-        TableRefinement::Rows,
-    );
-    extend_cluster_candidates(
-        &mut candidates,
-        cluster::detect_crossed_single_hrule_tables(
-            filtered.page,
-            &filtered.spans,
-            &filtered.lines,
-            &filtered.rects,
-            used_lines,
-            occupied,
-        ),
-        scoring::TableDetectorKind::CrossedSingleRule,
-        TableRefinement::RowsAndColumns,
-    );
-    extend_cluster_candidates(
-        &mut candidates,
-        cluster::detect_single_hrule_tables(
-            filtered.page,
-            filtered.page_box,
-            &filtered.spans,
-            &filtered.lines,
-            &filtered.rects,
-            used_lines,
-            occupied,
-        ),
-        scoring::TableDetectorKind::SingleHrule,
-        TableRefinement::Rows,
-    );
-    candidates
+    cluster::collect_ruled_and_shaded_candidates(filtered, used_lines, occupied)
 }
 
 fn collect_ruled_and_shaded_tables(
@@ -715,22 +654,12 @@ pub(crate) fn collect_borderless_candidates(
         scoring::TableDetectorKind::BorderlessCluster,
         TableRefinement::Rows,
     );
-    extend_cluster_candidates(
+    cluster::collect_borderless_specialty_candidates(
+        filtered.page,
+        &filtered.spans,
+        &scratch,
+        occupied,
         &mut candidates,
-        cluster::detect_compact_schema_tables_from_scratch(filtered.page, &scratch, occupied),
-        scoring::TableDetectorKind::CompactSchema,
-        TableRefinement::Rows,
-    );
-    extend_cluster_candidates(
-        &mut candidates,
-        cluster::detect_text_grid_tables_from_scratch(
-            filtered.page,
-            &filtered.spans,
-            &scratch,
-            occupied,
-        ),
-        scoring::TableDetectorKind::TextGrid,
-        TableRefinement::Rows,
     );
     candidates
 }
