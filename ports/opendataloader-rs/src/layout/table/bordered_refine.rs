@@ -1,9 +1,11 @@
 use super::{
     bordered::{TableInputItem, is_numeric_value},
-    cluster::{
-        best_alignment_ratio, looks_numeric_or_quantity_cell, small_text_scale,
-        split_span_by_wide_gaps,
+    cluster::{looks_numeric_or_quantity_cell, small_text_scale, split_span_by_wide_gaps},
+    projection::{
+        ColumnProjector, MergeTolerance, XInterval, contains_cjk, is_cjk_char, is_dot_leader_text,
+        is_english_prose_connector, unclosed_bracket_delta,
     },
+    row_segment::{RowClusterConfig, RowSegmenter},
 };
 use crate::layout::numbers::is_atomic_number;
 use crate::model::{BBox, CellId, StyledSpan, Table, TableCell, TableRow, is_pdf_whitespace};
@@ -14,7 +16,6 @@ const MIN_SUBCOL_GAP_RATIO: f32 = 0.45;
 const COMPACT_SUBCOL_GAP_PT: f32 = 2.0;
 const SHORT_TABLE_GAP_PT: f32 = 5.0;
 const SHORT_TABLE_GAP_RATIO: f32 = 0.65;
-const SUBCOL_BASELINE_RATIO: f32 = 0.42;
 
 #[derive(Clone, Debug)]
 struct SubColToken {
@@ -167,14 +168,12 @@ fn detect_column_sub_gutters(
         return Vec::new();
     }
     let mut gutters = Vec::new();
-    for pair in projection.windows(2) {
-        let gap_l = pair[0].1;
-        let gap_r = pair[1].0;
-        let mid = 0.5 * (gap_l + gap_r);
+    for gutter in ColumnProjector::gutters(&projection) {
+        let mid = gutter.mid;
         if mid <= col_left + 2.0 || mid >= col_right - 2.0 {
             continue;
         }
-        if is_valid_subcol_gutter(lines, gap_l, gap_r, median_fs, scale)
+        if is_valid_subcol_gutter(lines, gutter.left_edge, gutter.right_edge, median_fs, scale)
             && !gutter_has_too_many_body_crossings(lines, mid)
             && !gutter_cuts_wrapped_prose(&all_lines, mid)
         {
@@ -572,21 +571,6 @@ fn extract_split_cell_spans(items: &[TableInputItem]) -> Vec<StyledSpan> {
     raw
 }
 
-fn is_dot_leader_text(text: &str) -> bool {
-    let mut dots = 0usize;
-    for ch in text.chars() {
-        if is_pdf_whitespace(ch) {
-            continue;
-        }
-        if matches!(ch, '.' | '·' | '…') {
-            dots += if ch == '…' { 3 } else { 1 };
-        } else {
-            return false;
-        }
-    }
-    dots >= 2
-}
-
 fn split_span_for_subcol(span: &StyledSpan, out: &mut Vec<StyledSpan>) {
     let before = out.len();
     split_span_by_wide_gaps(span, out);
@@ -635,38 +619,12 @@ fn split_span_for_subcol(span: &StyledSpan, out: &mut Vec<StyledSpan>) {
 }
 
 fn cluster_spans_into_subcol_lines(spans: &[StyledSpan], row_idx: usize) -> Vec<SubColLine> {
-    let mut ordered: Vec<&StyledSpan> = spans.iter().collect();
-    ordered.sort_by(|a, b| {
-        b.baseline
-            .0
-            .total_cmp(&a.baseline.0)
-            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
-    });
-    let mut groups: Vec<Vec<&StyledSpan>> = Vec::new();
-    for span in ordered {
-        let target = groups.iter().rposition(|g| {
-            let ref_s = g
-                .iter()
-                .copied()
-                .max_by(|a, b| a.font_size.0.total_cmp(&b.font_size.0))
-                .unwrap_or(g[0]);
-            let max_fs = ref_s.font_size.0.max(span.font_size.0).max(1.0);
-            let dy = (ref_s.baseline.0 - span.baseline.0).abs();
-            if dy <= max_fs * SUBCOL_BASELINE_RATIO {
-                return true;
-            }
-            let small_script = span.font_size.0 <= ref_s.font_size.0 * 0.8
-                || ref_s.font_size.0 <= span.font_size.0 * 0.8;
-            small_script && dy <= max_fs * 0.72
-        });
-        match target {
-            Some(idx) => groups[idx].push(span),
-            None => groups.push(vec![span]),
-        }
-    }
+    let groups = RowSegmenter::group_elements_by_baseline(
+        spans.iter().collect(),
+        RowClusterConfig::SUBCOL_LINES,
+    );
     let mut lines = Vec::with_capacity(groups.len());
-    for mut g in groups {
-        g.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    for g in groups {
         lines.push(build_subcol_line(&g, row_idx));
     }
     lines.sort_by(|a, b| b.baseline.total_cmp(&a.baseline));
@@ -740,19 +698,10 @@ fn strip_spaced_dot_leader_tokens(tokens: &mut Vec<SubColToken>) {
 }
 
 fn median_line_font_size(lines: &[SubColLine]) -> f32 {
-    let mut sizes: Vec<f32> = lines
-        .iter()
-        .map(|l| l.font_size)
-        .filter(|&f| f > 0.0)
-        .collect();
-    if sizes.is_empty() {
-        return 9.0;
-    }
-    sizes.sort_by(f32::total_cmp);
-    sizes[sizes.len() / 2]
+    ColumnProjector::median_positive_f32(lines.iter().map(|l| l.font_size), 9.0)
 }
 
-fn build_non_bridging_projection(lines: &[SubColLine], median_fs: f32) -> Vec<(f32, f32)> {
+fn build_non_bridging_projection(lines: &[SubColLine], median_fs: f32) -> Vec<XInterval> {
     let split_sep = (median_fs * 0.38).max(2.2 * small_text_scale(median_fs));
     let mut intervals = Vec::new();
     for line in lines {
@@ -765,18 +714,7 @@ fn build_non_bridging_projection(lines: &[SubColLine], median_fs: f32) -> Vec<(f
     if intervals.len() < 2 {
         return Vec::new();
     }
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (left, right) in intervals {
-        if let Some(last) = merged.last_mut()
-            && left <= last.1
-        {
-            last.1 = last.1.max(right);
-        } else {
-            merged.push((left, right));
-        }
-    }
-    merged
+    ColumnProjector::merge_intervals(intervals, MergeTolerance::TOUCHING)
 }
 
 fn token_bridges_other_lines(
@@ -785,29 +723,25 @@ fn token_bridges_other_lines(
     lines: &[SubColLine],
     split_sep: f32,
 ) -> bool {
-    let rl = tok.bbox.left.0 - 1.5;
-    let rr = tok.bbox.right.0 + 1.5;
-    let mut witnesses = 0usize;
-    for other in lines {
-        if std::ptr::eq(other, owner) {
-            continue;
-        }
-        let mut inside: Vec<(f32, f32)> = other
-            .tokens
-            .iter()
-            .filter(|t| t.bbox.right.0 > rl && t.bbox.left.0 < rr)
-            .map(|t| (t.bbox.left.0, t.bbox.right.0))
-            .collect();
-        if inside.len() < 2 {
-            continue;
-        }
-        inside.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if inside.windows(2).any(|w| w[1].0 - w[0].1 >= split_sep) {
-            witnesses += 1;
-        }
-    }
     let required = if lines.len() >= 4 { 2 } else { 1 };
-    witnesses >= required
+    ColumnProjector::is_bridged_by_rows(
+        tok.bbox.left.0,
+        tok.bbox.right.0,
+        1.5,
+        split_sep,
+        required,
+        lines,
+        |other, rl, rr, out| {
+            if std::ptr::eq(other, owner) {
+                return;
+            }
+            for t in &other.tokens {
+                if t.bbox.right.0 > rl && t.bbox.left.0 < rr {
+                    out.push((t.bbox.left.0, t.bbox.right.0));
+                }
+            }
+        },
+    )
 }
 
 fn is_valid_subcol_gutter(
@@ -929,7 +863,9 @@ fn measure_gutter_neighbors(
         right_rights.as_slice(),
     ]
     .iter()
-    .any(|vals| vals.len() >= min_aligned && best_alignment_ratio(vals, 3.0) >= 0.65);
+    .any(|vals| {
+        vals.len() >= min_aligned && ColumnProjector::best_alignment_ratio(vals, 3.0) >= 0.65
+    });
     let has_strong_numeric = left_numeric >= 2
         || right_numeric >= 2
         || (both_sides == 2 && (left_numeric + right_numeric) >= 2);
@@ -950,17 +886,6 @@ fn measure_gutter_neighbors(
         is_cjk_heavy,
         right_is_parenthetical_group,
     }
-}
-
-fn contains_cjk(text: &str) -> bool {
-    text.chars().any(is_cjk_char)
-}
-
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3000..=0x303F | 0xFF00..=0xFFEF
-    )
 }
 
 fn is_subcol_numeric(text: &str) -> bool {
@@ -1050,18 +975,6 @@ fn is_cm_math_bracket_glyph_split(line: &SubColLine, mid: f32, lt: &str) -> bool
         })
 }
 
-fn unclosed_bracket_delta(text: &str) -> isize {
-    let mut delta = 0isize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' | '（' | '【' | '《' | '“' => delta += 1,
-            ')' | ']' | '}' | '）' | '】' | '》' | '”' => delta -= 1,
-            _ => {}
-        }
-    }
-    delta
-}
-
 fn gutter_has_too_many_body_crossings(lines: &[SubColLine], mid: f32) -> bool {
     let max_row = lines.iter().map(|l| l.row_idx).max().unwrap_or(0);
     let mut body_lines = 0usize;
@@ -1087,27 +1000,8 @@ fn gutter_has_too_many_body_crossings(lines: &[SubColLine], mid: f32) -> bool {
 fn looks_like_prose_continuation(left: &str, right: &str) -> bool {
     let last_word = left.split_whitespace().last().unwrap_or("");
     let lower_last = last_word.to_ascii_lowercase();
-    let connector = matches!(
-        lower_last.as_str(),
-        "the"
-            | "a"
-            | "an"
-            | "of"
-            | "in"
-            | "to"
-            | "for"
-            | "with"
-            | "and"
-            | "or"
-            | "is"
-            | "are"
-            | "that"
-            | "from"
-            | "by"
-            | "on"
-            | "at"
-            | "as"
-    );
+    let connector = is_english_prose_connector(lower_last.as_str())
+        || matches!(lower_last.as_str(), "is" | "are" | "that");
     let right_trimmed = right.trim_start();
     let right_lower = right_trimmed.chars().next().is_some_and(char::is_lowercase);
     let parenthetical_note = right_trimmed.starts_with(['(', '['])
@@ -1182,13 +1076,7 @@ fn validate_subcol_partition(
 }
 
 fn locate_subcol_index(x: f32, bounds: &[f32]) -> usize {
-    let sub_count = bounds.len().saturating_sub(1);
-    for idx in 0..sub_count {
-        if x < bounds[idx + 1] {
-            return idx;
-        }
-    }
-    sub_count.saturating_sub(1)
+    ColumnProjector::locate_column_index(x, bounds)
 }
 
 fn rebuild_table_with_subdivided_cols(

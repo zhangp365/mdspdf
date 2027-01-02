@@ -224,43 +224,31 @@ pub(super) fn collect_clear_body_gutters(body: &[RowBand]) -> Vec<f32> {
     if active.len() < 2 {
         return Vec::new();
     }
-    let mut intervals: Vec<(f32, f32)> = active
+    let intervals: Vec<(f32, f32)> = active
         .iter()
         .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
         .collect();
     if intervals.len() < 4 {
         return Vec::new();
     }
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (left, right) in intervals {
-        if let Some(last) = merged.last_mut()
-            && left <= last.1
-        {
-            last.1 = last.1.max(right);
-        } else {
-            merged.push((left, right));
-        }
-    }
-    let mut sizes: Vec<f32> = active.iter().map(|b| b.font_size.max(1.0)).collect();
-    sizes.sort_by(f32::total_cmp);
-    let median_fs = sizes[sizes.len() / 2];
+    let merged = ColumnProjector::merge_intervals(intervals, MergeTolerance::TOUCHING);
+    let median_fs =
+        ColumnProjector::median_positive_f32(active.iter().map(|b| b.font_size.max(1.0)), 1.0);
     let scale = small_text_scale(median_fs);
     let min_gap = (median_fs * COL_BOUNDARY_SPLIT_GAP_RATIO).max(MIN_COL_SEPARATOR_GAP * scale);
     let compact_num_gap = (median_fs * 0.36).max(3.5 * scale);
     let mut gutters = Vec::new();
-    for pair in merged.windows(2) {
-        let gap_l = pair[0].1;
-        let gap_r = pair[1].0;
-        let gap = gap_r - gap_l;
-        if gap < compact_num_gap {
+    for gutter in ColumnProjector::gutters(&merged) {
+        if gutter.gap < compact_num_gap {
             continue;
         }
-        let mid = 0.5 * (gap_l + gap_r);
-        if gutter_looks_like_false_split(body, mid, gap, scale) {
+        let mid = gutter.mid;
+        if gutter_looks_like_false_split(body, mid, gutter.gap, scale) {
             continue;
         }
-        if gap < min_gap && !is_compact_numeric_body_gutter(&active, mid, gap_l, gap_r) {
+        if gutter.gap < min_gap
+            && !is_compact_numeric_body_gutter(&active, mid, gutter.left_edge, gutter.right_edge)
+        {
             continue;
         }
         let flanking_rows = active
@@ -431,24 +419,7 @@ pub(super) fn is_cluster_prose_word_join(
         .last()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let connector = matches!(
-        last_word.as_str(),
-        "the"
-            | "a"
-            | "an"
-            | "of"
-            | "in"
-            | "to"
-            | "for"
-            | "with"
-            | "and"
-            | "or"
-            | "by"
-            | "from"
-            | "on"
-            | "at"
-            | "as"
-    );
+    let connector = is_english_prose_connector(last_word.as_str());
     let right_lower = rt.chars().next().is_some_and(char::is_lowercase);
     gap < MIN_COL_SEPARATOR_GAP && (connector || right_lower)
 }
@@ -756,50 +727,17 @@ pub(super) fn compact_span_space_separates_table_cells(
 }
 
 pub(super) fn build_row_bands(spans: &[StyledSpan]) -> Vec<RowBand> {
-    let mut ordered: Vec<&StyledSpan> = spans.iter().collect();
-    ordered.sort_by(|a, b| {
-        b.baseline
-            .0
-            .total_cmp(&a.baseline.0)
-            .then_with(|| a.bbox.left.0.total_cmp(&b.bbox.left.0))
-    });
-    let mut grouped: Vec<(f32, f32, Vec<&StyledSpan>)> = Vec::new();
-    for span in ordered {
-        let mut target = None;
-        for idx in (0..grouped.len()).rev() {
-            let (base, max_h, ref row) = grouped[idx];
-            if spans_share_row(row[0], span) {
-                target = Some(idx);
-                break;
-            }
-            if base - span.baseline.0 > max_h.max(span.bbox.height().0) * 1.6 + 8.0 {
-                break;
-            }
-        }
-        if let Some(idx) = target {
-            grouped[idx].1 = grouped[idx].1.max(span.bbox.height().0);
-            grouped[idx].2.push(span);
-        } else {
-            grouped.push((span.baseline.0, span.bbox.height().0, vec![span]));
-        }
-    }
+    let grouped = RowSegmenter::group_elements_by_baseline(
+        spans.iter().collect(),
+        RowClusterConfig::CLUSTER_ROW_BANDS,
+    );
     let mut bands = Vec::with_capacity(grouped.len());
-    for (_, _, mut row) in grouped {
-        row.sort_by(|a, b| a.bbox.left.0.total_cmp(&b.bbox.left.0));
+    for row in grouped {
         bands.push(coalesce_row_runs(&row));
     }
     bands.sort_by(|a, b| b.baseline.total_cmp(&a.baseline));
     multirow::merge_script_sub_bands(&mut bands);
     bands
-}
-
-pub(super) fn spans_share_row(a: &StyledSpan, b: &StyledSpan) -> bool {
-    let min_fs = a.font_size.0.min(b.font_size.0).max(1.0);
-    if (a.baseline.0 - b.baseline.0).abs() <= min_fs * ROW_BASELINE_RATIO {
-        return true;
-    }
-    a.bbox.vertical_intersection_percent(b.bbox) >= 0.5
-        && b.bbox.vertical_intersection_percent(a.bbox) >= 0.5
 }
 
 pub(super) fn token_run_from_span(span: &StyledSpan) -> TokenRun {
@@ -952,28 +890,21 @@ pub(super) fn run_bridges_split_columns(run: &TokenRun, all_bands: &[RowBand]) -
     if all_bands.len() < 4 {
         return false;
     }
-    let rl = run.bbox.left.0 - 2.0;
-    let rr = run.bbox.right.0 + 2.0;
-    let mut split_witnesses = 0usize;
-    for band in all_bands {
-        let mut overlapping: Vec<(f32, f32)> = band
-            .runs
-            .iter()
-            .filter(|r| r.bbox.right.0 > rl && r.bbox.left.0 < rr)
-            .map(|r| (r.bbox.left.0, r.bbox.right.0))
-            .collect();
-        if overlapping.len() < 2 {
-            continue;
-        }
-        overlapping.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if overlapping
-            .windows(2)
-            .any(|w| w[1].0 - w[0].1 >= MIN_COL_SEPARATOR_GAP)
-        {
-            split_witnesses += 1;
-        }
-    }
-    split_witnesses >= 3
+    ColumnProjector::is_bridged_by_rows(
+        run.bbox.left.0,
+        run.bbox.right.0,
+        2.0,
+        MIN_COL_SEPARATOR_GAP,
+        3,
+        all_bands,
+        |band, rl, rr, out| {
+            for r in &band.runs {
+                if r.bbox.right.0 > rl && r.bbox.left.0 < rr {
+                    out.push((r.bbox.left.0, r.bbox.right.0));
+                }
+            }
+        },
+    )
 }
 
 /// A ruled body group can split the method column into a centered group label
@@ -1200,22 +1131,8 @@ pub(super) fn header_run_looks_like_group_span(
     })
 }
 
-pub(super) fn merge_x_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<ColInterval> {
-    if intervals.is_empty() {
-        return Vec::new();
-    }
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut cols: Vec<ColInterval> = Vec::new();
-    for (left, right) in intervals {
-        if let Some(last) = cols.last_mut()
-            && left <= last.right + 1.0
-        {
-            last.right = last.right.max(right);
-        } else {
-            cols.push(ColInterval { left, right });
-        }
-    }
-    cols
+pub(super) fn merge_x_intervals(intervals: Vec<(f32, f32)>) -> Vec<ColInterval> {
+    ColumnProjector::merge_intervals(intervals, MergeTolerance::LOOSE)
 }
 
 /// Dual-axis or single-axis plot frames under a figure caption can align evenly

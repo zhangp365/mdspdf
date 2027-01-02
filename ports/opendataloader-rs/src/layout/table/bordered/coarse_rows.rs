@@ -3,7 +3,14 @@ use super::{
     header_detect::is_numeric_value,
     normalize::{MIN_UNDERSEGMENTED_COLUMNS, build_rows_from_grid, is_replacement_quality_better},
 };
-use crate::layout::{line, table::cluster};
+use crate::layout::{
+    line,
+    table::{
+        cluster,
+        projection::{ColumnProjector, is_dot_leader_text, is_english_prose_connector},
+        row_segment::RowSegmenter,
+    },
+};
 use crate::model::{
     BBox, CellId, LayoutConfig, PageIndex, StyledSpan, Table, TableCell, TableRow, TextLine,
     is_pdf_whitespace,
@@ -371,7 +378,7 @@ fn split_span_for_wide_table_cell(
     let mut out = Vec::with_capacity(ranges.len());
     for (ci_start, ci_end) in ranges {
         if let Some(piece) = span.slice_chars(ci_start, ci_end).and_then(|s| s.trimmed())
-            && !is_dot_leader_only(&piece.text)
+            && !is_dot_leader_text(&piece.text)
         {
             out.push(piece);
         }
@@ -454,18 +461,6 @@ fn scan_wide_gap_end(
     (j - start >= 2 || near_boundary).then_some(j)
 }
 
-fn is_dot_leader_only(text: &str) -> bool {
-    let mut dots = 0usize;
-    for ch in text.chars() {
-        if ch == '.' || ch == '·' || ch == '…' {
-            dots += 1;
-        } else if !is_pdf_whitespace(ch) {
-            return false;
-        }
-    }
-    dots >= 2
-}
-
 fn assign_span_to_grid_col(
     span: &StyledSpan,
     x_coords: &[f32],
@@ -473,7 +468,7 @@ fn assign_span_to_grid_col(
     col_end: usize,
 ) -> Option<usize> {
     let trimmed = span.text.trim();
-    if trimmed.is_empty() || is_dot_leader_only(trimmed) {
+    if trimmed.is_empty() || is_dot_leader_text(trimmed) {
         return None;
     }
     // Keep non-numeric descriptive row labels that start in the leftmost column anchored to col_start.
@@ -640,9 +635,8 @@ fn cluster_coarse_row_lines(
         .enumerate()
         .flat_map(|(c, lines)| lines.into_iter().map(move |l| (c, l)))
         .collect();
-    let mut sizes: Vec<f32> = tagged.iter().map(|(_, line)| line.font_size.0).collect();
-    sizes.sort_by(f32::total_cmp);
-    let body_size = sizes.get(sizes.len() / 2).copied().unwrap_or(1.0);
+    let body_size =
+        ColumnProjector::median_positive_f32(tagged.iter().map(|(_, line)| line.font_size.0), 1.0);
     tagged.sort_by(|a, b| {
         let a_script = a.1.font_size.0 < body_size * 0.82;
         let b_script = b.1.font_size.0 < body_size * 0.82;
@@ -1057,12 +1051,10 @@ fn pair_looks_like_wrapped_prose(upper_band: &CoarseSubBand, lower_band: &Coarse
         shared_cols += 1;
         let starts_lower = lt.chars().next().is_some_and(char::is_lowercase);
         let ends_cont = ut.ends_with(['-', ','])
-            || ut.split_whitespace().last().is_some_and(|w| {
-                matches!(
-                    w,
-                    "the" | "of" | "and" | "in" | "to" | "for" | "with" | "a" | "an" | "or"
-                )
-            });
+            || ut
+                .split_whitespace()
+                .last()
+                .is_some_and(is_english_prose_connector);
         let multi_word_wrap = ut.split_whitespace().count() >= 4
             && !ut.ends_with(['.', '。', '!', '?', ':'])
             && !is_numeric_value(ut)
@@ -1212,19 +1204,13 @@ fn build_split_group_y_coords(
             Some(bands) => {
                 let upper = original.y_coords[group.orig_start];
                 let lower = original.y_coords[group.orig_end];
-                let mut prev = upper;
-                for i in 0..bands.len().saturating_sub(1) {
-                    let raw_mid = 0.5 * (bands[i].bottom_y + bands[i + 1].top_y);
-                    let base_mid = 0.5 * (bands[i].baseline + bands[i + 1].baseline);
-                    let candidate = if raw_mid < prev - 0.05 && raw_mid > lower + 0.05 {
-                        raw_mid
-                    } else {
-                        base_mid
-                    };
-                    let clamped = candidate.clamp(lower + 0.05, (prev - 0.05).max(lower + 0.05));
-                    ys.push(clamped);
+                let geom: Vec<(f32, f32, f32)> = bands
+                    .iter()
+                    .map(|b| (b.top_y, b.bottom_y, b.baseline))
+                    .collect();
+                for split_y in RowSegmenter::split_y_boundaries(upper, lower, &geom) {
+                    ys.push(split_y);
                     yw.push(0.0);
-                    prev = clamped;
                 }
                 ys.push(lower);
                 yw.push(original.y_widths[group.orig_end]);

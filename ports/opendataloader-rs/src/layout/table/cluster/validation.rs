@@ -746,20 +746,7 @@ pub(super) fn has_column_alignment(bands: &[RowBand], cols: &[ColInterval]) -> b
 }
 
 pub(crate) fn best_alignment_ratio(values: &[f32], tol: f32) -> f32 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let best_count = values
-        .iter()
-        .map(|&anchor| {
-            values
-                .iter()
-                .filter(|&&v| (v - anchor).abs() <= tol)
-                .count()
-        })
-        .max()
-        .unwrap_or(0);
-    best_count as f32 / values.len() as f32
+    ColumnProjector::best_alignment_ratio(values, tol)
 }
 
 pub(super) fn has_excessive_vertical_gap(bands: &[RowBand], ratio: f32, max_pt: f32) -> bool {

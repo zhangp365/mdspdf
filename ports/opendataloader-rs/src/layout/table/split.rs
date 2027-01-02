@@ -1,3 +1,4 @@
+use super::projection::ColumnProjector;
 use crate::layout::caption;
 use crate::model::{BBox, Bounded, LayoutNode, Paragraph, Table, TableCell, TableCellKind};
 use std::collections::HashSet;
@@ -36,6 +37,21 @@ pub fn split_finalized_table(table: Table) -> Vec<LayoutNode> {
     let mut out = Vec::new();
     split_recursive(table, 0, &mut out);
     out
+}
+
+pub(crate) fn split_table_geometries(table: Table) -> Vec<Table> {
+    let mut nodes = Vec::new();
+    split_recursive(table, 0, &mut nodes);
+    let mut tables = Vec::new();
+    for node in nodes {
+        if let LayoutNode::Table(mut sub) = node {
+            for cell in &mut sub.cells {
+                cell.contents.clear();
+            }
+            tables.push(sub);
+        }
+    }
+    tables
 }
 
 fn split_recursive(table: Table, depth: usize, out: &mut Vec<LayoutNode>) {
@@ -364,15 +380,10 @@ fn column_content_gap(table: &Table, left_col: usize, right_col: usize) -> f32 {
 }
 
 fn median_adjacent_col_gap(table: &Table) -> f32 {
-    let mut gaps: Vec<f32> = (0..table.col_count.saturating_sub(1))
-        .map(|c| column_content_gap(table, c, c + 1))
-        .filter(|&g| g > 0.0)
-        .collect();
-    if gaps.is_empty() {
-        return 0.0;
-    }
-    gaps.sort_by(f32::total_cmp);
-    gaps[gaps.len() / 2]
+    ColumnProjector::median_positive_f32(
+        (0..table.col_count.saturating_sub(1)).map(|c| column_content_gap(table, c, c + 1)),
+        0.0,
+    )
 }
 
 fn cell_content_bbox(cell: &TableCell) -> Option<BBox> {

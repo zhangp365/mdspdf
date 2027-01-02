@@ -4,7 +4,10 @@ use super::{
 };
 use crate::layout::{
     line,
-    table::{TableBordersCollection, TableRefinement, bordered_refine},
+    table::{
+        TableBordersCollection, TableRefinement, bordered_refine,
+        row_segment::{BaselineTolRatio, RowSegmenter},
+    },
 };
 use crate::model::{
     BBox, CellId, LayoutConfig, LayoutNode, PageIndex, Table, TableCell, TableRow, TextLine,
@@ -75,7 +78,7 @@ fn layout_node_to_input_item(node: &LayoutNode) -> Option<TableInputItem> {
     }
 }
 
-pub(super) fn normalize_table_structure_with_buckets(
+pub(crate) fn normalize_table_structure_with_buckets(
     raw_items: &[TableInputItem],
     table: Table,
     orig_buckets: Vec<Vec<TableInputItem>>,
@@ -891,18 +894,14 @@ fn has_undersegmented_record_band(table: &Table, buckets: &[Vec<TableInputItem>]
         if items.len() < cols {
             continue;
         }
-        items.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut bands: Vec<(f32, Vec<(usize, bool)>)> = Vec::new();
-        for (baseline, fs, col, is_num) in items {
-            let tol = (fs * 0.45).max(2.5);
-            if let Some(last) = bands.last_mut()
-                && (last.0 - baseline).abs() <= tol
-            {
-                last.1.push((col, is_num));
-            } else {
-                bands.push((baseline, vec![(col, is_num)]));
-            }
-        }
+        let bands = RowSegmenter::group_sorted_baselines(
+            items
+                .into_iter()
+                .map(|(baseline, fs, col, is_num)| (baseline, fs, (col, is_num)))
+                .collect(),
+            BaselineTolRatio(0.45),
+            2.5,
+        );
         let record_bands = bands
             .iter()
             .filter(|(_, entries)| {

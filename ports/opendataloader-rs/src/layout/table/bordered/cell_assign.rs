@@ -77,6 +77,35 @@ pub(super) fn recover_continuation_labels(
     }
 }
 
+pub(crate) fn collect_table_span_buckets(
+    table: &Table,
+    spans: &[StyledSpan],
+) -> (Vec<Vec<TableInputItem>>, Vec<TableInputItem>) {
+    let mut buckets = vec![Vec::new(); table.cells.len()];
+    let mut raw_items = Vec::new();
+    let mut discarded = Vec::new();
+    for span in spans {
+        if span.is_empty() || span.is_whitespace_only() || is_diagonal_watermark_span(span) {
+            continue;
+        }
+        let bbox = span.bbox;
+        if bbox.intersection_percent(table.bbox)
+            <= super::super::MIN_CELL_CONTENT_INTERSECTION_PERCENT
+            && !table.bbox.contains_center_of(bbox)
+        {
+            continue;
+        }
+        let cell_ids = resolve_target_cells(table, bbox);
+        if cell_ids.is_empty() {
+            continue;
+        }
+        let item = TableInputItem::Span(span.clone());
+        raw_items.push(item.clone());
+        assign_item_to_cells(item, table, &cell_ids, &mut buckets, &mut discarded);
+    }
+    (buckets, raw_items)
+}
+
 pub(super) fn dispatch_item_to_tables(
     item: TableInputItem,
     collection: &TableBordersCollection,

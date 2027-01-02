@@ -8,8 +8,11 @@ pub(crate) mod chart_guard;
 pub mod cluster;
 pub(crate) mod column_labels;
 pub mod grid;
+pub(crate) mod pre_arbiter;
+pub(crate) mod projection;
 pub(crate) mod proposers;
 mod rotated;
+pub(crate) mod row_segment;
 pub(crate) mod scoring;
 pub mod split;
 

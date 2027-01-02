@@ -13,7 +13,7 @@ mod header_detect;
 mod normalize;
 mod special_tables;
 
-pub(crate) use cell_assign::insert_by_vertical_center;
+pub(crate) use cell_assign::{collect_table_span_buckets, insert_by_vertical_center};
 pub(crate) use continuation::repeated_margin_header_rows;
 pub use continuation::{
     check_neighbor_tables, check_neighbor_tables_with_page_boxes, merge_neighbor_tables,
@@ -21,6 +21,7 @@ pub use continuation::{
 pub use header_detect::detect_header_rows;
 pub(super) use header_detect::is_numeric_value;
 pub use normalize::normalize_table_structure;
+pub(crate) use normalize::normalize_table_structure_with_buckets;
 pub use special_tables::detect_special_tables;
 
 const MAX_NESTED_TABLE_DEPTH: usize = 10;

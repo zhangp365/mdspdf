@@ -35,11 +35,14 @@ use ruled_build::*;
 use ruled_rules::*;
 use validation::*;
 
+pub(super) use super::projection::{
+    ColumnProjector, MergeTolerance, XInterval as ColInterval, is_english_prose_connector,
+};
+pub(super) use super::row_segment::{RowClusterConfig, RowSegmenter};
 pub(super) use borderless::looks_numeric_or_quantity_cell;
 pub(crate) use captioned_cells::detect_dense as detect_captioned_dense_page_tables;
 pub(crate) use captioned_ruled::detect_captioned_text_tables;
 pub(super) use columns::split_span_by_wide_gaps;
-pub(super) use validation::best_alignment_ratio;
 
 pub fn detect_shaded_header_tables(
     page: PageIndex,
@@ -108,7 +111,6 @@ const MAX_RULE_THICKNESS: f32 = 5.0;
 const RULE_EDGE_TOL: f32 = 12.0;
 const RULE_OVERLAP_MIN_RATIO: f32 = 0.85;
 const DOUBLE_RULE_GAP: f32 = 3.0;
-const ROW_BASELINE_RATIO: f32 = 0.35;
 const CELL_MERGE_GAP_RATIO: f32 = 1.1;
 const MIN_CELL_MERGE_GAP: f32 = 7.0;
 const COL_BOUNDARY_SPLIT_GAP_RATIO: f32 = 0.56;
@@ -192,22 +194,6 @@ struct GroupRowSpan {
     start_row: usize,
     row_span: usize,
     col: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ColInterval {
-    left: f32,
-    right: f32,
-}
-
-impl ColInterval {
-    fn width(self) -> f32 {
-        (self.right - self.left).max(0.0)
-    }
-
-    fn center(self) -> f32 {
-        0.5 * (self.left + self.right)
-    }
 }
 
 pub fn detect_horizontal_rule_tables(

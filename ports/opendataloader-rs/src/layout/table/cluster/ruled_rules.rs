@@ -723,35 +723,25 @@ pub(super) fn bands_have_clear_two_col_table_gutter(
     if bands.len() < 4 || rule_w < 80.0 {
         return false;
     }
-    let mut intervals: Vec<(f32, f32)> = bands
+    let intervals: Vec<(f32, f32)> = bands
         .iter()
         .flat_map(|b| b.raw_tokens.iter().map(|t| (t.bbox.left.0, t.bbox.right.0)))
         .collect();
     if intervals.len() < 6 {
         return false;
     }
-    intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    let mut merged: Vec<(f32, f32)> = Vec::new();
-    for (left, right) in intervals {
-        if let Some(last) = merged.last_mut()
-            && left <= last.1
+    let merged = ColumnProjector::merge_intervals(intervals, MergeTolerance::TOUCHING);
+    let median_fs =
+        ColumnProjector::median_positive_f32(bands.iter().map(|b| b.font_size.max(4.0)), 4.0);
+    let min_gap = (median_fs * 0.75).max(7.5);
+    for gutter in ColumnProjector::gutters(&merged) {
+        if gutter.gap < min_gap
+            || gutter.mid < rule_left + 14.0
+            || gutter.mid > rule_left + rule_w * 0.52
         {
-            last.1 = last.1.max(right);
-        } else {
-            merged.push((left, right));
-        }
-    }
-    let mut sizes: Vec<f32> = bands.iter().map(|b| b.font_size.max(4.0)).collect();
-    sizes.sort_by(f32::total_cmp);
-    let min_gap = (sizes[sizes.len() / 2] * 0.75).max(7.5);
-    for pair in merged.windows(2) {
-        let gap_l = pair[0].1;
-        let gap_r = pair[1].0;
-        let mid = 0.5 * (gap_l + gap_r);
-        if gap_r - gap_l < min_gap || mid < rule_left + 14.0 || mid > rule_left + rule_w * 0.52 {
             continue;
         }
-        if is_valid_two_col_glossary_gutter(bands, mid, rule_w) {
+        if is_valid_two_col_glossary_gutter(bands, gutter.mid, rule_w) {
             return true;
         }
     }

@@ -76,6 +76,11 @@ fn collect_page_proposals(
     let borderless = BorderlessClusterTableProposer::new(&occupied);
     proposals.extend(borderless.propose(features, config));
     crate::layout::table::column_labels::recover(features, &mut proposals);
+    crate::layout::table::pre_arbiter::normalize_proposals_before_arbitration(
+        features,
+        config,
+        &mut proposals,
+    );
     proposals
 }
 
