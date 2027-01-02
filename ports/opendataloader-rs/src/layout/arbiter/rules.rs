@@ -604,8 +604,9 @@ fn is_healthy_superset_table_over(sup: &ProposalState, sub: &ProposalState) -> b
         return false;
     }
     if sup_t.quality.prose_penalty > 0
+        || sup_t.quality.visual_support < 110
         || sup_t.quality.cleanliness < 180
-        || sup_t.quality.total().0 < 450
+        || sup_t.quality.total().0 < 475
     {
         return false;
     }

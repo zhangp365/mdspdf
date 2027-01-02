@@ -671,4 +671,149 @@ mod tests {
             "disjoint lower subtable must survive when superset is defeated"
         );
     }
+
+    #[test]
+    fn low_visual_support_diagram_superset_does_not_suppress_high_score_inner_table() {
+        let mut filtered = make_filtered(Vec::new());
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let page = PageIndex::from_zero_based(0);
+
+        let diagram_grid = make_uniform_table(page, BBox::new(68.0, 304.0, 532.0, 679.0), 25, 5);
+        let inner_shaded = make_uniform_table(page, BBox::new(80.0, 547.0, 229.0, 636.0), 4, 3);
+
+        let mut states = vec![
+            make_table_proposal_state(
+                1,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::HorizontalRule,
+                synthetic_quality(101, 245, 79, 35),
+                diagram_grid,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+            make_table_proposal_state(
+                2,
+                TableProposalSource::RuledOrShaded,
+                crate::layout::table::scoring::TableDetectorKind::ShadedHeader,
+                synthetic_quality(240, 250, 136, 35),
+                inner_shaded,
+                crate::layout::table::TableRefinement::Rows,
+                820,
+            ),
+        ];
+        run_arbitration_rules(&features, &mut states);
+        assert!(
+            !states[0].is_active(),
+            "low-visual-support diagram grid should not dominate"
+        );
+        assert!(states[1].is_active(), "high-score inner table should win");
+    }
+
+    #[test]
+    fn multi_column_horizontal_numeric_collapse_yields_to_properly_split_columns() {
+        let hline = |y: f32| VectorLine {
+            start: (Pt(116.0), Pt(y)),
+            end: (Pt(496.0), Pt(y)),
+            thickness: Pt(0.8),
+            orientation: LineOrientation::Horizontal,
+            color: Rgba::BLACK,
+            is_dashed: false,
+            is_stroked: true,
+        };
+        let mut spans = vec![
+            make_span(
+                "Hyperparameters",
+                BBox::new(120.0, 695.0, 190.0, 705.0),
+                9.0,
+                true,
+            ),
+            make_span(
+                "Fine-Tune",
+                BBox::new(210.0, 695.0, 248.0, 705.0),
+                9.0,
+                true,
+            ),
+            make_span("PreEmbed", BBox::new(260.0, 695.0, 300.0, 705.0), 9.0, true),
+            make_span("PreLayer", BBox::new(312.0, 695.0, 350.0, 705.0), 9.0, true),
+            make_span("BitFit", BBox::new(362.0, 695.0, 392.0, 705.0), 9.0, true),
+            make_span("AdapterH", BBox::new(404.0, 695.0, 444.0, 705.0), 9.0, true),
+            make_span("LoRA", BBox::new(456.0, 695.0, 488.0, 705.0), 9.0, true),
+        ];
+        let shared_rows = [
+            ("Optimizer", "AdamW", 680.0),
+            ("Batch Size", "128", 666.0),
+            ("# Epoch", "2", 652.0),
+            ("Warmup Tokens", "250,000", 638.0),
+            ("LR Schedule", "Linear", 624.0),
+        ];
+        for (label, val, y) in shared_rows {
+            spans.push(make_span(
+                label,
+                BBox::new(120.0, y, 185.0, y + 9.0),
+                9.0,
+                false,
+            ));
+            spans.push(make_span(
+                val,
+                BBox::new(330.0, y, 368.0, y + 9.0),
+                9.0,
+                false,
+            ));
+        }
+        spans.push(make_span(
+            "Learning Rate",
+            BBox::new(120.0, 610.0, 185.0, 619.0),
+            9.0,
+            false,
+        ));
+        for (val, x0, x1) in [
+            ("5.00E-06", 210.0, 248.0),
+            ("5.00E-04", 260.0, 298.0),
+            ("1.00E-04", 312.0, 350.0),
+            ("1.6E-03", 362.0, 394.0),
+            ("1.00E-04", 404.0, 442.0),
+            ("2.00E-04", 456.0, 492.0),
+        ] {
+            spans.push(make_span(val, BBox::new(x0, 610.0, x1, 619.0), 9.0, false));
+        }
+        let mut filtered = make_filtered(spans);
+        filtered.lines = vec![hline(708.0), hline(691.0), hline(606.0)];
+        let config = LayoutConfig::default();
+        let prepared = prepare_page_decorations_and_grids(&mut filtered, &config);
+        let features = PageFeatures::from_prepared(&filtered, prepared);
+        let page = PageIndex::from_zero_based(0);
+
+        let y_edges = [708.0, 691.0, 677.0, 663.0, 649.0, 635.0, 621.0, 606.0];
+        let build_grid = |x_edges: &[f32]| -> Table {
+            let rows = y_edges.len() - 1;
+            let cols = x_edges.len() - 1;
+            let mut cells = Vec::with_capacity(rows * cols);
+            for r in 0..rows {
+                for c in 0..cols {
+                    cells.push(TableCell::new(
+                        page,
+                        r,
+                        c,
+                        1,
+                        1,
+                        BBox::new(x_edges[c], y_edges[r + 1], x_edges[c + 1], y_edges[r]),
+                    ));
+                }
+            }
+            Table::from_cells(page, rows, cols, cells).unwrap()
+        };
+        let collapsed_2col = build_grid(&[116.0, 200.0, 496.0]);
+        let split_7col = build_grid(&[116.0, 200.0, 254.0, 306.0, 356.0, 399.0, 450.0, 496.0]);
+
+        let collapsed_score =
+            crate::layout::table::scoring::score_table_candidate(&features, &collapsed_2col);
+        let split_score =
+            crate::layout::table::scoring::score_table_candidate(&features, &split_7col);
+        assert!(
+            split_score.total() > collapsed_score.total(),
+            "split={split_score:?} should beat collapsed={collapsed_score:?}"
+        );
+    }
 }

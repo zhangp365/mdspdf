@@ -332,8 +332,9 @@ fn summarize_cell_stats(
         } else {
             body_filled += 1;
             body_numeric += usize::from(cell_numeric[idx]);
-            if is_horiz_undersegmented_numeric_cell(&cell_numeric_spans[idx]) {
-                horiz_undersegmented_numeric_cells += 1;
+            let horiz_gaps = count_horiz_undersegmented_numeric_gaps(&cell_numeric_spans[idx]);
+            if horiz_gaps > 0 {
+                horiz_undersegmented_numeric_cells += horiz_gaps;
             } else if is_undersegmented_numeric_cell(&cell_numeric_spans[idx]) {
                 undersegmented_numeric_cells += 1;
             }
@@ -369,24 +370,27 @@ fn summarize_cell_stats(
     }
 }
 
-fn is_horiz_undersegmented_numeric_cell(entries: &[(f32, f32, f32, f32)]) -> bool {
+fn count_horiz_undersegmented_numeric_gaps(entries: &[(f32, f32, f32, f32)]) -> usize {
     if entries.len() < 2 {
-        return false;
+        return 0;
     }
-    for i in 0..entries.len() {
-        let (b0, l0, r0, fs0) = entries[i];
-        let y_tol = (fs0 * 0.45).max(3.5);
-        let x_gap_min = (fs0 * 0.75).max(5.5);
-        for &(b1, l1, r1, _) in &entries[i + 1..] {
-            if (b0 - b1).abs() <= y_tol {
-                let gap = (l1 - r0).max(l0 - r1);
-                if gap >= x_gap_min {
-                    return true;
-                }
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut rows: Vec<(f32, f32, f32, usize)> = Vec::new();
+    for (baseline, left, right, fs) in sorted {
+        let y_tol = (fs * 0.45).max(3.5);
+        let x_gap_min = (fs * 0.75).max(5.5);
+        if let Some(row) = rows.iter_mut().find(|r| (r.0 - baseline).abs() <= y_tol) {
+            if left - row.1 >= x_gap_min {
+                row.3 += 1;
             }
+            row.1 = row.1.max(right);
+            row.2 = row.2.max(fs);
+        } else {
+            rows.push((baseline, right, fs, 0));
         }
     }
-    false
+    rows.into_iter().map(|r| r.3).max().unwrap_or(0)
 }
 
 fn is_undersegmented_numeric_cell(entries: &[(f32, f32, f32, f32)]) -> bool {
@@ -619,7 +623,7 @@ fn score_occupancy_and_structure(table: &Table, stats: &TableSpanStats) -> u16 {
     }
     let multi_ratio = stats.rows_with_multi_cells as f32 / table.row_count().max(1) as f32;
     structure += (multi_ratio * 20.0).round() as u16;
-    let horiz_underseg_penalty = (stats.horiz_undersegmented_numeric_cells as u16 * 35).min(80);
+    let horiz_underseg_penalty = (stats.horiz_undersegmented_numeric_cells as u16 * 35).min(140);
     let vert_underseg_penalty = if stats.undersegmented_numeric_cells >= 2 {
         (stats.undersegmented_numeric_cells as u16 * 25).min(80)
     } else {
@@ -627,7 +631,7 @@ fn score_occupancy_and_structure(table: &Table, stats: &TableSpanStats) -> u16 {
     };
     let underseg_penalty = horiz_underseg_penalty
         .saturating_add(vert_underseg_penalty)
-        .min(80);
+        .min(140);
     occ_score
         .saturating_add(structure)
         .saturating_sub(underseg_penalty)
